@@ -53,6 +53,10 @@
   --border: #e5e5e5;
   --input: #e5e5e5;
   --ring: #a1a1a1;
+  /* Text in the accent colour (the link variants). The primary everywhere
+     except Linux dark, where white text on --primary and link text on the
+     window cannot both reach 4.5:1 with one colour. */
+  --link: var(--primary);
   --radius: 0.625rem;
 
   /* Status tones. Kept under their legacy names so an existing
@@ -222,6 +226,9 @@ html[data-platform="linux"] {
     --border: #3d3d42;
     --input: #3d3d42;
     --ring: #78aeed; /* accent_color, dark */
+    /* accent_color too, as Adwaita uses for accent text: 6.85:1 on the window,
+       where --primary (#1c71d8) as text is 3.32:1. */
+    --link: #78aeed;
   }
 }
 
@@ -259,6 +266,7 @@ html[data-platform="linux"] {
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-link: var(--link);
 
   /* Status tones for the job view: text-tone-red, bg-tone-red-bg, ... */
   --color-tone-red: var(--red);
