@@ -653,6 +653,82 @@ describe("the CLI token as detections come and go", () => {
     return api.testConnection.mock.calls.at(-1)?.[0].token;
   }
 
+  it("keeps a config's own keyring item on a re-run while detection finds the CLI's item (#130)", async () => {
+    const api = fakeApi({ detectCliToken: vi.fn(async () => found("glab:gitlab.com:token")) });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.com", token: CUSTOM } });
+    await settle();
+    expect(q<HTMLInputElement>('input[name="token-mode"][value="glab"]')?.checked).toBe(true);
+    expect(await testedToken(api)).toEqual(CUSTOM);
+    // Leaving the CLI option and choosing it again keeps the file's item too.
+    await click('input[name="token-mode"][value="paste"]');
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual(CUSTOM);
+  });
+
+  it("never sends a config's own keyring item to another instance, and keeps it for the file's (#130)", async () => {
+    const detect = vi.fn(async (base: string) =>
+      base === "https://gitlab.other.example" ? found("glab:gitlab.other.example:token") : { status: "not_found", service: "glab:gitlab.third.example" },
+    );
+    const api = fakeApi({ detectCliToken: detect });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.example.com", token: CUSTOM } });
+    await settle();
+    expect(await testedToken(api)).toEqual(CUSTOM);
+    // Another instance with a CLI item: that instance's item, never the file's.
+    await type("#wizard-base-url", "https://gitlab.other.example");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(await testedToken(api)).toEqual({ keyring: { service: "glab:gitlab.other.example:token", user: "" } });
+    // One with none: the file's item is not sent there either.
+    await type("#wizard-base-url", "https://gitlab.third.example");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(await testedToken(api)).not.toEqual(CUSTOM);
+    // Back on the file's instance, its own item is the token again.
+    await type("#wizard-base-url", "https://gitlab.example.com");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual(CUSTOM);
+  });
+
+  it("drops the file's keyring item for another instance even when Test connection comes before the field's blur", async () => {
+    const api = fakeApi({ detectCliToken: vi.fn(async () => ({ status: "not_found", service: "glab:gitlab.other.example" })) });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.example.com", token: CUSTOM } });
+    await settle();
+    await type("#wizard-base-url", "https://gitlab.other.example");
+    expect(await testedToken(api)).not.toEqual(CUSTOM);
+  });
+
+  it("never sends an item detected for the last instance when Test connection comes before the field's blur", async () => {
+    // Only gitlab.example.com has a glab item.
+    const detect = vi.fn(async (base: string) =>
+      base === "https://gitlab.example.com" ? found("glab:gitlab.example.com:token") : { status: "not_found", service: "glab:other" },
+    );
+    const api = fakeApi({ detectCliToken: detect });
+    await start(api);
+    await click('input[name="instance"][value="self-managed"]');
+    await type("#wizard-base-url", "https://gitlab.example.com");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual({ keyring: { service: "glab:gitlab.example.com:token", user: "" } });
+    await type("#wizard-base-url", "https://gitlab.other.example");
+    await click('[data-action="test-connection"]');
+    // Nothing reached gitlab.other.example with gitlab.example.com's item.
+    const leaked = api.testConnection.mock.calls.filter(
+      ([conn]) => conn.base_url === "https://gitlab.other.example" && JSON.stringify(conn.token) === JSON.stringify({ keyring: { service: "glab:gitlab.example.com:token", user: "" } }),
+    );
+    expect(leaked).toEqual([]);
+  });
+
+  it("adopts the detected item when no keyring source is set", async () => {
+    const api = fakeApi({ detectCliToken: vi.fn(async () => found("glab:gitlab.com:token")) });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.com", token: { own: true } } });
+    await settle();
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual({ keyring: { service: "glab:gitlab.com:token", user: "" } });
+  });
+
   it("forgets a detected token the next detection on the same instance no longer finds", async () => {
     const detect = vi
       .fn()

@@ -434,8 +434,8 @@ export function adoptOwnTokenStatus(draft: Draft, status: OwnTokenStatus): void 
   followOwnToken(draft);
 }
 
-/** Whether two instance URLs name one origin, for the form's wording. */
-function sameInstance(a: string, b: string): boolean {
+/** Whether two instance URLs name one origin, for the form's wording and a token's binding. */
+export function sameInstance(a: string, b: string): boolean {
   try {
     return new URL(a.trim()).origin === new URL(b.trim()).origin;
   } catch {

@@ -154,7 +154,8 @@ SPDX-License-Identifier: Apache-2.0
   function selectMode(mode: TokenMode) {
     draft.tokenMode = mode;
     onModePick?.();
-    if (mode === "cli" && cli?.status === "found") draft.cliSource = cli.source;
+    // A source already set (a config's own keyring item, or the detected one) stays (#130).
+    if (mode === "cli" && cli?.status === "found" && draft.cliSource === null) draft.cliSource = cli.source;
   }
 </script>
 

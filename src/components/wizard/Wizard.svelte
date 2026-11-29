@@ -54,6 +54,7 @@ SPDX-License-Identifier: Apache-2.0
     answersOf,
     baseUrlOf,
     followOwnToken,
+    sameInstance,
     adoptOwnTokenStatus,
     draftFromAnswers,
     emptyDraft,
@@ -291,6 +292,21 @@ SPDX-License-Identifier: Apache-2.0
   let detectSeq = 0;
   // `draft` is a deep $state proxy, so compare sources by value, never by identity.
   const sameSource = (a: Draft["cliSource"], b: Draft["cliSource"]) => JSON.stringify(a) === JSON.stringify(b);
+  /**
+   * ⛔ A config's own keyring item (a re-run's `token = { keyring = ... }`) is
+   * the token for the file's instance only: a keyring source carries no host,
+   * so kept across an instance edit it would be sent to the new host by Test
+   * connection. It is dropped while the form names another instance, and comes
+   * back if the form returns to the file's (#130).
+   */
+  const fileSource = untrack(() => $state.snapshot(draft.cliSource));
+  const fileBase = untrack(() => baseUrlOf(draft));
+  function followFileSource() {
+    if (fileSource === null) return;
+    const home = sameInstance(fileBase, baseUrlOf(draft));
+    if (!home && sameSource(draft.cliSource, fileSource)) draft.cliSource = null;
+    else if (home && draft.cliSource === null) draft.cliSource = fileSource;
+  }
 
   async function detect() {
     if (!api.detectCliToken) return;
@@ -307,8 +323,12 @@ SPDX-License-Identifier: Apache-2.0
     cli = result;
     cliBase = base;
     if (result.status === "found") {
+      // ⛔ A source the form already holds is replaced only when it is the one
+      // detection gave before (it follows the CLI's item). Any other, such as a
+      // config's own keyring item on a re-run, is kept: the detected item is
+      // adopted only when no source is set (#130).
       const adopt = draft.tokenMode === "cli" || mayPreselect();
-      if (adopt || sameSource(draft.cliSource, detectedSource)) draft.cliSource = result.source;
+      if (draft.cliSource === null ? adopt : sameSource(draft.cliSource, detectedSource)) draft.cliSource = result.source;
       detectedSource = result.source;
     } else {
       if (draft.cliSource !== null && sameSource(draft.cliSource, detectedSource)) draft.cliSource = null;
@@ -326,21 +346,31 @@ SPDX-License-Identifier: Apache-2.0
     draft.tokenMode = oauth && availability?.available ? "oauth" : "paste";
   }
 
-  function instanceChanged() {
-    if (!draft.accountEdited) draft.account = suggestAccountName(baseUrlOf(draft), draft.provider);
-    // ⛔ The last instance's CLI token answers nothing about this one. Kept until
-    // the new detection answered, it was preselected (and sent by Test
-    // connection) against the new host whenever availability answered first.
+  /**
+   * Drops a CLI detection, and the source it gave, that answered for another
+   * instance than the form's. Called on the field's blur and from
+   * `settleInstance`, since Enter, Next or Test connection can come first.
+   */
+  function dropOtherInstanceDetection() {
     if (cliBase !== null && cliBase !== baseUrlOf(draft)) {
       if (sameSource(draft.cliSource, detectedSource)) draft.cliSource = null;
       cli = null;
       cliBase = null;
       detectedSource = null;
     }
+  }
+
+  function instanceChanged() {
+    if (!draft.accountEdited) draft.account = suggestAccountName(baseUrlOf(draft), draft.provider);
+    // ⛔ The last instance's CLI token answers nothing about this one. Kept until
+    // the new detection answered, it was preselected (and sent by Test
+    // connection) against the new host whenever availability answered first.
+    dropOtherInstanceDetection();
     // A sign-in, fresh or stored, belongs to the instance it was made on, and
-    // so does a stored token.
+    // so does a stored token, and so does the file's own keyring item.
     forgetSignInIfMoved();
     followOwnToken(draft);
+    followFileSource();
     void detect();
     void refreshAvailability();
   }
@@ -404,6 +434,8 @@ SPDX-License-Identifier: Apache-2.0
   async function settleInstance() {
     if (ownCheck) await ownCheck;
     followOwnToken(draft);
+    dropOtherInstanceDetection();
+    followFileSource();
     forgetSignInIfMoved();
   }
 
