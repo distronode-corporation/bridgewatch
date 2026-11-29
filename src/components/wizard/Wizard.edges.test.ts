@@ -653,6 +653,26 @@ describe("the CLI token as detections come and go", () => {
     return api.testConnection.mock.calls.at(-1)?.[0].token;
   }
 
+  it("keeps a config's own keyring item on a re-run while detection finds the CLI's item (#130)", async () => {
+    const api = fakeApi({ detectCliToken: vi.fn(async () => found("glab:gitlab.com:token")) });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.com", token: CUSTOM } });
+    await settle();
+    expect(q<HTMLInputElement>('input[name="token-mode"][value="glab"]')?.checked).toBe(true);
+    expect(await testedToken(api)).toEqual(CUSTOM);
+    // Leaving the CLI option and choosing it again keeps the file's item too.
+    await click('input[name="token-mode"][value="paste"]');
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual(CUSTOM);
+  });
+
+  it("adopts the detected item when no keyring source is set", async () => {
+    const api = fakeApi({ detectCliToken: vi.fn(async () => found("glab:gitlab.com:token")) });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.com", token: { own: true } } });
+    await settle();
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual({ keyring: { service: "glab:gitlab.com:token", user: "" } });
+  });
+
   it("forgets a detected token the next detection on the same instance no longer finds", async () => {
     const detect = vi
       .fn()

@@ -307,8 +307,12 @@ SPDX-License-Identifier: Apache-2.0
     cli = result;
     cliBase = base;
     if (result.status === "found") {
+      // ⛔ A source the form already holds is replaced only when it is the one
+      // detection gave before (it follows the CLI's item). Any other, such as a
+      // config's own keyring item on a re-run, is kept: the detected item is
+      // adopted only when no source is set (#130).
       const adopt = draft.tokenMode === "cli" || mayPreselect();
-      if (adopt || sameSource(draft.cliSource, detectedSource)) draft.cliSource = result.source;
+      if (draft.cliSource === null ? adopt : sameSource(draft.cliSource, detectedSource)) draft.cliSource = result.source;
       detectedSource = result.source;
     } else {
       if (draft.cliSource !== null && sameSource(draft.cliSource, detectedSource)) draft.cliSource = null;
