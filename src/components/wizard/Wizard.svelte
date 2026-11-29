@@ -346,17 +346,26 @@ SPDX-License-Identifier: Apache-2.0
     draft.tokenMode = oauth && availability?.available ? "oauth" : "paste";
   }
 
-  function instanceChanged() {
-    if (!draft.accountEdited) draft.account = suggestAccountName(baseUrlOf(draft), draft.provider);
-    // ⛔ The last instance's CLI token answers nothing about this one. Kept until
-    // the new detection answered, it was preselected (and sent by Test
-    // connection) against the new host whenever availability answered first.
+  /**
+   * Drops a CLI detection, and the source it gave, that answered for another
+   * instance than the form's. Called on the field's blur and from
+   * `settleInstance`, since Enter, Next or Test connection can come first.
+   */
+  function dropOtherInstanceDetection() {
     if (cliBase !== null && cliBase !== baseUrlOf(draft)) {
       if (sameSource(draft.cliSource, detectedSource)) draft.cliSource = null;
       cli = null;
       cliBase = null;
       detectedSource = null;
     }
+  }
+
+  function instanceChanged() {
+    if (!draft.accountEdited) draft.account = suggestAccountName(baseUrlOf(draft), draft.provider);
+    // ⛔ The last instance's CLI token answers nothing about this one. Kept until
+    // the new detection answered, it was preselected (and sent by Test
+    // connection) against the new host whenever availability answered first.
+    dropOtherInstanceDetection();
     // A sign-in, fresh or stored, belongs to the instance it was made on, and
     // so does a stored token, and so does the file's own keyring item.
     forgetSignInIfMoved();
@@ -425,6 +434,7 @@ SPDX-License-Identifier: Apache-2.0
   async function settleInstance() {
     if (ownCheck) await ownCheck;
     followOwnToken(draft);
+    dropOtherInstanceDetection();
     followFileSource();
     forgetSignInIfMoved();
   }

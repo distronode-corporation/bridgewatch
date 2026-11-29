@@ -699,6 +699,28 @@ describe("the CLI token as detections come and go", () => {
     expect(await testedToken(api)).not.toEqual(CUSTOM);
   });
 
+  it("never sends an item detected for the last instance when Test connection comes before the field's blur", async () => {
+    // Only gitlab.example.com has a glab item.
+    const detect = vi.fn(async (base: string) =>
+      base === "https://gitlab.example.com" ? found("glab:gitlab.example.com:token") : { status: "not_found", service: "glab:other" },
+    );
+    const api = fakeApi({ detectCliToken: detect });
+    await start(api);
+    await click('input[name="instance"][value="self-managed"]');
+    await type("#wizard-base-url", "https://gitlab.example.com");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual({ keyring: { service: "glab:gitlab.example.com:token", user: "" } });
+    await type("#wizard-base-url", "https://gitlab.other.example");
+    await click('[data-action="test-connection"]');
+    // Nothing reached gitlab.other.example with gitlab.example.com's item.
+    const leaked = api.testConnection.mock.calls.filter(
+      ([conn]) => conn.base_url === "https://gitlab.other.example" && JSON.stringify(conn.token) === JSON.stringify({ keyring: { service: "glab:gitlab.example.com:token", user: "" } }),
+    );
+    expect(leaked).toEqual([]);
+  });
+
   it("adopts the detected item when no keyring source is set", async () => {
     const api = fakeApi({ detectCliToken: vi.fn(async () => found("glab:gitlab.com:token")) });
     await start(api, { initial: { account: "work", base_url: "https://gitlab.com", token: { own: true } } });
