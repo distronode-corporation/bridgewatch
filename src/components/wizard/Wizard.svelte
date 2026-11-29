@@ -54,6 +54,7 @@ SPDX-License-Identifier: Apache-2.0
     answersOf,
     baseUrlOf,
     followOwnToken,
+    sameInstance,
     adoptOwnTokenStatus,
     draftFromAnswers,
     emptyDraft,
@@ -291,6 +292,21 @@ SPDX-License-Identifier: Apache-2.0
   let detectSeq = 0;
   // `draft` is a deep $state proxy, so compare sources by value, never by identity.
   const sameSource = (a: Draft["cliSource"], b: Draft["cliSource"]) => JSON.stringify(a) === JSON.stringify(b);
+  /**
+   * ⛔ A config's own keyring item (a re-run's `token = { keyring = ... }`) is
+   * the token for the file's instance only: a keyring source carries no host,
+   * so kept across an instance edit it would be sent to the new host by Test
+   * connection. It is dropped while the form names another instance, and comes
+   * back if the form returns to the file's (#130).
+   */
+  const fileSource = untrack(() => $state.snapshot(draft.cliSource));
+  const fileBase = untrack(() => baseUrlOf(draft));
+  function followFileSource() {
+    if (fileSource === null) return;
+    const home = sameInstance(fileBase, baseUrlOf(draft));
+    if (!home && sameSource(draft.cliSource, fileSource)) draft.cliSource = null;
+    else if (home && draft.cliSource === null) draft.cliSource = fileSource;
+  }
 
   async function detect() {
     if (!api.detectCliToken) return;
@@ -342,9 +358,10 @@ SPDX-License-Identifier: Apache-2.0
       detectedSource = null;
     }
     // A sign-in, fresh or stored, belongs to the instance it was made on, and
-    // so does a stored token.
+    // so does a stored token, and so does the file's own keyring item.
     forgetSignInIfMoved();
     followOwnToken(draft);
+    followFileSource();
     void detect();
     void refreshAvailability();
   }
@@ -408,6 +425,7 @@ SPDX-License-Identifier: Apache-2.0
   async function settleInstance() {
     if (ownCheck) await ownCheck;
     followOwnToken(draft);
+    followFileSource();
     forgetSignInIfMoved();
   }
 

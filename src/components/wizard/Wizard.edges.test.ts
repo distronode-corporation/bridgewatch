@@ -665,6 +665,40 @@ describe("the CLI token as detections come and go", () => {
     expect(await testedToken(api)).toEqual(CUSTOM);
   });
 
+  it("never sends a config's own keyring item to another instance, and keeps it for the file's (#130)", async () => {
+    const detect = vi.fn(async (base: string) =>
+      base === "https://gitlab.other.example" ? found("glab:gitlab.other.example:token") : { status: "not_found", service: "glab:gitlab.third.example" },
+    );
+    const api = fakeApi({ detectCliToken: detect });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.example.com", token: CUSTOM } });
+    await settle();
+    expect(await testedToken(api)).toEqual(CUSTOM);
+    // Another instance with a CLI item: that instance's item, never the file's.
+    await type("#wizard-base-url", "https://gitlab.other.example");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(await testedToken(api)).toEqual({ keyring: { service: "glab:gitlab.other.example:token", user: "" } });
+    // One with none: the file's item is not sent there either.
+    await type("#wizard-base-url", "https://gitlab.third.example");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(await testedToken(api)).not.toEqual(CUSTOM);
+    // Back on the file's instance, its own item is the token again.
+    await type("#wizard-base-url", "https://gitlab.example.com");
+    q("#wizard-base-url")!.dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    await click('input[name="token-mode"][value="glab"]');
+    expect(await testedToken(api)).toEqual(CUSTOM);
+  });
+
+  it("drops the file's keyring item for another instance even when Test connection comes before the field's blur", async () => {
+    const api = fakeApi({ detectCliToken: vi.fn(async () => ({ status: "not_found", service: "glab:gitlab.other.example" })) });
+    await start(api, { initial: { account: "work", base_url: "https://gitlab.example.com", token: CUSTOM } });
+    await settle();
+    await type("#wizard-base-url", "https://gitlab.other.example");
+    expect(await testedToken(api)).not.toEqual(CUSTOM);
+  });
+
   it("adopts the detected item when no keyring source is set", async () => {
     const api = fakeApi({ detectCliToken: vi.fn(async () => found("glab:gitlab.com:token")) });
     await start(api, { initial: { account: "work", base_url: "https://gitlab.com", token: { own: true } } });
