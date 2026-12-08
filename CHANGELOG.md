@@ -13,12 +13,6 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
-### Security
-
-- serde_json 1.0.157, which fixes RUSTSEC-2026-0649 (a `RawValue` deserialized from a map skipped
-  JSON validation), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the
-  stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a non-UTF-8 error message).
-
 ### Fixed
 
 - **A repeated Settings notice is read out.** Settings cleared its notice and wrote the
@@ -36,6 +30,9 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   timeout). Its proxy settings change to match too: `HTTPS_PROXY` or `ALL_PROXY` is
   used for the report and `NO_PROXY` is honoured, while `HTTP_PROXY` alone, which the
   SDK's client also used for https, is no longer used for it.
+- serde_json 1.0.157, which fixes RUSTSEC-2026-0649 (a `RawValue` deserialized from a map skipped
+  JSON validation), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the
+  stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a non-UTF-8 error message).
 
 ## [2.2.0] - 2026-11-19
 
