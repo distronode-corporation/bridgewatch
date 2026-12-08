@@ -21,8 +21,6 @@ reviews:
         not, and flag a new licence exception that states no reason.
     - path: "**/package.json"
       instructions: >-
-        A new or changed dependency follows the dependency rules in this
-        repository's CONTRIBUTING.md (whether runtime dependencies are allowed,
-        how they are pinned, where the reason is written down), and the licence
-        policy the repository states or its CI enforces. Flag one that breaks
-        them, and any dependency that adds an install script.
+        A new dependency needs its reason stated in the pull request, a licence
+        this repository's licence checks accept, and no install script. Flag one
+        that lacks any of these.
