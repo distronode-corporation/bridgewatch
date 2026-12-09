@@ -29,6 +29,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       build_installers:
@@ -42,12 +44,14 @@ on:
 permissions:
   contents: read
 
-# Per ref. The event name is part of the group so a manual installer run on main is
-# not cancelled by the next push to main (or the reverse), and only pull requests
-# cancel in flight: a superseded PR run is waste, a superseded main run is history.
+# Per ref. The event name is part of the group so a manual installer run on main is not
+# cancelled by the next push to main (or the reverse), and pull requests and merge-queue
+# runs cancel in flight: a superseded PR run is waste, a superseded main run is history. A
+# re-queued entry reuses its queue ref, so without this its new run waits behind the dead
+# run of the removed entry.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -499,8 +503,10 @@ jobs:
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           version: 1.30.1
-          advanced-security: ${{ github.event_name != 'pull_request' }}
-          annotations: ${{ github.event_name == 'pull_request' }}
+          # A merge-queue run is treated like a pull request run: its ref is temporary, so
+          # its findings are annotations, not a code scanning upload.
+          advanced-security: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+          annotations: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
   # The CLI as a release ships it, on every push and pull request: the same build step
   # release.yml runs (fully stripped; universal on macOS), the npm package packed
