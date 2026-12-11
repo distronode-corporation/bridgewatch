@@ -4,16 +4,22 @@
 
 # OSV-Scanner's ignore list, read by OpenSSF Scorecard's Vulnerabilities check
 # and by `osv-scanner scan source -r .`. It MIRRORS deny.toml's [advisories]
-# `ignore`: the same seven advisories, the same reasons, and the reasoning for
+# `ignore`: the same six advisories, the same reasons, and the reasoning for
 # each (the path it arrives by and what would retire it) is written there, not
 # here. cargo-deny is the gate (CI fails on any advisory not in its list); this
-# file only stops Scorecard counting the seven that list already answers.
+# file only stops Scorecard counting the six that list already answers, and
+# chrono, the one exception below.
 #
 # ⛔ KEEP THE TWO LISTS IN STEP. Add an advisory here only once deny.toml
 # ignores it, and remove it here the day it leaves deny.toml. cargo-deny has no
 # expiry field, so no `ignoreUntil` is set here either; the zbus entries (2027-01-21)
-# and the chrono entry (2027-02-18) carry their review date in the reason text in
-# both files.
+# carry their review date in the reason text in both files.
+#
+# One exception, chrono (RUSTSEC-2026-0543), last: it is in Cargo.lock but never
+# built, so cargo-deny, which resolves features, never meets it and deny.toml has
+# no entry (its [advisories] comment has the path). osv-scanner reads the lock
+# file alone and would count it. Remove the entry once Cargo.lock no longer lists
+# chrono.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0429"
@@ -41,4 +47,4 @@ reason = "zvariant_derive unmaintained (merged into zbus 6), via zbus 5.13 from 
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-reason = "chrono unmaintained, all versions, no fixed release; a direct dependency of bridgewatch-core and bridgewatch-app; not a vulnerability, no known security issue; migration to jiff or time tracked in #106; review by 2027-02-18"
+reason = "chrono unmaintained, all versions; not a vulnerability; never built: in Cargo.lock only as an optional dependency of serde_with 3.23.0 (through tauri-utils) behind a weak feature, which Cargo records without enabling; bridgewatch moved to jiff in #106"

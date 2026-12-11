@@ -16,7 +16,7 @@ use bridgewatch_core::eta::{
 };
 use bridgewatch_core::poll::Poller;
 use bridgewatch_core::verdict::PipelineView;
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 /// A path in the temp dir, unique to one call and removed when dropped: a file,
 /// or a directory with everything in it.
@@ -47,7 +47,7 @@ impl Drop for TempPath {
 /// When the synthetic pipeline below was created.
 const CREATED: &str = "2026-01-05T10:00:00Z";
 
-fn created() -> DateTime<Utc> {
+fn created() -> Timestamp {
     CREATED.parse().expect("a valid time")
 }
 
@@ -324,7 +324,7 @@ async fn a_watch_with_eta_off_neither_records_nor_shows_an_estimate() {
         &[set_main("eta", EditValue::Boolean(false))],
     )
     .with_eta_history(history.path())
-    .with_clock(|| created() + Duration::seconds(390));
+    .with_clock(|| created() + SignedDuration::from_secs(390));
     let tick = poller.tick().await;
     assert_eq!(main_row(&tick.snapshot).eta, None);
 }
@@ -335,7 +335,7 @@ async fn a_row_whose_marker_is_running_shows_the_median_and_how_far_in_it_is() {
     let history = seeded_history(&[600, 660, 720]);
     let mut poller = poller_over(&fixture.path(), &[])
         .with_eta_history(history.path())
-        .with_clock(|| created() + Duration::seconds(390));
+        .with_clock(|| created() + SignedDuration::from_secs(390));
     let tick = poller.tick().await;
     let row = main_row(&tick.snapshot);
     assert_eq!(row.deploy, "in_progress");
@@ -359,7 +359,7 @@ async fn a_live_row_whose_marker_has_not_appeared_yet_shows_the_estimate_too() {
     let history = seeded_history(&[600, 660, 720]);
     let mut poller = poller_over(&fixture.path(), &[])
         .with_eta_history(history.path())
-        .with_clock(|| created() + Duration::seconds(30));
+        .with_clock(|| created() + SignedDuration::from_secs(30));
     let tick = poller.tick().await;
     let row = main_row(&tick.snapshot);
     assert_eq!(row.deploy, "absent");
@@ -382,7 +382,7 @@ async fn a_live_row_on_a_watch_without_markers_has_nothing_to_estimate() {
         &[set_main("deploy_markers", EditValue::Array(Vec::new()))],
     )
     .with_eta_history(history.path())
-    .with_clock(|| created() + Duration::seconds(30));
+    .with_clock(|| created() + SignedDuration::from_secs(30));
     let tick = poller.tick().await;
     assert_eq!(main_row(&tick.snapshot).eta, None);
 }
@@ -393,7 +393,7 @@ async fn a_deploy_past_twice_its_usual_time_shows_no_estimate() {
     let history = seeded_history(&[600, 660, 720]);
     let mut poller = poller_over(&fixture.path(), &[])
         .with_eta_history(history.path())
-        .with_clock(|| created() + Duration::seconds(1321));
+        .with_clock(|| created() + SignedDuration::from_secs(1321));
     let tick = poller.tick().await;
     assert_eq!(main_row(&tick.snapshot).eta, None);
 }
@@ -404,7 +404,7 @@ async fn two_samples_are_not_enough_to_show_anything() {
     let history = seeded_history(&[600, 660]);
     let mut poller = poller_over(&fixture.path(), &[])
         .with_eta_history(history.path())
-        .with_clock(|| created() + Duration::seconds(30));
+        .with_clock(|| created() + SignedDuration::from_secs(30));
     let tick = poller.tick().await;
     assert_eq!(main_row(&tick.snapshot).eta, None);
 }

@@ -807,8 +807,8 @@ pub fn rank_recent(projects: Vec<ProjectSummary>) -> Vec<RecentProject> {
     let when = |p: &ProjectSummary| {
         p.last_activity_at
             .as_deref()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.timestamp_millis())
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            .map(|t| t.as_millisecond())
     };
     let mut ranked: Vec<(Option<i64>, ProjectSummary)> =
         projects.into_iter().map(|p| (when(&p), p)).collect();

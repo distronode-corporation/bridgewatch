@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::verdict::PipelineView;
@@ -97,9 +97,9 @@ pub fn estimate(samples: &[u64], elapsed_secs: i64) -> Option<Eta> {
 /// Seconds from `from` to `to`, both RFC 3339, or `None` when either does not
 /// parse. Negative when `to` is earlier.
 pub fn seconds_between(from: &str, to: &str) -> Option<i64> {
-    let from = DateTime::parse_from_rfc3339(from).ok()?;
-    let to = DateTime::parse_from_rfc3339(to).ok()?;
-    Some((to - from).num_seconds())
+    let from: Timestamp = from.parse().ok()?;
+    let to: Timestamp = to.parse().ok()?;
+    Some(to.duration_since(from).as_secs())
 }
 
 /// The sample one deployed pipeline gives, or `None` when it gives none.
@@ -265,7 +265,7 @@ fn normalise(samples: &mut Vec<Sample>) {
 }
 
 /// Seconds from `created_at` to `now`, or `None` when it does not parse.
-pub fn elapsed_since(created_at: Option<&str>, now: DateTime<Utc>) -> Option<i64> {
-    let created = DateTime::parse_from_rfc3339(created_at?).ok()?;
-    Some((now - created.with_timezone(&Utc)).num_seconds())
+pub fn elapsed_since(created_at: Option<&str>, now: Timestamp) -> Option<i64> {
+    let created: Timestamp = created_at?.parse().ok()?;
+    Some(now.duration_since(created).as_secs())
 }

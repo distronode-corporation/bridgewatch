@@ -287,7 +287,7 @@ impl AppState {
     pub fn status(&self, launch_at_login: bool, crash: (bool, bool)) -> Status {
         let mut inner = self.lock();
         let answer = inner.config.as_ref().map(|c| c.ui.send_crash_reports);
-        let notifications_paused = inner.quiet.view(chrono::Utc::now());
+        let notifications_paused = inner.quiet.view(jiff::Timestamp::now());
         let needs_approval = self.needs_approval(inner.config.as_ref());
         Status {
             config_path: self.config_path.display().to_string(),

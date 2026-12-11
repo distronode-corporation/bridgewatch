@@ -1402,3 +1402,53 @@ async fn a_skipped_pipeline_does_not_take_the_icon_from_the_real_one_before_it()
         Some("succeeded_no_deploy")
     );
 }
+
+/// The snapshot's time on the wire is the RFC 3339 text chrono wrote before the
+/// move to jiff (#106): a snapshot written by 2.2.0 still reads, to the
+/// nanosecond, and what is written now reads back the same.
+#[test]
+fn a_snapshot_written_by_the_chrono_release_still_reads() {
+    // As chrono 0.4 wrote `last_poll`: nanoseconds, then whole seconds.
+    for (written, seconds, nanos) in [
+        ("2026-12-11T20:17:24.123456789Z", 1_797_020_244, 123_456_789),
+        ("2026-12-11T20:17:24.120Z", 1_797_020_244, 120_000_000),
+        ("2026-01-01T00:06:30Z", 1_767_225_990, 0),
+    ] {
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "icon_state": "unknown",
+            "watches": [],
+            "errors": [],
+            "last_poll": written,
+            "request_log": [{
+                "method": "GET",
+                "path": "/api/v4/projects",
+                "status": 200,
+                "ms": 1,
+                "ratelimit_remaining": null,
+                "ratelimit_reset": null,
+                "retry_after": null,
+                "error": null,
+                "at": written,
+            }],
+        }))
+        .expect("the old snapshot reads");
+        assert_eq!(snapshot.last_poll.as_second(), seconds, "{written}");
+        assert_eq!(snapshot.last_poll.subsec_nanosecond(), nanos, "{written}");
+        assert_eq!(snapshot.request_log[0].at, snapshot.last_poll);
+
+        let again: Snapshot =
+            serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap();
+        assert_eq!(again.last_poll, snapshot.last_poll, "{written}");
+    }
+
+    // A whole second is written exactly as chrono wrote it.
+    let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+        "icon_state": "unknown", "watches": [], "errors": [],
+        "last_poll": "2026-01-01T00:06:30Z", "request_log": [],
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["last_poll"],
+        "2026-01-01T00:06:30Z"
+    );
+}

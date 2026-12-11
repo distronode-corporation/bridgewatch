@@ -80,7 +80,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::client::wire::github as wire;
 use crate::config::workflow_file;
@@ -116,7 +116,7 @@ pub(super) struct Group {
 pub(super) struct Expect<'a> {
     /// `(as written, file name)`, first spelling kept, one per file name.
     workflows: Vec<(String, String)>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     workflow_url: &'a dyn Fn(&str) -> String,
 }
 
@@ -125,7 +125,7 @@ impl<'a> Expect<'a> {
     /// entries are dropped; validation says so.
     pub fn new(
         entries: &[String],
-        now: DateTime<Utc>,
+        now: Timestamp,
         workflow_url: &'a dyn Fn(&str) -> String,
     ) -> Self {
         let mut workflows: Vec<(String, String)> = Vec::new();
@@ -147,7 +147,7 @@ impl<'a> Expect<'a> {
 
 /// A run, with the two things grouping reads parsed once.
 struct Member {
-    created: Option<DateTime<Utc>>,
+    created: Option<Timestamp>,
     run: wire::WorkflowRun,
 }
 
@@ -170,10 +170,12 @@ pub(super) fn fold(
     page_full: bool,
     expect: &Expect<'_>,
 ) -> Vec<Group> {
-    // Clamped, because `Duration::seconds` and the date arithmetic below both
-    // panic on overflow and the value is whatever the file says. A century is
-    // "every run of this commit and event", which is what an absurd window asks.
-    let window = chrono::Duration::seconds(window_secs.min(MAX_WINDOW_SECS) as i64);
+    // Clamped, because the value is whatever the file says and an absurd one
+    // must not wrap negative on the way to `i64`. A century is "every run of
+    // this commit and event", which is what an absurd window asks. The
+    // comparisons below measure the gap between two instants rather than
+    // moving an instant by the window, so no instant can overflow.
+    let window = SignedDuration::from_secs(window_secs.min(MAX_WINDOW_SECS) as i64);
     let oldest_on_page = runs
         .iter()
         .filter_map(|r| parse(r.created_at.as_deref()))
@@ -193,16 +195,16 @@ pub(super) fn fold(
         });
     }
 
-    let mut groups: Vec<(Option<DateTime<Utc>>, Group)> = Vec::new();
+    let mut groups: Vec<(Option<Timestamp>, Group)> = Vec::new();
     for (_, mut members) in by_key {
         // Newest first. An unreadable time sorts last and, below, never joins
         // or anchors anything.
         members.sort_by(|a, b| b.created.cmp(&a.created).then(b.run.id.cmp(&a.run.id)));
         let mut current: Vec<Member> = Vec::new();
-        let mut anchor: Option<DateTime<Utc>> = None;
+        let mut anchor: Option<Timestamp> = None;
         for member in members {
             let joins = match (anchor, member.created) {
-                (Some(newest), Some(created)) => newest - created <= window,
+                (Some(newest), Some(created)) => newest.duration_since(created) <= window,
                 _ => false,
             };
             if !joins && !current.is_empty() {
@@ -221,8 +223,8 @@ pub(super) fn fold(
     }
 
     if page_full && let Some(oldest) = oldest_on_page {
-        let complete = |anchor: &Option<DateTime<Utc>>| match anchor {
-            Some(newest) => *newest - window > oldest,
+        let complete = |anchor: &Option<Timestamp>| match anchor {
+            Some(newest) => newest.duration_since(oldest) > window,
             // A group of one with no readable time cannot have lost a member.
             None => true,
         };
@@ -245,7 +247,7 @@ pub(super) fn fold(
 /// One group's row and bridges, from its members (at least one).
 fn build(
     mut members: Vec<Member>,
-    window: chrono::Duration,
+    window: SignedDuration,
     commit_url: &dyn Fn(&str) -> String,
     expect: &Expect<'_>,
 ) -> Group {
@@ -277,8 +279,8 @@ fn build(
     // GitHub always sends `created_at`, and waiting on a clock that cannot be
     // read would hide the failure for good.
     let newest_created = members.iter().filter_map(|m| m.created).max();
-    let decided =
-        !runs_status.is_live() && newest_created.is_none_or(|newest| expect.now - newest > window);
+    let decided = !runs_status.is_live()
+        && newest_created.is_none_or(|newest| expect.now.duration_since(newest) > window);
     let status = if !missing.is_empty() && !decided {
         // Every run is settled or the group is live anyway; either way it is
         // not finished until the absence is a fact. See the module docs.
@@ -450,10 +452,8 @@ pub(super) fn group_status(statuses: &[Status]) -> Status {
     statuses.first().cloned().expect("a group has a run")
 }
 
-fn parse(value: Option<&str>) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value?)
-        .ok()
-        .map(|t| t.with_timezone(&Utc))
+fn parse(value: Option<&str>) -> Option<Timestamp> {
+    value?.parse().ok()
 }
 
 /// The earliest readable timestamp, kept as GitHub wrote it.

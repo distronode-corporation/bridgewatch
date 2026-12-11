@@ -71,9 +71,9 @@ impl Clock {
     fn set(&self, secs: i64) {
         self.0.store(secs, Ordering::SeqCst);
     }
-    fn reader(&self) -> impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static {
+    fn reader(&self) -> impl Fn() -> jiff::Timestamp + Send + Sync + 'static {
         let at = self.0.clone();
-        move || chrono::DateTime::from_timestamp(at.load(Ordering::SeqCst), 0).unwrap()
+        move || jiff::Timestamp::from_second(at.load(Ordering::SeqCst)).unwrap()
     }
 }
 
@@ -119,14 +119,14 @@ fn replies(t: &ScriptTransport, fragment: &str, n: usize, response: HttpResponse
 /// A real "now" for the tests whose expiry rides in a header: the header is
 /// read against the wall clock (see `health::HEADER_NOW_SLACK_SECS`).
 fn wall() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 /// `2026-11-10 12:00:00 UTC`, the header's spelling.
 fn header_time(secs: i64) -> String {
-    chrono::DateTime::from_timestamp(secs, 0)
+    jiff::Timestamp::from_second(secs)
         .unwrap()
-        .format("%Y-%m-%d %H:%M:%S UTC")
+        .strftime("%Y-%m-%d %H:%M:%S UTC")
         .to_string()
 }
 
