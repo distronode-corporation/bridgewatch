@@ -89,7 +89,7 @@ jobs:
       body: ${{ steps.notes.outputs.body }}
       have_notes: ${{ steps.notes.outputs.have_notes }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -185,7 +185,7 @@ jobs:
       CARGO_ABOUT_SHA256: 9099a59e820c38a68b9d65f300662a567d56562f9a10f6aa4c7e86c17c2566af
       CARGO_ABOUT_ASSET_ID: "519590057"
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,7 +235,7 @@ jobs:
           grep -qE '^  - clap ' target/licenses/THIRD-PARTY-LICENSES-cli.txt \
             || { echo "::error::THIRD-PARTY-LICENSES-cli.txt does not list clap"; exit 1; }
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -318,7 +318,7 @@ jobs:
       VERSION: ${{ needs.guard.outputs.version }}
       CLI_TARGET: ${{ matrix.cli_target }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -351,7 +351,7 @@ jobs:
       # restored target/ or node_modules is build input that nobody reviewed in this
       # run. The release is rare and the minutes are cheap next to shipping an artifact
       # built from a poisoned cache under a valid provenance attestation.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -771,7 +771,7 @@ jobs:
       # Must equal crash::release_name() in the binaries.
       SENTRY_RELEASE: com.distronode.bridgewatch@${{ needs.guard.outputs.version }}+${{ needs.guard.outputs.build }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       # Full history, for `set-commits --auto`, which reads it from git.
@@ -839,7 +839,7 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.guard.outputs.version }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       # v8 of download-artifact and v7 of upload-artifact both depend on
@@ -1020,7 +1020,7 @@ jobs:
       VERSION: ${{ needs.guard.outputs.version }}
       TARGETS: universal-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1028,7 +1028,7 @@ jobs:
           persist-credentials: false
 
       # registry-url as npm's trusted publishing guide has it. No cache, as everywhere here.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
