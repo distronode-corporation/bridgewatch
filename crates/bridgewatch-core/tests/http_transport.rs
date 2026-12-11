@@ -212,7 +212,7 @@ fn entry(path: &str) -> RequestLog {
         ratelimit_reset: None,
         retry_after: None,
         error: None,
-        at: chrono::Utc::now(),
+        at: jiff::Timestamp::now(),
     }
 }
 

@@ -228,7 +228,7 @@ pub struct RequestLog {
     /// The error, when there was one.
     pub error: Option<String>,
     /// When the request was issued.
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: jiff::Timestamp,
 }
 
 /// A bounded ring of recent requests, shared between the poller and the GUI.
@@ -548,7 +548,8 @@ impl Conn {
                 .token_expiration
                 .as_deref()
                 .and_then(crate::health::parse_github_expiration)
-            && (at - chrono::Utc::now().timestamp()).abs() > crate::health::HEADER_NOW_SLACK_SECS
+            && (at - jiff::Timestamp::now().as_second()).abs()
+                > crate::health::HEADER_NOW_SLACK_SECS
         {
             self.probe.expires(Expiry {
                 at,
@@ -646,7 +647,7 @@ impl Conn {
                     ratelimit_reset: response.ratelimit_reset,
                     retry_after: response.retry_after,
                     error: error.as_ref().map(ToString::to_string),
-                    at: chrono::Utc::now(),
+                    at: jiff::Timestamp::now(),
                 });
                 match error {
                     Some(e) => Err(e),
@@ -664,7 +665,7 @@ impl Conn {
                     ratelimit_reset: None,
                     retry_after: e.retry_after(),
                     error: Some(e.to_string()),
-                    at: chrono::Utc::now(),
+                    at: jiff::Timestamp::now(),
                 });
                 Err(e)
             }

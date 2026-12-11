@@ -221,7 +221,7 @@ impl Poller {
             ledger_path: None,
             eta: EtaHistory::default(),
             eta_path: None,
-            clock: Arc::new(chrono::Utc::now),
+            clock: Arc::new(jiff::Timestamp::now),
             sender,
             last_any_live: false,
             refused: Vec::new(),
@@ -465,7 +465,7 @@ impl Poller {
     /// elapsed time reads it.
     pub fn with_clock(
         mut self,
-        clock: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static,
+        clock: impl Fn() -> jiff::Timestamp + Send + Sync + 'static,
     ) -> Self {
         self.clock = Arc::new(clock);
         self
@@ -697,7 +697,7 @@ impl Poller {
         // Token health (F3), from what this tick's and earlier requests showed:
         // no request of its own. A refused account (its credential never
         // resolved) has sent nothing and says it on its watches already.
-        let now_secs = now.timestamp();
+        let now_secs = now.as_second();
         let mut tokens = Vec::new();
         let mut healthy = Vec::new();
         for (name, client) in &self.clients {
@@ -746,7 +746,7 @@ impl Poller {
             icon_state: Snapshot::icon_from_watches(&views),
             watches: views,
             errors,
-            last_poll: chrono::Utc::now(),
+            last_poll: jiff::Timestamp::now(),
             request_log: self.ring.entries(),
             tokens,
             acknowledged: Vec::new(),
@@ -895,7 +895,7 @@ impl Poller {
 }
 
 /// The poller's clock. See [`Poller::with_clock`].
-type Clock = Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>;
+type Clock = Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>;
 
 /// Record a sample for every row of this view whose deploy is `live` and that
 /// has not been measured yet. Returns whether anything was recorded.
@@ -952,7 +952,7 @@ fn annotate_eta(
     history: &EtaHistory,
     state: &WatchState,
     view: &mut WatchView,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) {
     let has_markers = !state.watch.deploy_markers.is_empty();
     let samples = history.samples(&state.watch.id);

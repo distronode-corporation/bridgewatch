@@ -318,9 +318,9 @@ pub fn span(secs: u64) -> String {
 
 /// Unix seconds as `2026-11-10 00:00 UTC`.
 pub fn stamp(secs: i64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
-        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| format!("{secs}"))
+    jiff::Timestamp::from_second(secs)
+        .map(|t| t.strftime("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|_| format!("{secs}"))
 }
 
 /// GitHub's `github-authentication-token-expiration`, as Unix seconds.
@@ -334,18 +334,18 @@ pub fn parse_github_expiration(value: &str) -> Option<i64> {
         Some(rest) => format!("{rest} +0000"),
         None => value.to_string(),
     };
-    chrono::DateTime::parse_from_str(&value, "%Y-%m-%d %H:%M:%S %z")
+    jiff::Timestamp::strptime("%Y-%m-%d %H:%M:%S %z", &value)
         .ok()
-        .map(|t| t.timestamp())
+        .map(|t| t.as_second())
 }
 
 /// GitLab's `expires_at` (`YYYY-MM-DD`), as Unix seconds: 00:00 UTC on that
 /// date, the earliest reading. `None` for anything else.
 pub fn parse_gitlab_date(value: &str) -> Option<i64> {
-    chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+    jiff::civil::Date::strptime("%Y-%m-%d", value.trim())
         .ok()
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|t| t.and_utc().timestamp())
+        .and_then(|d| jiff::tz::Offset::UTC.to_timestamp(d.into()).ok())
+        .map(|t| t.as_second())
 }
 
 /// What a GitLab 401 says about the token.

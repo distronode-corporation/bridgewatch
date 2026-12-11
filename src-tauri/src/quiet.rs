@@ -12,17 +12,17 @@
 //! quits.
 
 use bridgewatch_core::notify::{Notification, batch};
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 /// How long the menu's timed pause lasts.
-pub const PAUSE_FOR: Duration = Duration::hours(1);
+pub const PAUSE_FOR: SignedDuration = SignedDuration::from_hours(1);
 
 /// A pause in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pause {
     /// Until this instant.
-    Until(DateTime<Utc>),
+    Until(Timestamp),
     /// Until somebody resumes.
     UntilResumed,
 }
@@ -31,7 +31,7 @@ pub enum Pause {
 /// `null` for "until you resume".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PauseView {
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
 }
 
 /// The pause state. `Default` is not paused.
@@ -42,7 +42,7 @@ pub struct Quiet {
 
 impl Quiet {
     /// Pause for [`PAUSE_FOR`] from `now`.
-    pub fn pause_for_an_hour(&mut self, now: DateTime<Utc>) {
+    pub fn pause_for_an_hour(&mut self, now: Timestamp) {
         self.pause = Some(Pause::Until(now + PAUSE_FOR));
     }
 
@@ -57,7 +57,7 @@ impl Quiet {
     }
 
     /// The pause in force at `now`, forgetting one that has run out.
-    pub fn current(&mut self, now: DateTime<Utc>) -> Option<Pause> {
+    pub fn current(&mut self, now: Timestamp) -> Option<Pause> {
         if let Some(Pause::Until(at)) = self.pause
             && now >= at
         {
@@ -67,7 +67,7 @@ impl Quiet {
     }
 
     /// [`Self::current`] in the popover's shape.
-    pub fn view(&mut self, now: DateTime<Utc>) -> Option<PauseView> {
+    pub fn view(&mut self, now: Timestamp) -> Option<PauseView> {
         self.current(now).map(|p| PauseView {
             until: match p {
                 Pause::Until(at) => Some(at),
@@ -79,7 +79,7 @@ impl Quiet {
     /// What of one tick's notifications reaches the OS at `now`: nothing while
     /// paused, otherwise the tick's notifications with a burst folded into
     /// one ([`batch`]).
-    pub fn outgoing(&mut self, now: DateTime<Utc>, tick: Vec<Notification>) -> Vec<Notification> {
+    pub fn outgoing(&mut self, now: Timestamp, tick: Vec<Notification>) -> Vec<Notification> {
         if tick.is_empty() {
             return tick;
         }
@@ -96,8 +96,8 @@ mod tests {
     use super::*;
     use bridgewatch_core::notify::NotifyKind;
 
-    fn at(secs: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap()
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + secs).unwrap()
     }
 
     fn notes(n: u64) -> Vec<Notification> {

@@ -13,6 +13,20 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Changed
+
+- **Off chrono, onto jiff.** `chrono` is unmaintained (RUSTSEC-2026-0543), so every date and
+  time in the core, the command line and the app is now a `jiff::Timestamp`: the API's
+  RFC 3339 times, the ages and durations, the token expiry headers and dates, the "Pause
+  notifications" deadline and the snapshot's `last_poll`. jiff, which the advisory names,
+  writes and reads a timestamp as RFC 3339 with serde, the same text chrono wrote, so
+  `check --json` and the popover read as before, and a snapshot written by 2.2.0 still
+  reads. Its durations measure the gap between two instants, so a hostile timestamp or
+  window can no longer overflow the arithmetic. chrono is no longer built (#106). For anyone
+  building on `bridgewatch-core`, the public types that carried `chrono::DateTime<Utc>` now
+  carry `jiff::Timestamp`: `Snapshot::last_poll`, `RequestLog::at`, the `with_clock` seams
+  and `eta::elapsed_since`.
+
 ### Fixed
 
 - **A repeated Settings notice is read out.** Settings cleared its notice and wrote the

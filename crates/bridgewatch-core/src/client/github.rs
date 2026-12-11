@@ -74,7 +74,7 @@ pub fn web_origin(base_url: &str) -> String {
 
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
@@ -142,7 +142,7 @@ pub struct GitHubClient {
     groups: Arc<Mutex<group::Memo>>,
     /// What `expect` measures a group's window against. The wall clock, except
     /// in a test that has to step over a window without sleeping through it.
-    clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     /// The account's `actions`: whether a re-run may be SENT.
     actions: bool,
     /// The annotations already fetched. See [`AnnotationMemo`].
@@ -169,7 +169,7 @@ impl GitHubClient {
         Self {
             conn: Conn::new(account, token, transport, ring),
             groups: Arc::new(Mutex::new(group::Memo::default())),
-            clock: Arc::new(Utc::now),
+            clock: Arc::new(Timestamp::now),
             actions: account.actions,
             annotations: Arc::default(),
         }
@@ -180,7 +180,7 @@ impl GitHubClient {
     /// Only `expect` reads it: whether a commit group's window has passed is
     /// the one thing this client decides by the time rather than by a response,
     /// and a test that proves the passing has to be able to move it.
-    pub fn with_clock(mut self, clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) -> Self {
+    pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
         self
     }

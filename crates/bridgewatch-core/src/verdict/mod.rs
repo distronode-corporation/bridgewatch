@@ -110,12 +110,9 @@ pub fn job_duration(job: &Job) -> Option<f64> {
     if let Some(d) = job.duration {
         return Some(d);
     }
-    let parse = |s: &Option<String>| {
-        s.as_deref()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-    };
+    let parse = |s: &Option<String>| s.as_deref().and_then(|t| t.parse::<jiff::Timestamp>().ok());
     let (start, end) = (parse(&job.started_at)?, parse(&job.finished_at)?);
-    let millis = end.signed_duration_since(start).num_milliseconds();
+    let millis = end.duration_since(start).as_millis();
     (millis >= 0).then(|| millis as f64 / 1000.0)
 }
 
@@ -279,7 +276,7 @@ pub struct Snapshot {
     /// Errors that are not attributable to one watch.
     pub errors: Vec<String>,
     /// When this snapshot was built.
-    pub last_poll: chrono::DateTime<chrono::Utc>,
+    pub last_poll: jiff::Timestamp,
     /// The recent request ring, for the debug pane.
     pub request_log: Vec<RequestLog>,
     /// Every account whose token or sign-in is about to stop working, or
@@ -302,7 +299,7 @@ impl Snapshot {
             icon_state: IconState::Unknown,
             watches: Vec::new(),
             errors: Vec::new(),
-            last_poll: chrono::Utc::now(),
+            last_poll: jiff::Timestamp::now(),
             request_log: Vec::new(),
             tokens: Vec::new(),
             acknowledged: Vec::new(),

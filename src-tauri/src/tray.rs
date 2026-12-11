@@ -236,7 +236,7 @@ fn build_menu(app: &AppHandle, paused: bool) -> tauri::Result<(Menu<tauri::Wry>,
 /// Whether notifications are paused now.
 fn paused_now(app: &AppHandle) -> bool {
     app.state::<Arc<AppState>>()
-        .with_quiet(|q| q.current(chrono::Utc::now()).is_some())
+        .with_quiet(|q| q.current(jiff::Timestamp::now()).is_some())
 }
 
 /// Build the tray icon, its menu and its event handlers.
@@ -383,7 +383,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         ID_PAUSE_HOUR | ID_PAUSE_UNTIL_RESUMED | ID_RESUME => {
             app.state::<Arc<AppState>>().with_quiet(|q| match id {
-                ID_PAUSE_HOUR => q.pause_for_an_hour(chrono::Utc::now()),
+                ID_PAUSE_HOUR => q.pause_for_an_hour(jiff::Timestamp::now()),
                 ID_PAUSE_UNTIL_RESUMED => q.pause_until_resumed(),
                 _ => q.resume(),
             });

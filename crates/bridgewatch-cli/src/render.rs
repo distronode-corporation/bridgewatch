@@ -114,7 +114,7 @@ pub fn one_line(s: &Snapshot) -> String {
         .collect();
     format!(
         "{} {} | {}",
-        s.last_poll.format("%H:%M:%S"),
+        s.last_poll.strftime("%H:%M:%S"),
         s.icon_state,
         parts.join("  ")
     )

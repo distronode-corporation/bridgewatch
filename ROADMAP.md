@@ -12,9 +12,6 @@ item or to propose a new one.
 
 ## Planned
 
-- **Off chrono.** The `chrono` crate is unmaintained (RUSTSEC-2026-0543, tolerated in
-  `deny.toml` with its reason for now). The plan is to move to a maintained date and time
-  crate ([issue #106](https://github.com/distronode-corporation/bridgewatch/issues/106)).
 - **A global shortcut on Wayland.** `[ui].hotkey` registers through X11 only, so a Wayland
   session gets no global shortcut. The desktop portal's GlobalShortcuts interface, through
   D-Bus, is the route the limitations page names.

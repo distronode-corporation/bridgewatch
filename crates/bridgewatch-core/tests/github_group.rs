@@ -1455,10 +1455,8 @@ fn the_keys_default_to_the_phase_two_behaviour_and_are_never_written_unasked() {
 /// 09:00:00, the second every push below was created in.
 const T0: &str = "2026-09-18T09:00:00Z";
 
-fn at(t: &str) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(t)
-        .expect("a test time parses")
-        .with_timezone(&chrono::Utc)
+fn at(t: &str) -> jiff::Timestamp {
+    t.parse().expect("a test time parses")
 }
 
 /// A run with its workflow file. `conclusion` empty is still in progress.
@@ -1487,7 +1485,7 @@ fn flows_page(runs: &[String]) -> String {
 
 /// A stoppable clock, shared with the client it drives.
 #[derive(Clone)]
-struct Clock(Arc<Mutex<chrono::DateTime<chrono::Utc>>>);
+struct Clock(Arc<Mutex<jiff::Timestamp>>);
 
 impl Clock {
     fn at(t: &str) -> Self {
