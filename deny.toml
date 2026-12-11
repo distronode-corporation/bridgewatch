@@ -35,7 +35,7 @@ all-features = true
 # below printed `warning[advisory-not-detected]` on every run, i.e. they were dead lines.
 # Under "all" the same entries are what makes the check pass (exit 0, no warnings).
 # OpenSSF Scorecard reads OSV through OSV-Scanner, not this file, so osv-scanner.toml
-# MIRRORS the seven entries below (same ids, same reasons) for its Vulnerabilities check.
+# MIRRORS the six entries below (same ids, same reasons), plus chrono (see above), for its Vulnerabilities check.
 # ⛔ Keep the two lists in step: an entry added or removed here is added or removed there
 # in the same change.
 unmaintained = "all"
