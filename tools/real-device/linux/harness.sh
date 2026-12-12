@@ -17,6 +17,7 @@
 #   harness.sh token <name>              make up a token, kept in $BWH_RUN/token-<name>
 #   harness.sh entry [account]           bridgewatch's keyring entry, made-up tokens redacted
 #   harness.sh reqs <name>               the requests a stand-in got, by token and path
+#   harness.sh guard                     check the display is this session's own Xvfb
 #   harness.sh shot <name> [x y w h]     check the display tree, then capture it to a PNG
 #   harness.sh click-notification <id> [action]  invoke a notification's action (default
 #                                        "default"), as a click on it would
@@ -42,7 +43,9 @@ need_run() {
 # Run inside the private session. env -i first, so nothing of the caller's environment
 # (WAYLAND_DISPLAY, XDG_SESSION_TYPE, WAYLAND_SOCKET, its DISPLAY, its bus, its HOME)
 # reaches the command. GDK_BACKEND=x11 keeps GTK and WebKitGTK on the private display;
-# a Chromium-based tool run here would also need --ozone-platform=x11.
+# a Chromium-based tool run here would also need --ozone-platform=x11. LLVM_PROFILE_FILE is
+# the one variable let through, so an instrumented build writes its coverage profile where
+# the caller asked (e2e.sh --coverage).
 inside() {
   need_run
   exec env -i PATH="$H/bin:/usr/bin:/bin" HOME="$BWH_RUN/home" XDG_RUNTIME_DIR="$BWH_RUN/run" \
@@ -50,7 +53,8 @@ inside() {
     XDG_CACHE_HOME="$BWH_RUN/home/.cache" TMPDIR="$BWH_RUN/tmp" \
     DISPLAY=":$BWH_DISPLAY" XAUTHORITY="$BWH_RUN/xauthority" GDK_BACKEND=x11 \
     DBUS_SESSION_BUS_ADDRESS="$BWH_BUS" \
-    BWH_RUN="$BWH_RUN" BWH_LOG="$BWH_RUN/log" LANG=C.UTF-8 WEBKIT_DISABLE_COMPOSITING_MODE=1 "$@"
+    BWH_RUN="$BWH_RUN" BWH_LOG="$BWH_RUN/log" LANG=C.UTF-8 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+    ${LLVM_PROFILE_FILE:+"LLVM_PROFILE_FILE=$LLVM_PROFILE_FILE"} "$@"
 }
 
 # The capture guard: the display must be the one this session started, its root window
@@ -149,16 +153,20 @@ reqs)
   need_run
   python3 -I "$H/reqs.py" "$BWH_RUN" "${1:?usage: harness.sh reqs <name>}"
   ;;
+guard)
+  check_display "$BWH_RUN/log/tree-guard.txt"
+  echo "display :$BWH_DISPLAY is this session's Xvfb (pid $BWH_XVFB), $BWH_SCREEN"
+  ;;
 shot)
   need_run
   name="${1:?usage: harness.sh shot <name> [x y w h]}"
   check_display "$BWH_RUN/log/tree-$name.txt"
   out="$BWH_RUN/shots/$name.png"
-  if [ $# -ge 5 ]; then
-    XAUTHORITY="$BWH_RUN/xauthority" ffmpeg -loglevel error -y -f x11grab -video_size "$4x$5" -i ":$BWH_DISPLAY+$2,$3" -frames:v 1 "$out"
-  else
-    XAUTHORITY="$BWH_RUN/xauthority" ffmpeg -loglevel error -y -f x11grab -video_size "$BWH_SCREEN" -i ":$BWH_DISPLAY" -frames:v 1 "$out"
-  fi
+  # A region is cropped from a whole-screen grab: x11grab's own offset (":N+x,y" with a
+  # smaller -video_size) fails on Xvfb with "Invalid argument".
+  crop=()
+  [ $# -ge 5 ] && crop=(-vf "crop=$4:$5:$2:$3")
+  XAUTHORITY="$BWH_RUN/xauthority" ffmpeg -loglevel error -y -f x11grab -video_size "$BWH_SCREEN" -i ":$BWH_DISPLAY" "${crop[@]}" -frames:v 1 "$out"
   echo "$out"
   ;;
 click-notification)
@@ -193,5 +201,5 @@ stop)
   rm -f "$BWH_RUN/session.env"
   echo "stopped; the run directory $BWH_RUN is left for its logs and shots"
   ;;
-*) sed -n '2,20p' "$0"; exit 64 ;;
+*) sed -n '7,29p' "$0"; exit 64 ;;
 esac

@@ -8,7 +8,9 @@
 
 xt.py list                       windows with name, geometry, map state
 xt.py find <substr>              ids of mapped toplevels whose name contains substr
+xt.py named <name>               ids of mapped toplevels whose name is exactly name
 xt.py geom <id>                  x y w h of a window (root-relative)
+xt.py colours <id>               how many distinct colours a window's pixels hold
 xt.py move <x> <y>               pointer
 xt.py click <x> <y> [button]
 xt.py key <keysym> [...]         e.g. Tab, Return, ctrl+a
@@ -64,6 +66,20 @@ class XWindowAttributes(ctypes.Structure):
 
 x11.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XWindowAttributes)]
 
+
+class XImage(ctypes.Structure):
+    # The leading fields of Xlib's XImage, as far as the pixel layout; the rest is unused.
+    _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
+                ("format", ctypes.c_int), ("data", ctypes.POINTER(ctypes.c_ubyte)), ("byte_order", ctypes.c_int),
+                ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int), ("bitmap_pad", ctypes.c_int),
+                ("depth", ctypes.c_int), ("bytes_per_line", ctypes.c_int), ("bits_per_pixel", ctypes.c_int)]
+
+
+x11.XGetImage.restype = ctypes.POINTER(XImage)
+x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
+                          ctypes.c_ulong, ctypes.c_int]
+ZPIXMAP = 2
+
 d = x11.XOpenDisplay(None)
 if not d:
     sys.exit("cannot open display")
@@ -78,7 +94,25 @@ def children(w):
     return [ch[i] for i in range(n.value)]
 
 
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+                                   ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                   ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+                                   ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte))]
+NET_WM_NAME = x11.XInternAtom(d, b"_NET_WM_NAME", 0)
+UTF8_STRING = x11.XInternAtom(d, b"UTF8_STRING", 0)
+
+
 def name(w):
+    # _NET_WM_NAME first: GTK leaves WM_NAME unset for a title Latin-1 cannot hold, such
+    # as "bridgewatch — Settings".
+    kind, fmt, n, after = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+    data = ctypes.POINTER(ctypes.c_ubyte)()
+    if (x11.XGetWindowProperty(d, w, NET_WM_NAME, 0, 1024, 0, UTF8_STRING, ctypes.byref(kind), ctypes.byref(fmt),
+                               ctypes.byref(n), ctypes.byref(after), ctypes.byref(data)) == 0
+            and data and n.value):
+        return ctypes.string_at(data, n.value).decode("utf-8", "replace")
     s = ctypes.c_char_p()
     if x11.XFetchName(d, w, ctypes.byref(s)) and s.value:
         return s.value.decode("utf-8", "replace")
@@ -142,8 +176,29 @@ elif cmd == "find":
         x, y, wd, h, m = geom(w)
         if m == 2 and args[0] in name(w):
             print(f"0x{w:x}")
+elif cmd == "named":
+    for w in children(root):
+        if geom(w)[4] == 2 and name(w) == args[0]:
+            print(f"0x{w:x}")
 elif cmd == "geom":
     print(*geom(int(args[0], 0))[:4])
+elif cmd == "colours":
+    # Read straight from the X server (no capture tool needed): a webview that drew
+    # nothing, or failed to load its page, is one flat colour.
+    w = int(args[0], 0)
+    a = attrs(w)
+    img = x11.XGetImage(d, w, 0, 0, a.width, a.height, ctypes.c_ulong(-1).value, ZPIXMAP)
+    if not img:
+        sys.exit("XGetImage failed")
+    im = img.contents
+    if im.bits_per_pixel != 32:
+        sys.exit(f"unexpected {im.bits_per_pixel} bits per pixel")
+    raw = ctypes.string_at(im.data, im.bytes_per_line * im.height)
+    seen = set()
+    for row in range(im.height):
+        line = raw[row * im.bytes_per_line:row * im.bytes_per_line + im.width * 4]
+        seen.update(line[i:i + 3] for i in range(0, len(line), 4))
+    print(len(seen))
 elif cmd == "move":
     xtst.XTestFakeMotionEvent(d, -1, int(args[0]), int(args[1]), 0)
     x11.XSync(d, 0)

@@ -92,16 +92,39 @@ $H stop
 
 To change what the stand-in serves, rewrite its state file: it is read on every request.
 
+## Linux: the automated checks
+
+`linux/e2e.sh` runs the parts of a whole run that need no judgement, and asserts each one,
+printing PASS or FAIL: the app starts and registers its tray item, the tray menu has its
+items, the poll loop asks the stand-in with the made-up token and swaps the tray icon for
+the failed glyph, the global shortcut shows and hides the popover, a config reload replaces
+the shortcut, "Show status" opens the popover at its configured width with its page drawn,
+"For 1 hour" and "Resume" pause and resume notifications, "Settings…" opens Settings, and
+"Quit bridgewatch" ends the app with status 0 and removes its tray images.
+
+```
+npm ci
+npm run tauri build -- --debug --no-bundle
+tools/real-device/linux/e2e.sh target/debug/bridgewatch-app "$HOME/bw-e2e-1"   # exit 0 = all passed
+```
+
+It needs what `harness.sh check` lists, except ffmpeg, which only makes the captures in
+`$BWH_RUN/shots` (no check reads them). For coverage, build under `cargo llvm-cov
+show-env` and keep its `LLVM_PROFILE_FILE` set when running `e2e.sh`: the app writes its
+profile when the last check quits it, and `cargo llvm-cov report` then counts what the run
+reached. The run directory holds the throwaway keyring and its password: delete it after.
+
 ## Linux: the pieces
 
 | File | What it does |
 |---|---|
 | `harness.sh` | Every command above; `harness.sh` with no argument prints the list. |
+| `e2e.sh` | The automated checks above, through `harness.sh`, `tray.py` and `xt.py`. |
 | `session.sh` | Runs inside `dbus-run-session`: starts Xvfb (it picks a free display, and admits only a client with the run's cookie), the keyring, `desktopd.py` and a `dbus-monitor` log of keyring prompts. |
 | `desktopd.py` | Stand-in notification server (records each notification in `log/notifications.jsonl`; `harness.sh click-notification <id>` invokes its action) and StatusNotifierWatcher (records the tray item in `log/sni.jsonl`). |
 | `gitlab_standin.py` | Loopback GitLab v4 stand-in; records every request with its headers. |
 | `tray.py` | Reads and clicks the app's tray menu over dbusmenu, as a tray host would. |
-| `xt.py` | A small X11 driver over ctypes: list and find windows, click, type, send keys, resize. |
+| `xt.py` | A small X11 driver over ctypes: list and find windows, click, type, send keys, resize, and count a window's colours. |
 | `keyring.py` | Locks and unlocks the throwaway keyring (`harness.sh keyring lock`), for the locked-keyring checks; `harness.sh cancel-prompts <s>` dismisses the unlock prompts it raises. |
 | `reqs.py` | The stand-in's request log, summarised by made-up token and path. |
 | `bin/xdg-open`, `bin/gio` | First on the session's PATH: record what the app asked to open in `log/xdg-open.log` or `log/gio.log`, and open nothing. |

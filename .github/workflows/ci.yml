@@ -181,13 +181,24 @@ jobs:
 
       # A Secret Service for the quiet read's real D-Bus path (token/quiet.rs):
       # gnome-keyring on a private session bus, its login keyring unlocked with a
-      # throwaway password. This leg only; no other job needs one.
-      - name: Install a Secret Service
+      # throwaway password. And what tools/real-device/linux needs to run the real app
+      # on a private display (`harness.sh check` lists it; ffmpeg is left out, it only
+      # makes captures for a person). This leg only; no other job needs either.
+      - name: Install a Secret Service and a private desktop
         run: |
           # Only the Ubuntu archives: see linux-tauri-deps for why packages.microsoft.com goes.
           { sudo grep -lrs --null packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -0r sudo rm -f --
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends gnome-keyring dbus-daemon
+          sudo apt-get install -y -q --no-install-recommends gnome-keyring dbus-daemon \
+            dbus-bin xvfb xauth x11-utils libxtst6 libsecret-tools python3-gi gir1.2-glib-2.0
+
+      # The desktop end-to-end run below builds the app with its frontend embedded.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
 
       # `--workspace`, not a list of packages: a crate never named here would be
       # missing from the report, which check-coverage.py fails as loudly as a crate
@@ -206,6 +217,38 @@ jobs:
             printf bridgewatch-ci | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             cargo test --workspace --locked
           '
+
+      # What no test can reach (#143): the real app, built the way a release is but in
+      # debug and instrumented, on the harness's private Xvfb display, bus and keyring,
+      # driven through its tray menu, windows and global shortcut by
+      # tools/real-device/linux/e2e.sh, which fails the step on any failed check. The
+      # app writes its profile when the run quits it, so the report counts both.
+      - name: The real app on a private display, measuring line coverage
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null # written by the step above
+          . "$RUNNER_TEMP/llvm-cov.env"
+          npm run tauri -- build --debug --no-bundle
+          env -i PATH=/usr/bin:/bin HOME="$HOME" LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" \
+            tools/real-device/linux/e2e.sh target/debug/bridgewatch-app "$RUNNER_TEMP/e2e"
+
+      # The run's logs and captures, when a check failed. Never the whole run directory:
+      # it also holds the throwaway keyring, its password and the made-up token.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs
+          path: |
+            ${{ runner.temp }}/e2e/log
+            ${{ runner.temp }}/e2e/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Line coverage report
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null # written by the step before last
+          . "$RUNNER_TEMP/llvm-cov.env"
           cargo llvm-cov report --show-missing-lines
           cargo llvm-cov report --json --summary-only --output-path "$RUNNER_TEMP/coverage.json"
           cargo llvm-cov report --json --output-path "$RUNNER_TEMP/coverage-full.json"
