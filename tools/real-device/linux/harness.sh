@@ -92,14 +92,17 @@ check)
   ;;
 start)
   run="${1:?usage: harness.sh start <run-dir>}"
+  # The bus listens in the run directory, and a D-Bus address takes no space or quote
+  # unescaped: refuse such a path here rather than fail inside dbus-run-session. Checked
+  # as given, before anything is made, and again once resolved (a symlinked parent can
+  # bring other characters, and `$(pwd)` drops trailing newlines, so the given form is
+  # the one that can hide one).
+  plain() { case "$1" in *[!A-Za-z0-9/._+-]*) return 1 ;; esac; }
+  plain "$run" || die "use a run directory whose path has only letters, digits and / . _ + -"
   mkdir -p "$run"
   [ -z "$(ls -A "$run")" ] || die "$run is not empty; use a new directory per run"
   run="$(cd "$run" && pwd)"
-  # The bus listens in the run directory, and a D-Bus address takes no space or quote
-  # unescaped: refuse such a path here rather than fail inside dbus-run-session.
-  case "$run" in
-  *[!A-Za-z0-9/._+-]*) die "use a run directory whose path has only letters, digits and / . _ + -" ;;
-  esac
+  plain "$run" || die "the run directory resolves to $run; use one whose path has only letters, digits and / . _ + -"
   mkdir -m 0700 "$run/home" "$run/run" "$run/tmp" "$run/log" "$run/srv" "$run/shots"
   # A private bus: listens in the run directory, and allows eavesdropping so the session
   # can log keyring prompts with dbus-monitor.
