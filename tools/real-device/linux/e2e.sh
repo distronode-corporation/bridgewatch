@@ -68,6 +68,8 @@ popover_shown() { [ -n "$(xt named bridgewatch)" ]; }
 popover_hidden() { [ -z "$(xt named bridgewatch)" ]; }
 settings_shown() { [ -n "$(xt named 'bridgewatch — Settings')" ]; }
 app_log_has() { grep -qF -- "$1" "$BWH_RUN/log/app.log"; }
+registered_twice() { [ "$(grep -cF 'global shortcut registered' "$BWH_RUN/log/app.log")" -ge 2 ]; }
+standin_asked() { "$HS" reqs a | grep -q token-a; }
 menu_has() { layout | grep -qF -- "$1"; }
 GLYPHS="$H/../../../src-tauri/icons/tray/color"
 # The tray item shows the same pixels as that glyph.
@@ -140,8 +142,7 @@ check "\"Launch at login\" is unchecked" until_ok 5 menu_has "toggle=checkmark:0
 # 3. The poll loop: the stand-in is asked with the made-up token, and the tray shows the
 # failed pipeline's glyph. Then the pipeline passes, "Refresh now" polls at once, and the
 # glyph follows.
-check "the poll loop asks the stand-in with the made-up token" \
-  until_ok 30 sh -c "'$HS' reqs a | grep -q token-a"
+check "the poll loop asks the stand-in with the made-up token" until_ok 30 standin_asked
 check "the tray shows the failed glyph" until_ok 30 icon_is failed
 write_state success
 tray click "Refresh now" >/dev/null
@@ -177,8 +178,7 @@ check "the shortcut hides the popover the tray opened" until_ok 10 popover_hidde
 
 # 6. A config reload replaces the shortcut: the old one no longer acts, the new one does.
 write_config "$HOTKEY2"
-check "the reload registers the new shortcut" \
-  until_ok 20 sh -c "[ \"\$(grep -cF 'global shortcut registered' '$BWH_RUN/log/app.log')\" -ge 2 ]"
+check "the reload registers the new shortcut" until_ok 20 registered_twice
 xt key "$KEY1"
 sleep 1
 check "the old shortcut no longer shows the popover" popover_hidden

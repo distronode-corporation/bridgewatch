@@ -95,6 +95,11 @@ start)
   mkdir -p "$run"
   [ -z "$(ls -A "$run")" ] || die "$run is not empty; use a new directory per run"
   run="$(cd "$run" && pwd)"
+  # The bus listens in the run directory, and a D-Bus address takes no space or quote
+  # unescaped: refuse such a path here rather than fail inside dbus-run-session.
+  case "$run" in
+  *[!A-Za-z0-9/._+-]*) die "use a run directory whose path has only letters, digits and / . _ + -" ;;
+  esac
   mkdir -m 0700 "$run/home" "$run/run" "$run/tmp" "$run/log" "$run/srv" "$run/shots"
   # A private bus: listens in the run directory, and allows eavesdropping so the session
   # can log keyring prompts with dbus-monitor.
