@@ -109,10 +109,19 @@ tools/real-device/linux/e2e.sh target/debug/bridgewatch-app "$HOME/bw-e2e-1"   #
 ```
 
 It needs what `harness.sh check` lists, except ffmpeg, which only makes the captures in
-`$BWH_RUN/shots` (no check reads them). For coverage, build under `cargo llvm-cov
-show-env` and keep its `LLVM_PROFILE_FILE` set when running `e2e.sh`: the app writes its
-profile when the last check quits it, and `cargo llvm-cov report` then counts what the run
-reached. The run directory holds the throwaway keyring and its password: delete it after.
+`$BWH_RUN/shots` (no check reads them). The run directory holds the throwaway keyring and
+its password: delete it after.
+
+For coverage, build and run in the environment `cargo llvm-cov show-env` prints, as CI's
+`coverage` job does. The app writes its profile when the last check quits it:
+
+```
+cargo llvm-cov show-env --sh >llvm-cov.env
+. ./llvm-cov.env
+npm run tauri -- build --debug --no-bundle
+tools/real-device/linux/e2e.sh target/debug/bridgewatch-app "$HOME/bw-e2e-2"
+cargo llvm-cov report -p bridgewatch-app
+```
 
 ## Linux: the pieces
 

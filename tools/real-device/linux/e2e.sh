@@ -42,8 +42,11 @@ until_ok() {
   until "$@" >/dev/null 2>&1; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.2; done
 }
 
-session="$("$HS" start "$RUN")" || exit 1
-eval "$session"
+# The run directory is taken as given, never by evaluating what `start` prints, so a path
+# with spaces or shell syntax in it is only ever a path.
+"$HS" start "$RUN" >/dev/null || exit 1
+BWH_RUN="$(cd "$RUN" && pwd)"
+export BWH_RUN
 app_pid=""
 finish() {
   [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
@@ -163,12 +166,11 @@ if popover_shown; then
   IFS=x read -r sw sh < <(sed -n 's/^BWH_SCREEN=//p' "$BWH_RUN/session.env")
   check "the popover is on screen" test "$px" -ge 0 -a "$py" -ge 0 \
     -a $((px + pw)) -le "$sw" -a $((py + ph)) -le "$sh"
-  sleep 2
-  shot 10-popover "$px" "$py" "$pw" "$ph"
-  colours="$(xt colours "$(xt named bridgewatch | head -1)")"
-  echo "      the popover holds $colours colours"
   # An empty or failed webview is one flat colour; rendered text and icons are many.
-  check "the popover's webview drew its page" test "$colours" -ge 16
+  popover_drawn() { [ "$(xt colours "$(xt named bridgewatch | head -1)")" -ge 16 ]; }
+  check "the popover's webview drew its page" until_ok 20 popover_drawn
+  echo "      the popover holds $(xt colours "$(xt named bridgewatch | head -1)") colours"
+  shot 10-popover "$px" "$py" "$pw" "$ph"
 fi
 xt key "$KEY1"
 check "the shortcut hides the popover the tray opened" until_ok 10 popover_hidden

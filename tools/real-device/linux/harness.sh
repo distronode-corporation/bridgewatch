@@ -116,7 +116,7 @@ EOF
     >"$run/log/session.out" 2>&1 </dev/null &
   for _ in $(seq 100); do [ -f "$run/session.env" ] && break; sleep 0.1; done
   [ -f "$run/session.env" ] || die "the session did not start; see $run/log/session.out"
-  echo "export BWH_RUN=$run"
+  printf 'export BWH_RUN=%q\n' "$run"
   ;;
 run) inside "$@" ;;
 launch)
