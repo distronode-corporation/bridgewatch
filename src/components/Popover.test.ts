@@ -51,6 +51,14 @@ describe("Popover, rendered from a recorded pipeline", () => {
     expect(snapshot.watches[0].rows[0].sha7).toBe("ca41ab2");
   });
 
+  it("fills its window by percentage, not 100vh, and scrolls only its list (#119)", () => {
+    const root = host.querySelector<HTMLElement>("[data-popover]")!;
+    expect(root.classList).toContain("h-full");
+    expect(root.classList).not.toContain("h-screen");
+    expect(root.classList).toContain("overflow-hidden");
+    expect(host.querySelector("[data-scroll]")!.classList).toContain("overflow-y-auto");
+  });
+
   it("leads with the tray state as a phrase, not an identifier", () => {
     const headline = host.querySelector("[data-icon-state]");
     expect(headline?.getAttribute("data-icon-state")).toBe("deployed_with_failure");

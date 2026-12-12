@@ -183,7 +183,7 @@ SPDX-License-Identifier: Apache-2.0
    * Ask the shell for the window this content needs.
    *
    * ⛔ `document.documentElement.scrollHeight` is the obvious measurement and
-   * it is WRONG here: the popover is `height: 100vh`, so that number is always
+   * it is WRONG here: the popover fills the window, so that number is always
    * exactly the current window height and the window can never shrink or grow.
    * The natural height is the chrome plus the list's CONTENT, which is what
    * this reconstructs.
