@@ -116,7 +116,7 @@ SPDX-License-Identifier: Apache-2.0
 </script>
 
 <div
-  class="popover bg-background text-foreground border-border text-ui-body flex h-screen flex-col overflow-hidden rounded-xl border"
+  class="popover bg-background text-foreground border-border text-ui-body flex h-full flex-col overflow-hidden rounded-xl border"
   data-popover
 >
   <!-- The header is one line: the state, a dot and "Ns ago", then two icon

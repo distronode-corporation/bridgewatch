@@ -169,6 +169,20 @@ describe("app.css", () => {
   });
 });
 
+describe("app.css, the popover document (#119)", () => {
+  const css = appCss.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("never scrolls the popover's document, only its list, and sizes it by percentages", () => {
+    // On Linux, WebKitGTK's 100vh and the window's real height can differ once
+    // the shell resizes the window: a popover of 100vh then made the document
+    // scroll too, a second scrollbar beside the list's.
+    const rule = /html\[data-window="popover"\],\s*html\[data-window="popover"\] body,\s*html\[data-window="popover"\] #app\s*\{([^}]*)\}/.exec(css);
+    expect(rule, "the popover document rule").not.toBeNull();
+    expect(rule![1]).toMatch(/height:\s*100%;/);
+    expect(rule![1]).toMatch(/overflow:\s*hidden;/);
+  });
+});
+
 describe("app.css, the type scale", () => {
   const css = appCss.replace(/\/\*[\s\S]*?\*\//g, "");
 

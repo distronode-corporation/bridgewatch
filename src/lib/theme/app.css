@@ -339,6 +339,18 @@ html[data-platform="linux"] {
   html[data-window="popover"] body {
     background: transparent;
   }
+  /* ⛔ The popover has one scroll container, its list. The document itself
+     never scrolls, and the popover fills the window by percentages, not
+     `100vh`: on Linux, WebKitGTK's `100vh` and the window's real height
+     can differ after the shell resizes the window to fit its content, and
+     then the document scrolled too: a second scrollbar beside the list's,
+     and the header scrolled out of view (#119). */
+  html[data-window="popover"],
+  html[data-window="popover"] body,
+  html[data-window="popover"] #app {
+    height: 100%;
+    overflow: hidden;
+  }
 }
 
 /* The live marker for running jobs. A plain keyframe on opacity: no
