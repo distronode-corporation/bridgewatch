@@ -10,12 +10,13 @@ import { execFileSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { INSTALL_URL, SETUP_URL, SIGN_IN_URL, type Spawner } from "../src/cli";
-import { type Deps, WINDOWS_MESSAGE, activate, deactivate, describeWait, failureText, isWebUrl, shellQuote } from "../src/extension";
+import { type Deps, WINDOWS_MESSAGE, activate, deactivate, describeWait, effectiveConfig, failureText, isWebUrl, shellQuote } from "../src/extension";
 import { snapshot, waitResult } from "../src/snapshot";
 import type { Node } from "../src/tree";
 import type { Timers } from "../src/watcher";
@@ -73,7 +74,7 @@ let rig: Rig;
 let context: { subscriptions: { dispose(): unknown }[] };
 
 function deps(over: Partial<Deps> = {}): Deps {
-  return { spawner: rig.spawner, now: () => NOW, timers: idleTimers, platform: "linux", pathEnv: () => undefined, extraDirs: [], ...over };
+  return { spawner: rig.spawner, now: () => NOW, timers: idleTimers, platform: "linux", pathEnv: () => undefined, configEnv: () => undefined, extraDirs: [], ...over };
 }
 
 async function start(scenario: Record<string, unknown>, over: Partial<Deps> = {}, cliPath: string = FAKE_CLI): Promise<void> {
@@ -124,6 +125,25 @@ describe("activation", () => {
     } finally {
       if (saved === undefined) delete process.env.FAKE_BW_SCENARIO;
       else process.env.FAKE_BW_SCENARIO = saved;
+    }
+  });
+
+  it("reads $BRIDGEWATCH_CONFIG from the extension's own environment when given no seams", async () => {
+    rig = new Rig({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } });
+    fake.state.config.set("bridgewatch.cliPath", FAKE_CLI);
+    fake.state.answers.push("Sign In in a Terminal");
+    const saved = [process.env.FAKE_BW_SCENARIO, process.env.BRIDGEWATCH_CONFIG] as const;
+    process.env.FAKE_BW_SCENARIO = rig.scenarioPath;
+    process.env.BRIDGEWATCH_CONFIG = "/etc/bridgewatch/env.toml";
+    try {
+      await activate(context as never);
+      await until(() => fake.state.terminals.length === 1, 5000, "the terminal");
+      expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/etc/bridgewatch/env.toml' auth login --account 'github'`]);
+    } finally {
+      for (const [name, value] of [["FAKE_BW_SCENARIO", saved[0]], ["BRIDGEWATCH_CONFIG", saved[1]]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   });
 
@@ -240,7 +260,7 @@ describe("problems", () => {
     fake.state.answers.push("Sign In in a Terminal");
     await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } });
     await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
-    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' auth login --account 'github'`]);
+    expect(fake.state.terminals[0].sent).toEqual([`BRIDGEWATCH_CONFIG= '${FAKE_CLI}' auth login --account 'github'`]);
   });
 
   it("links the sign-in guide, and offers no terminal when the account is not named", async () => {
@@ -263,6 +283,24 @@ describe("problems", () => {
     answer("Sign In in a Terminal");
     await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
     expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/home/u/first.toml' auth login --account 'github'`]);
+  });
+
+  it("signs in with $BRIDGEWATCH_CONFIG as the spawned CLI saw it, made absolute", async () => {
+    fake.state.answers.push("Sign In in a Terminal");
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } }, { configEnv: () => "bw/config.toml" });
+    await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
+    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '${join(homedir(), "bw/config.toml")}' auth login --account 'github'`]);
+  });
+
+  it("resolves a config path the way the CLI spawned from the home directory does", () => {
+    expect(effectiveConfig("/etc/bw.toml", "/ignored.toml", "/home/u")).toBe("/etc/bw.toml");
+    expect(effectiveConfig("~/bw.toml", undefined, "/home/u")).toBe("/home/u/bw.toml");
+    expect(effectiveConfig("conf/bw.toml", undefined, "/home/u")).toBe("/home/u/conf/bw.toml");
+    // The CLI expands only a leading "~/"; anything else is relative to its directory.
+    expect(effectiveConfig("~bob/bw.toml", undefined, "/home/u")).toBe("/home/u/~bob/bw.toml");
+    expect(effectiveConfig("", "~/env.toml", "/home/u")).toBe("/home/u/env.toml");
+    expect(effectiveConfig("", undefined, "/home/u")).toBe("");
+    expect(effectiveConfig("", "", "/home/u")).toBe("");
   });
 
   it("does not open a terminal when the CLI has gone missing since", async () => {

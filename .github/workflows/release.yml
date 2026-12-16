@@ -1184,10 +1184,11 @@ jobs:
   # later; both pinned in .github/publish/.
   #
   # ⛔ OFF until vars.MARKETPLACE_PUBLISH is 'true', which is set only once the publisher
-  # `distronode` has a trusted publishing policy for this repository and this file,
-  # release.yml, with no environment (Marketplace publisher page, Trusted Publishing).
-  # Renaming this file or adding an environment breaks publishing until the policy is
-  # changed to match. Set without a policy, the token exchange is refused and the job
+  # `distronode` has a trusted publishing policy for this repository, this file,
+  # release.yml, and the environment `marketplace` (Marketplace publisher page, Trusted
+  # Publishing). The environment is what binds the policy to this job: without it, every
+  # job here that may request an OIDC token would match. Renaming this file or the
+  # environment breaks publishing until the policy is changed to match. Set without a policy, the token exchange is refused and the job
   # fails before anything is uploaded: a single .vsix is one upload, so there is no
   # half-published state either way.
   # It runs only after `publish`, so the extension never ships ahead of its GitHub
@@ -1197,6 +1198,7 @@ jobs:
     needs: [guard, publish, vscode]
     if: vars.MARKETPLACE_PUBLISH == 'true'
     runs-on: ubuntu-24.04
+    environment: marketplace
     timeout-minutes: 15
     permissions:
       # The checkout of the publish lockfile.
@@ -1267,8 +1269,9 @@ jobs:
   # there is no fallback to one.
   #
   # ⛔ OFF until vars.OPENVSX_PUBLISH is 'true', which is set only once the `distronode`
-  # namespace on open-vsx.org has a trusted publisher for this repository and this file,
-  # release.yml, with no environment. Open VSX registers a trusted publisher only for an
+  # namespace on open-vsx.org has a trusted publisher for this repository, this file,
+  # release.yml, and the environment `openvsx`, which binds it to this job alone, as for
+  # `marketplace`. Open VSX registers a trusted publisher only for an
   # extension that already has a version, so the first version is published by hand by
   # a namespace owner and this job takes over from the next. Set without the
   # registration, the exchange is refused and the job fails before anything is uploaded.
@@ -1278,6 +1281,7 @@ jobs:
     needs: [guard, publish, vscode]
     if: vars.OPENVSX_PUBLISH == 'true'
     runs-on: ubuntu-24.04
+    environment: openvsx
     timeout-minutes: 15
     permissions:
       # The checkout of the publish lockfile.
