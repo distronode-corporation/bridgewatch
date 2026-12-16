@@ -13,6 +13,19 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Added
+
+- **Bridgewatch for VS Code (preview).** A new extension in `editors/vscode/` that wraps the
+  `bridgewatch` CLI with your existing configuration and sign-in: the primary watch's
+  verdict in the status bar, a Watches view of watches, pipelines and their bridges (branch,
+  age, commit and what started each), a notification naming the first failing line with
+  **Open Log**, and **Bridgewatch: Wait for This Commit**, which waits on the workspace's
+  checked-out commit in a notification you can cancel. It says what to do when the CLI is
+  missing or an account needs signing in again. macOS and Linux; on Windows it says it is
+  not supported yet. See [VS Code](docs/vscode.md). The release workflow can publish it to
+  the Visual Studio Marketplace and Open VSX with short-lived OIDC credentials (no stored
+  token); each is off until its trusted publisher is set up.
+
 ### Breaking
 
 - **`bridgewatch-core`'s time types are jiff's.** For anyone building on the library (it is

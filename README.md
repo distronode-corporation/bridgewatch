@@ -40,6 +40,10 @@ pipeline status.
 A Rust core crate, a `bridgewatch` CLI and a Tauri 2 GUI (Svelte 5). macOS and Linux.
 Apache-2.0.
 
+There is also a [VS Code extension](docs/vscode.md) (preview) that puts the verdict in the
+status bar and the watches in a side view, by running the CLI with your existing
+configuration and sign-in.
+
 **Status:** released. The current version is on the release badge above; download it from the
 [Releases page](https://github.com/distronode-corporation/bridgewatch/releases/latest): a
 signed and notarised universal `.dmg` for macOS, a `.deb`, an `.rpm` and an
@@ -273,6 +277,8 @@ What that adds up to:
 - [Retry and play](docs/retry-and-play.md): the opt-in writes and the token scopes they
   need.
 - [CLI](docs/cli.md): every command and the exit codes.
+- [VS Code](docs/vscode.md): the extension's status bar, Watches view, notifications,
+  Wait for This Commit and settings.
 - [Build from source](docs/building.md).
 - [Limitations](docs/limitations.md).
 - [Verifying a release](docs/verifying-releases.md): what each asset is signed with and
