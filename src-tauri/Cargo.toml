@@ -61,7 +61,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-positioner = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2.4.1"
 
-notify = "8"
+notify = "9"
 # Already in the tree through tauri; used to compare a link's origin with an
 # account's `base_url` before anything is opened.
 url = "2"
