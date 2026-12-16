@@ -74,7 +74,7 @@ let rig: Rig;
 let context: { subscriptions: { dispose(): unknown }[] };
 
 function deps(over: Partial<Deps> = {}): Deps {
-  return { spawner: rig.spawner, now: () => NOW, timers: idleTimers, platform: "linux", pathEnv: () => undefined, configEnv: () => undefined, extraDirs: [], ...over };
+  return { spawner: rig.spawner, now: () => NOW, timers: idleTimers, platform: "linux", pathEnv: () => undefined, env: () => undefined, extraDirs: [], ...over };
 }
 
 async function start(scenario: Record<string, unknown>, over: Partial<Deps> = {}, cliPath: string = FAKE_CLI): Promise<void> {
@@ -260,7 +260,8 @@ describe("problems", () => {
     fake.state.answers.push("Sign In in a Terminal");
     await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } });
     await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
-    expect(fake.state.terminals[0].sent).toEqual([`BRIDGEWATCH_CONFIG= '${FAKE_CLI}' auth login --account 'github'`]);
+    // The platform default, named: the terminal's own HOME or XDG_CONFIG_HOME cannot move it.
+    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '${join(homedir(), ".config", "bridgewatch", "config.toml")}' auth login --account 'github'`]);
   });
 
   it("links the sign-in guide, and offers no terminal when the account is not named", async () => {
@@ -287,20 +288,26 @@ describe("problems", () => {
 
   it("signs in with $BRIDGEWATCH_CONFIG as the spawned CLI saw it, made absolute", async () => {
     fake.state.answers.push("Sign In in a Terminal");
-    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } }, { configEnv: () => "bw/config.toml" });
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } }, { env: (name) => (name === "BRIDGEWATCH_CONFIG" ? "bw/config.toml" : undefined) });
     await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
     expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '${join(homedir(), "bw/config.toml")}' auth login --account 'github'`]);
   });
 
   it("resolves a config path the way the CLI spawned from the home directory does", () => {
-    expect(effectiveConfig("/etc/bw.toml", "/ignored.toml", "/home/u")).toBe("/etc/bw.toml");
-    expect(effectiveConfig("~/bw.toml", undefined, "/home/u")).toBe("/home/u/bw.toml");
-    expect(effectiveConfig("conf/bw.toml", undefined, "/home/u")).toBe("/home/u/conf/bw.toml");
+    const env = (vars: Record<string, string>) => (name: string) => vars[name];
+    const none = env({});
+    expect(effectiveConfig("/etc/bw.toml", env({ BRIDGEWATCH_CONFIG: "/ignored.toml" }), "/home/u", "linux")).toBe("/etc/bw.toml");
+    expect(effectiveConfig("~/bw.toml", none, "/home/u", "linux")).toBe("/home/u/bw.toml");
+    expect(effectiveConfig("conf/bw.toml", none, "/home/u", "linux")).toBe("/home/u/conf/bw.toml");
     // The CLI expands only a leading "~/"; anything else is relative to its directory.
-    expect(effectiveConfig("~bob/bw.toml", undefined, "/home/u")).toBe("/home/u/~bob/bw.toml");
-    expect(effectiveConfig("", "~/env.toml", "/home/u")).toBe("/home/u/env.toml");
-    expect(effectiveConfig("", undefined, "/home/u")).toBe("");
-    expect(effectiveConfig("", "", "/home/u")).toBe("");
+    expect(effectiveConfig("~bob/bw.toml", none, "/home/u", "linux")).toBe("/home/u/~bob/bw.toml");
+    expect(effectiveConfig("", env({ BRIDGEWATCH_CONFIG: "~/env.toml" }), "/home/u", "linux")).toBe("/home/u/env.toml");
+    // Neither: the platform default, as the dirs crate finds it. An empty or relative
+    // XDG_CONFIG_HOME is ignored, as it does; macOS does not read it at all.
+    expect(effectiveConfig("", env({ BRIDGEWATCH_CONFIG: "" }), "/home/u", "linux")).toBe("/home/u/.config/bridgewatch/config.toml");
+    expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg" }), "/home/u", "linux")).toBe("/xdg/bridgewatch/config.toml");
+    expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "rel" }), "/home/u", "linux")).toBe("/home/u/.config/bridgewatch/config.toml");
+    expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg" }), "/Users/u", "darwin")).toBe("/Users/u/Library/Application Support/bridgewatch/config.toml");
   });
 
   it("does not open a terminal when the CLI has gone missing since", async () => {

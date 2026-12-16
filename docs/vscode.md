@@ -106,10 +106,10 @@ cannot change the program the extension runs. Changing either restarts the watch
 - Every run is a direct process spawn with an argument list, never through a shell, so no
   setting or commit is ever interpreted as shell text. The one exception is **Sign In in a
   Terminal**, which types `bridgewatch auth login` into a terminal you can see, so that you
-  can answer it; every value in that command is single-quoted. It names the same config
-  file the extension's own runs read (`bridgewatch.configPath`, else `$BRIDGEWATCH_CONFIG`,
-  made absolute from your home directory), or, when neither is set, clears
-  `BRIDGEWATCH_CONFIG` for that command so the platform default is used there too.
+  can answer it; every value in that command is single-quoted. It passes `--config` with
+  the absolute path of the file the extension's own runs read (`bridgewatch.configPath`,
+  else `$BRIDGEWATCH_CONFIG`, else the platform default), so the terminal's directory,
+  shell and environment cannot change which file it signs in for.
 - `watch --json` prints a snapshot per change and a line per notification. The extension
   reads them line by line, keeps a half-received line until it is complete, and skips (and
   logs once) a line that is not valid JSON or is over 8 MiB, without stopping the watch.

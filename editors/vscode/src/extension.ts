@@ -58,8 +58,8 @@ export type Deps = {
   timers?: Timers;
   platform: NodeJS.Platform;
   pathEnv: () => string | undefined;
-  /** `$BRIDGEWATCH_CONFIG` as the CLI the extension spawns inherits it. */
-  configEnv: () => string | undefined;
+  /** An environment variable as the CLI the extension spawns inherits it. */
+  env: (name: string) => string | undefined;
   extraDirs?: string[];
 };
 
@@ -68,7 +68,7 @@ const realDeps: Deps = {
   now: () => Date.now(),
   platform: process.platform,
   pathEnv: () => process.env.PATH,
-  configEnv: () => process.env.BRIDGEWATCH_CONFIG,
+  env: (name) => process.env[name],
 };
 
 let controller: Controller | null = null;
@@ -124,15 +124,18 @@ export function shellQuote(s: string): string {
 }
 
 /**
- * The config file a CLI the extension spawns reads, as a path that reads the same from a
- * terminal in any directory: the setting, else `$BRIDGEWATCH_CONFIG`, made absolute from
- * the home directory the CLI is spawned in, with a leading `~/` expanded as the CLI does.
- * `""` when neither is set: the platform default.
+ * The config file a CLI the extension spawns reads, as an absolute path, so a terminal
+ * reads the same file whatever its directory, shell or environment: the setting, else
+ * `$BRIDGEWATCH_CONFIG`, made absolute from the home directory the CLI is spawned in with
+ * a leading `~/` expanded as the CLI does; else the platform default, found as the CLI's
+ * `dirs` crate finds it (Windows never gets here).
  */
-export function effectiveConfig(setting: string, env: string | undefined, home: string): string {
-  const p = setting !== "" ? setting : (env ?? "");
-  if (p === "" || isAbsolute(p)) return p;
-  return join(home, p.startsWith("~/") ? p.slice(2) : p);
+export function effectiveConfig(setting: string, env: (name: string) => string | undefined, home: string, platform: NodeJS.Platform): string {
+  const p = setting !== "" ? setting : (env("BRIDGEWATCH_CONFIG") ?? "");
+  if (p !== "") return isAbsolute(p) ? p : join(home, p.startsWith("~/") ? p.slice(2) : p);
+  const xdg = env("XDG_CONFIG_HOME") ?? "";
+  const dir = platform === "darwin" ? join(home, "Library", "Application Support") : isAbsolute(xdg) ? xdg : join(home, ".config");
+  return join(dir, "bridgewatch", "config.toml");
 }
 
 const SHA = /^[0-9a-f]{7,64}$/;
@@ -308,7 +311,7 @@ class Controller {
         // The config as the prompt is shown, as the CLI that reported it resolved it: a later
         // change of setting, or a terminal's own directory and environment, is not the
         // account this names.
-        const config = effectiveConfig(settings().configPath.trim(), this.deps.configEnv(), homedir());
+        const config = effectiveConfig(settings().configPath.trim(), this.deps.env, homedir(), this.deps.platform);
         const terminal: [string, () => unknown][] = account === null ? [] : [["Sign In in a Terminal", () => this.signInTerminal(account, config)]];
         return offer(w.showWarningMessage, `Bridgewatch: ${p.message}`, [...terminal, ["How to Sign In", openUrl(SIGN_IN_URL)]]);
       }
@@ -327,9 +330,7 @@ class Controller {
   private async signInTerminal(account: string, config: string): Promise<void> {
     const file = await this.resolve();
     if (file === null) return this.onProblem(missing());
-    // With no config named, an empty BRIDGEWATCH_CONFIG (which the CLI reads as unset) keeps
-    // a value the terminal's shell sets from choosing another file than the platform default.
-    const args = [...(config === "" ? ["BRIDGEWATCH_CONFIG=", shellQuote(file)] : [shellQuote(file), "--config", shellQuote(config)]), "auth", "login", "--account", shellQuote(account)];
+    const args = [shellQuote(file), "--config", shellQuote(config), "auth", "login", "--account", shellQuote(account)];
     const term = vscode.window.createTerminal({ name: "Bridgewatch sign-in" });
     term.show();
     term.sendText(args.join(" "));
