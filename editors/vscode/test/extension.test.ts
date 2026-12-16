@@ -442,6 +442,15 @@ describe("Open Log and Open in Browser", () => {
     expect(fake.state.output).toContainEqual({ level: "warn", text: "error: GitLab refused: 403" });
   });
 
+  it("opens nothing for a log the extension was deactivated while reading", async () => {
+    await start({ watch: { hang: true }, log: { hang: true } });
+    const reading = fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/1" }));
+    await until(() => call("log") !== undefined, 5000, "the log run");
+    await deactivate();
+    await reading;
+    expect([fake.state.shown, fake.state.messages]).toEqual([[], []]);
+  });
+
   it("reports a CLI that is missing, or that cannot be started, for a log", async () => {
     await start({ watch: { hang: true } });
     const n = node({ jobUrl: "https://gitlab.example/p/-/jobs/1" });
@@ -543,6 +552,23 @@ describe("Wait for This Commit", () => {
     expect(fake.state.messages).toEqual([]);
   });
 
+  it("does not start a wait that was still waiting on a prompt when the extension was deactivated", async () => {
+    const two = { ...failedSnapshot([{ id: "other", role: "primary", icon_state: null, rows: [], error: null }]) };
+    let answer: (v: string) => void = () => undefined;
+    fake.state.quickPickAnswers.push(new Promise<string>((r) => (answer = r)));
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    await start({ watch: { stdout: [`${JSON.stringify(two)}\n`], hang: true }, wait: { hang: true } });
+    await until(() => roots().length === 2, 5000, "the view");
+    const waiting = fake.state.commands.get("bridgewatch.waitForHead")!();
+    await until(() => fake.state.quickPicks.length === 1, 5000, "the prompt");
+    await deactivate();
+    answer("other");
+    // The wait would hang forever; it is stopped as it starts, so this returns.
+    await waiting;
+    expect(fake.state.messages).toEqual([]);
+  });
+
   it("is off in a workspace that is not trusted, and needs a folder with a commit", async () => {
     await waitFor({}, () => {
       fake.state.trusted = false;
@@ -567,7 +593,9 @@ describe("Wait for This Commit", () => {
     const repo = new Rig();
     const dir = join(repo.dir, "repo");
     mkdirSync(dir);
-    const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } });
+    // Nothing from the machine's git config (signing, hooks) reaches this throwaway repository.
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { env });
     git("init", "-q");
     git("commit", "-q", "--allow-empty", "-m", "c");
     const head = git("rev-parse", "HEAD").toString().trim();

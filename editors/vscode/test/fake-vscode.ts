@@ -101,7 +101,7 @@ function fresh() {
     /** Answers to messages, in order: an action title, undefined for "dismissed", or a promise of either (an answer the person gives later). */
     answers: [] as (string | undefined | Promise<string | undefined>)[],
     quickPicks: [] as { items: readonly string[]; placeHolder?: string }[],
-    quickPickAnswers: [] as (string | undefined)[],
+    quickPickAnswers: [] as (string | undefined | Promise<string | undefined>)[],
     folderPickAnswer: undefined as Folder | undefined,
     progress: [] as Progress[],
     /** When set, every cancellable progress is cancelled this many ms after it starts. */

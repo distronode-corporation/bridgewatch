@@ -227,6 +227,15 @@ describe("Watcher", () => {
     expect(w.running).toBe(false);
   });
 
+  it("launches nothing for a restart that a stop overtook while the old child was exiting", async () => {
+    const { w } = make({ watch: { hang: true } });
+    await w.start();
+    await until(() => rig.spawned.length === 1, 5000, "the first run");
+    await Promise.all([w.start(), w.stop()]);
+    expect(rig.spawned).toHaveLength(1);
+    expect(w.running).toBe(false);
+  });
+
   it("ignores a start that a stop overtook while the CLI was being resolved", async () => {
     rig = new Rig();
     let release: ((v: string) => void) | null = null;

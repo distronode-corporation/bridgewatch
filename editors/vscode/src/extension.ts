@@ -163,11 +163,13 @@ class Controller {
   /** The one-shot runs in flight (a wait, a log, git), stopped with the extension. */
   private readonly runs = new Set<ChildProcess>();
   private disposed = false;
+  private readonly timers: Timers;
 
   constructor(
     context: vscode.ExtensionContext,
     private readonly deps: Deps,
   ) {
+    this.timers = deps.timers ?? realTimers;
     this.output = vscode.window.createOutputChannel("Bridgewatch", { log: true });
     this.status = vscode.window.createStatusBarItem("bridgewatch.status", vscode.StatusBarAlignment.Left, 10);
     this.status.name = "Bridgewatch";
@@ -179,7 +181,7 @@ class Controller {
       resolve: () => this.resolve(),
       args: () => withConfig(settings(), ["watch", "--json"]),
       configured: configuredCli,
-      timers: deps.timers,
+      timers: this.timers,
       events: {
         snapshot: (s) => this.onSnapshot(s),
         notify: (n) => void this.onNotify(n),
@@ -218,8 +220,7 @@ class Controller {
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    const timers = this.deps.timers ?? realTimers;
-    await Promise.all([this.watcher.stop(), ...[...this.runs].map((c) => terminate(c, timers))]);
+    await Promise.all([this.watcher.stop(), ...[...this.runs].map((c) => terminate(c, this.timers))]);
     for (const d of this.disposables.splice(0)) d.dispose();
   }
 
@@ -229,6 +230,9 @@ class Controller {
     this.runs.add(run.child);
     const forget = () => void this.runs.delete(run.child);
     run.done.then(forget, forget);
+    // A command that was still waiting (on a prompt, or on finding the CLI) when the
+    // extension was deactivated: its run is stopped as soon as it starts.
+    if (this.disposed) void terminate(run.child, this.timers);
     return run;
   }
 
@@ -344,6 +348,7 @@ class Controller {
     } catch (e) {
       return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
     }
+    if (this.disposed) return;
     if (result.code !== EXIT.OK) {
       const p = classifyExit(result.code, result.stderr);
       this.output.warn(p.message);

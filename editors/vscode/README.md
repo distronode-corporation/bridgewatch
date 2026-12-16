@@ -29,8 +29,9 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 
 - macOS or Linux. On Windows the extension says it is not supported yet and does nothing
   else.
-- The `bridgewatch` CLI, on your `PATH` or set in `bridgewatch.cliPath`. Each release of the
-  extension is tested against the CLI of the same version, so keep the two in step.
+- The `bridgewatch` CLI, on your `PATH` or set in `bridgewatch.cliPath`. The extension is
+  released with the CLI of the same version and reads the JSON that version writes, so keep
+  the two in step.
   See [Install](https://github.com/distronode-corporation/bridgewatch#install); the
   quickest is `npm install -g bridgewatch`.
 - A configured watch and a signed-in account, which the

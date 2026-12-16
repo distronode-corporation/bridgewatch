@@ -58,8 +58,10 @@ export class Watcher {
   private attempt = 0;
   /** Bumped on every start and stop, so a late event from an old child is ignored. */
   private generation = 0;
-  /** Bumped on every start, so of two starts racing through stop() only the later one launches. */
+  /** Bumped on every start and stop: a start launches only if nothing came after it while it waited for the old child. */
   private starts = 0;
+  /** Every termination still in progress, so a stop resolves only once all of them have. */
+  private stopping: Promise<unknown> = Promise.resolve();
   private readonly timers: Timers;
 
   constructor(private readonly options: WatcherOptions) {
@@ -73,14 +75,19 @@ export class Watcher {
   /** Start (or restart) now, with the backoff reset. */
   async start(): Promise<void> {
     const ticket = ++this.starts;
-    await this.stop();
+    await this.halt();
     if (ticket !== this.starts) return;
     this.attempt = 0;
     await this.launch();
   }
 
-  /** Stop the child and any pending restart. Resolves once the child has exited. */
+  /** Stop the child, any pending restart and any start still waiting. Resolves once every child has exited. */
   async stop(): Promise<void> {
+    this.starts += 1;
+    await this.halt();
+  }
+
+  private async halt(): Promise<void> {
     this.generation += 1;
     if (this.retry !== null) {
       this.timers.clear(this.retry);
@@ -88,7 +95,8 @@ export class Watcher {
     }
     const child = this.child;
     this.child = null;
-    if (child !== null) await terminate(child, this.timers);
+    if (child !== null) this.stopping = Promise.all([this.stopping, terminate(child, this.timers)]);
+    await this.stopping;
   }
 
   private async launch(): Promise<void> {
