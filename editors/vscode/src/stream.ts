@@ -42,40 +42,86 @@ export function parseLine(line: string): StreamEvent {
   }
 }
 
-export class LineDecoder {
+/**
+ * Splits a byte stream into text lines. A chunk may end inside a line or inside a UTF-8
+ * character; only the new text of each chunk is scanned for newlines, and the bytes
+ * held for the unfinished line are counted as they arrive, so a long line costs linear
+ * work. A line over {@link MAX_LINE_BYTES} comes back as {@link OVERFLOWED}, once,
+ * however it arrived: in one chunk or in many.
+ */
+/** What {@link TextLines} returns for a line it dropped: a newline, which no line it splits can contain. */
+export const OVERFLOWED = "\n";
+
+export class TextLines {
   private readonly decoder = new StringDecoder("utf8");
-  private pending = "";
+  private parts: string[] = [];
+  private bytes = 0;
   private overflowed = false;
+
+  /** Feed one chunk; returns every line it completed, without the newline. */
+  push(chunk: Buffer): string[] {
+    const text = this.decoder.write(chunk);
+    const lines: string[] = [];
+    let from = 0;
+    for (let nl = text.indexOf("\n"); nl !== -1; nl = text.indexOf("\n", from)) {
+      this.add(text.slice(from, nl));
+      lines.push(this.finish());
+      from = nl + 1;
+    }
+    this.add(text.slice(from));
+    return lines;
+  }
+
+  /** The stream ended: the last line, even without a newline (`""` when there is none). */
+  end(): string {
+    this.add(this.decoder.end());
+    return this.finish();
+  }
+
+  private add(text: string): void {
+    if (this.overflowed) return;
+    this.bytes += Buffer.byteLength(text);
+    if (this.bytes > MAX_LINE_BYTES) {
+      this.parts = [];
+      this.overflowed = true;
+    } else {
+      this.parts.push(text);
+    }
+  }
+
+  private finish(): string {
+    const line = this.overflowed ? OVERFLOWED : this.parts.join("");
+    this.parts = [];
+    this.bytes = 0;
+    this.overflowed = false;
+    return line;
+  }
+}
+
+/** `watch --json` output, a chunk at a time, as events. */
+export class LineDecoder {
+  private readonly lines = new TextLines();
 
   /** Feed one chunk; returns the events of every line it completed. */
   push(chunk: Buffer): StreamEvent[] {
-    const events: StreamEvent[] = [];
-    const parts = (this.pending + this.decoder.write(chunk)).split("\n");
-    this.pending = parts.pop() as string;
-    for (const raw of parts) this.take(raw, events);
-    if (Buffer.byteLength(this.pending) > MAX_LINE_BYTES) {
-      this.pending = "";
-      this.overflowed = true;
-    }
-    return events;
+    return this.events(this.lines.push(chunk));
   }
 
   /** The stream ended: a last line without a newline still counts. */
   end(): StreamEvent[] {
-    const events: StreamEvent[] = [];
-    this.take(this.pending + this.decoder.end(), events);
-    this.pending = "";
-    return events;
+    return this.events([this.lines.end()]);
   }
 
-  private take(raw: string, events: StreamEvent[]): void {
-    if (this.overflowed) {
-      // The rest of a line already dropped for its length.
-      this.overflowed = false;
-      events.push({ kind: "malformed", reason: `a line longer than ${MAX_LINE_BYTES} bytes` });
-      return;
+  private events(lines: string[]): StreamEvent[] {
+    const events: StreamEvent[] = [];
+    for (const raw of lines) {
+      if (raw === OVERFLOWED) {
+        events.push({ kind: "malformed", reason: `a line longer than ${MAX_LINE_BYTES} bytes` });
+        continue;
+      }
+      const line = raw.replace(/\r$/, "").trim();
+      if (line !== "") events.push(parseLine(line));
     }
-    const line = raw.replace(/\r$/, "").trim();
-    if (line !== "") events.push(parseLine(line));
+    return events;
   }
 }

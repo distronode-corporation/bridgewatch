@@ -45,7 +45,7 @@ describe("buildTree", () => {
     expect(android.icon.id).toBe("error");
     expect(android.url).toMatch(/^https:\/\/gitlab\.com\//);
     const failed = find(android.children, "verify:android");
-    expect(failed.contextValue).toBe("job link job");
+    expect(failed.contextValue).toBe("job link log");
     expect(failed.jobUrl).toBe(failed.url);
     expect(failed.id).toBe(`${android.id}/job:${(failed.id.split("/job:")[1])}`);
   });
@@ -101,6 +101,17 @@ describe("buildTree", () => {
     const deeper = x.children[0];
     expect(deeper.description).toBe("awaiting gate: deploy");
     expect(deeper.children[0]).toMatchObject({ label: "test", description: "failed", tooltip: "test\nstage test\nstatus failed" });
+  });
+
+  it("lists the snapshot's own errors before the watches", () => {
+    const roots = buildTree(
+      snapshot({ icon_state: "unknown", watches: [{ id: "s", role: "secondary", icon_state: null, rows: [], error: null }], errors: ["cannot reach gitlab.example"], last_poll: "x" }),
+      NOW,
+    );
+    expect(roots.map((n) => [n.id, n.label, n.contextValue])).toEqual([
+      ["error:0", "cannot reach gitlab.example", "error"],
+      ["watch:s", "s", "watch"],
+    ]);
   });
 
   it("reads a secondary watch with no rows as no verdict", () => {

@@ -4,8 +4,9 @@
 
 version: 2
 
-# Three ecosystems because bridgewatch has three lockfiles that age independently,
-# and one of them is easy to forget: the action SHAs. Every `uses:` in this
+# Three ecosystems because bridgewatch's lockfiles age independently (Cargo.lock, and the
+# npm lockfiles at the root, in editors/vscode/ and in .github/publish/), and one of
+# them is easy to forget: the action SHAs. Every `uses:` in this
 # directory is pinned to a commit with a `# vX.Y.Z` comment (the convention the
 # sibling repo distronode-corporation/district-scheduler uses), which is right for
 # supply-chain safety and wrong for noticing a security fix — a pinned SHA never

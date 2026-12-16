@@ -59,8 +59,8 @@ program the extension runs.
 - **Bridgewatch: Show Watches**
 - **Bridgewatch: Wait for This Commit** (off in a workspace you have not trusted)
 - **Bridgewatch: Restart the Watch**
-- **Bridgewatch: Show Output**: the CLI's own log lines, with anything shaped like a token
-  removed.
+- **Bridgewatch: Show Output**: the CLI's own log lines, with tokens in the known GitLab and
+  GitHub formats (and `Bearer`, `PRIVATE-TOKEN` and `token=` values) removed.
 
 ## Privacy
 

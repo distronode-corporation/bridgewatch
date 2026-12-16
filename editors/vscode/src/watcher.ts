@@ -15,7 +15,7 @@ import type { ChildProcess } from "node:child_process";
 
 import { EXIT, type Problem, type Spawner, classifyExit, isMissing, messageLines, redact } from "./cli";
 import type { Notification, Snapshot } from "./snapshot";
-import { LineDecoder, type StreamEvent } from "./stream";
+import { LineDecoder, type StreamEvent, TextLines } from "./stream";
 
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as const;
 /** How long a stopped child gets to exit on SIGTERM before SIGKILL. */
@@ -58,6 +58,8 @@ export class Watcher {
   private attempt = 0;
   /** Bumped on every start and stop, so a late event from an old child is ignored. */
   private generation = 0;
+  /** Bumped on every start, so of two starts racing through stop() only the later one launches. */
+  private starts = 0;
   private readonly timers: Timers;
 
   constructor(private readonly options: WatcherOptions) {
@@ -70,7 +72,9 @@ export class Watcher {
 
   /** Start (or restart) now, with the backoff reset. */
   async start(): Promise<void> {
+    const ticket = ++this.starts;
     await this.stop();
+    if (ticket !== this.starts) return;
     this.attempt = 0;
     await this.launch();
   }
@@ -113,12 +117,17 @@ export class Watcher {
       for (const e of list) this.deliver(e);
     };
     child.stdout?.on("data", (c: Buffer) => deliver(decoder.push(c)));
-    child.stderr?.on("data", (c: Buffer) => {
-      const text = c.toString("utf8");
-      // Kept only to explain an exit; capped so a chatty run cannot grow it forever.
-      stderr = (stderr + text).slice(-16_384);
-      for (const line of messageLines(text)) events.log(redact(line));
-    });
+    // Logged a whole line at a time, so a token split across two reads is still redacted.
+    const errLines = new TextLines();
+    // A line dropped for its length comes back as a bare newline, which logs nothing.
+    const logLines = (lines: string[]): void => {
+      for (const line of lines) {
+        // Kept only to explain an exit; capped so a chatty run cannot grow it forever.
+        stderr = `${stderr}${line}\n`.slice(-16_384);
+        for (const message of messageLines(line)) events.log(redact(message));
+      }
+    };
+    child.stderr?.on("data", (c: Buffer) => logLines(errLines.push(c)));
     child.on("error", (error: NodeJS.ErrnoException) => {
       if (generation !== this.generation) return;
       this.child = null;
@@ -130,6 +139,7 @@ export class Watcher {
     });
     child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
       deliver(decoder.end());
+      logLines([errLines.end()]);
       if (generation !== this.generation || this.child !== child) return;
       this.child = null;
       events.log(`bridgewatch watch exited (${signal ?? `code ${code}`})`);

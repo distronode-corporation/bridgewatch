@@ -933,7 +933,9 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - run: npm ci
+      # esbuild's install script only checks for the binary its platform package already
+      # brings, so nothing here runs a dependency's install script.
+      - run: npm ci --ignore-scripts
 
       - name: tsc
         run: npm run typecheck

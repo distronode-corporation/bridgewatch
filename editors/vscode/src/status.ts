@@ -93,6 +93,8 @@ export function statusBar(s: Snapshot, now: number): StatusBarView {
     return `${w.id}: ${LOOKS[state].words}${where}${error}`;
   });
   if (lines.length === 0) lines.push("No primary watch is configured, so nothing drives the verdict.");
+  // Errors the CLI could not tie to one watch.
+  lines.push(...s.errors.map((e) => `error: ${e}`));
   return {
     text: `$(${look.icon}) ${name}: ${look.words}`,
     tooltip: [`Bridgewatch: ${look.words}`, ...lines, "", "Click to show the watches."].join("\n"),

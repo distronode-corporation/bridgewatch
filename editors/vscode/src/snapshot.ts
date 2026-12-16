@@ -127,9 +127,10 @@ function optString(o: Json, key: string, what: string): string | null {
   return v;
 }
 
+/** Every number read here is an id (u64 in the core) or an exit code: a whole number, at least 0, exact in a double. */
 function number(o: Json, key: string, what: string): number {
   const v = o[key];
-  if (typeof v !== "number" || !Number.isFinite(v)) throw new ShapeError(`${what}.${key} is not a number`);
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw new ShapeError(`${what}.${key} is not a whole number`);
   return v;
 }
 
@@ -147,10 +148,13 @@ function bool(o: Json, key: string, what: string): boolean {
 
 function list<T>(o: Json, key: string, what: string, item: (v: unknown, what: string) => T): T[] {
   const v = o[key];
-  // `bridges` on a BridgeView is `#[serde(default)]`: absent reads as empty.
-  if (v === undefined) return [];
   if (!Array.isArray(v)) throw new ShapeError(`${what}.${key} is not a list`);
   return v.map((x, i) => item(x, `${what}.${key}[${i}]`));
+}
+
+/** A list the core marks `#[serde(default)]` (only `bridges` on a BridgeView): absent reads as empty. */
+function defaultList<T>(o: Json, key: string, what: string, item: (v: unknown, what: string) => T): T[] {
+  return o[key] === undefined ? [] : list(o, key, what, item);
 }
 
 function str(v: unknown, what: string): string {
@@ -186,7 +190,7 @@ function bridge(v: unknown, what: string): BridgeView {
     child_url: optString(o, "child_url", what),
     web_url: optString(o, "web_url", what),
     jobs: list(o, "jobs", what, job),
-    bridges: list(o, "bridges", what, bridge),
+    bridges: defaultList(o, "bridges", what, bridge),
   };
 }
 
@@ -201,7 +205,7 @@ export function pipeline(v: unknown, what: string): PipelineView {
     source: optString(o, "source", what),
     status: string(o, "status", what),
     web_url: optString(o, "web_url", what),
-    state: iconState(o.state),
+    state: iconState(string(o, "state", what)),
     deploy: string(o, "deploy", what),
     failures: list(o, "failures", what, str),
     bridges: list(o, "bridges", what, bridge),
@@ -212,11 +216,17 @@ export function pipeline(v: unknown, what: string): PipelineView {
   };
 }
 
+/** `Role` in the core has exactly these two; anything else is not the CLI this was built for. */
+function role(v: unknown, what: string): "primary" | "secondary" {
+  if (v !== "primary" && v !== "secondary") throw new ShapeError(`${what} is not "primary" or "secondary"`);
+  return v;
+}
+
 function watch(v: unknown, what: string): WatchView {
   const o = object(v, what);
   return {
     id: string(o, "id", what),
-    role: o.role === "primary" ? "primary" : "secondary",
+    role: role(o.role, `${what}.role`),
     icon_state: o.icon_state === null || o.icon_state === undefined ? null : iconState(o.icon_state),
     rows: list(o, "rows", what, pipeline),
     error: optString(o, "error", what),

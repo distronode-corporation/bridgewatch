@@ -24,12 +24,15 @@ export type Node = {
   url: string | null;
   /** A job page URL, for Open Log. */
   jobUrl: string | null;
-  /** Space-separated words the view's menus match: `watch`, `pipeline`, `bridge`, `job`, `link`. */
+  /**
+   * Space-separated words the view's menus match: the kind (`watch`, `pipeline`, `bridge`,
+   * `job`, `error`), then `link` when it opens in the browser and `log` when it has a log.
+   */
   contextValue: string;
 };
 
 function context(kind: string, url: string | null, jobUrl: string | null): string {
-  return [kind, url === null ? "" : "link", jobUrl === null ? "" : "job"].filter((w) => w !== "").join(" ");
+  return [kind, url === null ? "" : "link", jobUrl === null ? "" : "log"].filter((w) => w !== "").join(" ");
 }
 
 function jobNode(parent: string, j: JobView): Node {
@@ -101,9 +104,9 @@ export function pipelineNode(watchId: string, p: PipelineView, now: number): Nod
   };
 }
 
-function errorNode(watchId: string, error: string): Node {
+function errorNode(id: string, error: string): Node {
   return {
-    id: `watch:${watchId}/error`,
+    id,
     label: error,
     description: "",
     tooltip: error,
@@ -120,7 +123,7 @@ export function watchNode(w: WatchView, now: number): Node {
   const state = rowState(w) ?? "unknown";
   const look = LOOKS[state];
   const rows = [...w.rows].sort((a, b) => b.id - a.id).map((r) => pipelineNode(w.id, r, now));
-  const children = w.error === null ? rows : [errorNode(w.id, w.error), ...rows];
+  const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
     label: w.id,
@@ -135,6 +138,7 @@ export function watchNode(w: WatchView, now: number): Node {
   };
 }
 
+/** The snapshot's own errors (not tied to one watch) first, then every watch. */
 export function buildTree(s: Snapshot, now: number): Node[] {
-  return s.watches.map((w) => watchNode(w, now));
+  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now))];
 }

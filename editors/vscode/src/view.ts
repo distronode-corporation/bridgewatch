@@ -2,8 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// The Watches view: tree.ts's nodes as TreeItems. A click on a pipeline, a bridge or a
-// job opens it in the browser; a failed job also offers Open Log inline.
+// The Watches view: tree.ts's nodes as TreeItems. A click on a failed job with a log opens
+// that log (Open Log); a click on a pipeline or bridge with nothing under it opens it in
+// the browser; a node with children expands. The context menu offers Open Log and Open in
+// Browser wherever they apply.
 
 import * as vscode from "vscode";
 

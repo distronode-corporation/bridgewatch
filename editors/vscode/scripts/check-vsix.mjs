@@ -45,6 +45,8 @@ if (name !== `bridgewatch-${version}.vsix`) fail(`${name} is not bridgewatch-${v
 const unzip = (...args) => execFileSync("unzip", [...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 
 const listed = unzip("-Z1", path).split("\n").filter((l) => l !== "").sort();
+const duplicated = listed.filter((f, i) => i > 0 && listed[i - 1] === f);
+if (duplicated.length > 0) fail(`${name} holds more than one entry named ${[...new Set(duplicated)].join(", ")}`);
 const expected = [...EXPECTED].sort();
 const extra = listed.filter((f) => !expected.includes(f));
 const missing = expected.filter((f) => !listed.includes(f));

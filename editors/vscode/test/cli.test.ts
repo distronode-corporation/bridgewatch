@@ -120,6 +120,8 @@ describe("arguments and text", () => {
 
   it("classifies an exit: sign-in first, then config, then the CLI's own error lines", () => {
     expect(classifyExit(EXIT.UNKNOWN, `${NOT_SIGNED_IN}\n`)).toMatchObject({ kind: "not_signed_in", account: "github" });
+    // A warning printed before the error is not quoted in the sign-in message.
+    expect(classifyExit(EXIT.UNKNOWN, `warning: slow network\nerror: ${NOT_SIGNED_IN}\n`)).toEqual({ kind: "not_signed_in", account: "github", message: `error: ${NOT_SIGNED_IN}` });
     expect(classifyExit(EXIT.CONFIG, "warning: w\nerror: cannot load configuration: no configuration file found\n")).toEqual({
       kind: "config",
       message: "error: cannot load configuration: no configuration file found",
@@ -137,13 +139,14 @@ describe("arguments and text", () => {
 
 describe("runOnce", () => {
   it("runs the CLI with an argument array, never a shell, and collects both streams", async () => {
-    rig = new Rig({ log: { stdout: ['{"lines": ["a"], ', '"truncated": false}\n'], stderr: "note: on stderr\n" } });
+    rig = new Rig({ log: { stdout: ['{"lines": ["a"], ', '"truncated": false}\n'], stderr: ["note: on ", "stderr\nand a last line"] } });
     const seen: string[] = [];
     const run = runOnce(rig.spawner, FAKE_CLI, ["log", "https://x.example/-/jobs/1; rm -rf ~", "--json"]);
     run.onStderr = (t) => void seen.push(t);
     const r = await run.done;
-    expect(r).toEqual({ code: 0, signal: null, stdout: '{"lines": ["a"], "truncated": false}\n', stderr: "note: on stderr\n" });
-    expect(seen.join("")).toBe("note: on stderr\n");
+    expect(r).toEqual({ code: 0, signal: null, stdout: '{"lines": ["a"], "truncated": false}\n', stderr: "note: on stderr\nand a last line" });
+    // Whole lines, however the pipe split them, and the last one at the end.
+    expect(seen).toEqual(["note: on stderr", "and a last line"]);
     expect(rig.calls()).toEqual([["log", "https://x.example/-/jobs/1; rm -rf ~", "--json"]]);
   });
 

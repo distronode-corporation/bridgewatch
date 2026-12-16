@@ -132,7 +132,7 @@
       "view/item/context": [
         {
           "command": "bridgewatch.openLog",
-          "when": "view == bridgewatch.watches && viewItem =~ /\\bjob\\b/",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\blog\\b/",
           "group": "inline@1"
         },
         {

@@ -66,9 +66,11 @@ describe("statusBar", () => {
     expect(v.background).toBe("error");
     expect(v.tooltip).toContain("a: failed (abcdef0 on main)");
     expect(v.tooltip).toContain("b: no verdict: server error (502)");
-    const none = statusBar({ ...s, icon_state: "unknown", watches: [] }, NOW);
+    const none = statusBar({ ...s, icon_state: "unknown", watches: [], errors: ["cannot reach gitlab.example"] }, NOW);
     expect(none.text).toBe("$(question) bridgewatch: no verdict");
     expect(none.tooltip).toContain("No primary watch is configured");
+    // An error the CLI could not tie to one watch.
+    expect(none.tooltip).toContain("error: cannot reach gitlab.example");
     expect(none.background).toBeNull();
   });
 

@@ -56,11 +56,20 @@ describe("snapshot", () => {
       errors: [],
       last_poll: "2026-12-16T10:00:00Z",
     });
-    expect(() => snapshot(bad({ id: "10" }))).toThrow("snapshot.watches[0].rows[0].id is not a number");
-    expect(() => snapshot(bad({ id: Number.NaN }))).toThrow("is not a number");
+    expect(() => snapshot(bad({ id: "10" }))).toThrow("snapshot.watches[0].rows[0].id is not a whole number");
+    for (const id of [Number.NaN, 1.5, -1, 2 ** 53]) expect(() => snapshot(bad({ id }))).toThrow("rows[0].id is not a whole number");
+    expect(() => snapshot(bad({ state: undefined }))).toThrow("rows[0].state is not a string");
+    // Only a BridgeView's own `bridges` may be absent; every other list is always written.
+    for (const key of ["failures", "bridges", "parent_jobs"]) expect(() => snapshot(bad({ [key]: undefined }))).toThrow(`rows[0].${key} is not a list`);
+    expect(() => snapshot({ icon_state: "failed", errors: [], last_poll: "x" })).toThrow("snapshot.watches is not a list");
+    expect(() => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, error: null }] })).toThrow("snapshot.watches[0].rows is not a list");
+    expect(() => snapshot({ ...bad({}), watches: [{ id: "w", role: "tertiary", icon_state: null, rows: [], error: null }] })).toThrow(
+      'snapshot.watches[0].role is not "primary" or "secondary"',
+    );
+    expect(() => snapshot({ ...bad({}), watches: [{ id: "w", icon_state: null, rows: [], error: null }] })).toThrow("role is not");
     expect(() => snapshot(bad({ source: 7 }))).toThrow("rows[0].source is not a string");
     expect(() => snapshot(bad({ live: "no" }))).toThrow("rows[0].live is not a boolean");
-    expect(() => snapshot(bad({ iid: "3" }))).toThrow("rows[0].iid is not a number");
+    expect(() => snapshot(bad({ iid: "3" }))).toThrow("rows[0].iid is not a whole number");
     expect(() => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [job({ class: 3 })] }] }))).toThrow(
       "rows[0].bridges[0].jobs[0].class is not a string",
     );
@@ -75,7 +84,7 @@ describe("snapshot", () => {
           role: "secondary",
           rows: [row({ iid: undefined, source: null, web_url: undefined, created_at: undefined, title: "Fix it", bridges: [{ name: "b", status: "success", verdict: "passed", verdict_jobs: [], jobs: [] }] })],
         },
-        { id: "v", role: "something-else", icon_state: "running", rows: [], error: null },
+        { id: "v", role: "secondary", icon_state: "running", rows: [], error: null },
       ],
       errors: [],
       last_poll: "2026-12-16T10:00:00Z",
@@ -107,6 +116,7 @@ describe("notification, log and wait", () => {
   it("reads a log tail", () => {
     expect(logTail({ lines: ["a", "b"], truncated: true })).toEqual({ lines: ["a", "b"], truncated: true });
     expect(() => logTail({ lines: "a", truncated: false })).toThrow("log.lines is not a list");
+    expect(() => logTail({ truncated: false })).toThrow("log.lines is not a list");
   });
 
   it("reads a real `wait --json` answer, and one with no pipeline", () => {

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Problem } from "../src/cli";
 import type { Notification, Snapshot } from "../src/snapshot";
 import { BACKOFF_MS, KILL_GRACE_MS, type Timers, Watcher, terminate } from "../src/watcher";
+import { MAX_LINE_BYTES } from "../src/stream";
 import { FAKE_CLI, Rig, fixture, until } from "./helpers";
 
 const SNAPSHOT_LINE = fixture("watch-deployed-with-failure.jsonl").trimEnd();
@@ -204,6 +205,26 @@ describe("Watcher", () => {
     await w.start();
     expect(problems).toEqual([{ kind: "failed", code: null, message: "could not start: bad options" }]);
     await w.stop();
+  });
+
+  it("redacts a token that a pipe split across two reads, and logs nothing for an over-long line", async () => {
+    const { w, seen } = make({
+      watch: { stderr: ["warning: token glpat-AbCdEf01", "23456789xyz\n", `${"x".repeat(MAX_LINE_BYTES + 1)}\n`, "last words"], hang: true },
+    });
+    await w.start();
+    await until(() => seen.logs.includes("warning: token [redacted]"), 5000, "the warning");
+    await w.stop();
+    expect(seen.logs.some((l) => l.includes("glpat-") || l.includes("23456789xyz") || l.includes("xxxx"))).toBe(false);
+  });
+
+  it("launches once when two starts race through the stop of a running child", async () => {
+    const { w } = make({ watch: { hang: true } });
+    await w.start();
+    await until(() => rig.spawned.length === 1, 5000, "the first run");
+    await Promise.all([w.start(), w.start()]);
+    expect(rig.spawned).toHaveLength(2);
+    await w.stop();
+    expect(w.running).toBe(false);
   });
 
   it("ignores a start that a stop overtook while the CLI was being resolved", async () => {

@@ -223,7 +223,8 @@ describe("problems", () => {
   it("asks for a sign-in once, and runs auth login in a terminal with every value quoted", async () => {
     fake.state.answers.push("Sign In in a Terminal");
     fake.state.config.set("bridgewatch.configPath", "/home/u/it's.toml");
-    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`, `${NOT_SIGNED_IN_LINE.replace("2026", "2026")}\n`], hang: true } });
+    // The same problem in two snapshots: announced once.
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`, `${NOT_SIGNED_IN_LINE}\n`], hang: true } });
     const [m] = await messagesAtLeast(1);
     expect(m.severity).toBe("warning");
     expect(m.text).toMatch(/^Bridgewatch: account "github" is not signed in to GitHub/);
@@ -377,6 +378,13 @@ describe("failure notifications", () => {
     await until(() => fake.state.output.some((o) => o.text.startsWith("notification:")), 5000, "the notification");
     await new Promise((r) => setTimeout(r, 50));
     expect(fake.state.messages).toEqual([]);
+  });
+
+  it("still warns about a token when failure notifications are off", async () => {
+    fake.state.config.set("bridgewatch.notifyOnFailure", false);
+    await start({ watch: { stdout: [`${notifyLine({ kind: "token", title: "Token expired", body: "gone" })}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect([m.severity, m.text]).toEqual(["warning", "Token expired: gone"]);
   });
 });
 

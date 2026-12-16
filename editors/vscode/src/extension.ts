@@ -311,10 +311,11 @@ class Controller {
 
   private async onNotify(n: Notification): Promise<void> {
     this.output.info(`notification: ${n.kind} ${n.watch} #${n.pipeline_id}`);
-    if (!vscode.workspace.getConfiguration("bridgewatch").get<boolean>("notifyOnFailure", true)) return;
+    // A token or sign-in about to stop working is always said: notifyOnFailure is about failures.
     if (n.kind === "token") {
       return offer(vscode.window.showWarningMessage, `${n.title}: ${n.body.split("\n")[0]}`, [["How to Sign In", openUrl(SIGN_IN_URL)]]);
     }
+    if (!vscode.workspace.getConfiguration("bridgewatch").get<boolean>("notifyOnFailure", true)) return;
     const state = this.snapshot === null ? undefined : findPipeline(this.snapshot, n.watch, n.pipeline_id)?.state;
     const failing = n.kind === "blocking_failure" || (n.kind === "batch" && (state === "failed" || state === "deployed_with_failure"));
     if (!failing) return;
@@ -332,7 +333,7 @@ class Controller {
     await vscode.env.openExternal(vscode.Uri.parse(url));
   }
 
-  /** `bridgewatch log <job-url> --json`, opened as a read-only document. */
+  /** `bridgewatch log <job-url> --json`, opened in a new untitled editor (nothing is written to disk). */
   async openLog(url: string | null, name: string | null): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
     const file = await this.resolve();

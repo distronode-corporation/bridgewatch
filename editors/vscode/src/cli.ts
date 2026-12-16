@@ -11,6 +11,8 @@ import { constants, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 
+import { TextLines } from "./stream";
+
 /** Where the README says how to install the CLI. */
 export const INSTALL_URL = "https://github.com/distronode-corporation/bridgewatch#install";
 /** Where the docs say how to sign in. */
@@ -140,7 +142,8 @@ export function classifyExit(code: number | null, stderr: string): Reported {
   const lines = messageLines(stderr);
   const errors = lines.filter((l) => l.startsWith("error"));
   const message = redact((errors.length > 0 ? errors : lines).join("\n")) || `bridgewatch exited with ${code ?? "a signal"}`;
-  const signIn = signInProblem(lines.join("\n"));
+  // The error lines alone when there are any, so a warning printed first is not quoted.
+  const signIn = signInProblem((errors.length > 0 ? errors : lines).join("\n"));
   if (signIn !== null) return signIn;
   if (code === EXIT.CONFIG) return { kind: "config", message };
   return { kind: "failed", code, message };
@@ -167,7 +170,7 @@ export type Run = {
   child: ChildProcess;
   /** Resolves when the process has exited and its pipes are drained; rejects only if it never started. */
   done: Promise<RunResult>;
-  /** Called with each chunk of stderr as it arrives, for progress. */
+  /** Called with each complete line of stderr as it arrives, for progress (an over-long line as a bare newline). */
   onStderr?: (text: string) => void;
 };
 
@@ -179,12 +182,14 @@ export function runOnce(spawner: Spawner, file: string, args: string[]): Run {
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout?.on("data", (c: Buffer) => out.push(c));
+    const lines = new TextLines();
     child.stderr?.on("data", (c: Buffer) => {
       err.push(c);
-      run.onStderr?.(c.toString("utf8"));
+      for (const line of lines.push(c)) run.onStderr?.(line);
     });
     child.on("error", reject);
     child.on("close", (code, signal) => {
+      run.onStderr?.(lines.end());
       resolve({ code, signal, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
     });
   });

@@ -15,8 +15,12 @@ does nothing else.
 
 1. Install the CLI and set up a watch: [Install](../README.md#install) and the
    [quick start](../README.md#quick-start). `bridgewatch check` should print a verdict.
-2. Install **Bridgewatch** (publisher `distronode`) from the Visual Studio Marketplace, or from
-   Open VSX for VSCodium and other editors built on VS Code.
+2. Install the extension. Once a release publishes it, it is **Bridgewatch** (publisher
+   `distronode`) on the Visual Studio Marketplace, and on Open VSX for VSCodium and other
+   editors built on VS Code. Until then, build it from this repository: `npm ci` and
+   `npm run package` in `editors/vscode/` (the second needs `npm ci --ignore-scripts` in
+   `.github/publish/` first), then **Extensions: Install from VSIX...** with the
+   `bridgewatch-<version>.vsix` it writes.
 
 The extension finds `bridgewatch` on your `PATH`, then in `/opt/homebrew/bin`,
 `/usr/local/bin`, `~/.cargo/bin`, `~/.local/bin` and `~/.npm-global/bin` (VS Code started
@@ -47,8 +51,10 @@ When the CLI reports a blocking failure (secondary watches never notify), a noti
 its first failing line, with **Open Log** and **Open in Browser**. The CLI decides what
 notifies and when, as it does for the tray app ([Notifications and noise](notifications.md)),
 so the same rules about noise apply. Set `bridgewatch.notifyOnFailure` to `false` to keep
-the status bar and the view without the notifications. When an account's token or sign-in is about to expire, has expired or was revoked, a
-warning says so, with **How to Sign In**.
+the status bar and the view without the failure notifications.
+
+When an account's token or sign-in is about to expire, has expired or was revoked, a
+warning says so, with **How to Sign In**, whatever `bridgewatch.notifyOnFailure` says.
 
 ## Wait for This Commit
 
@@ -71,15 +77,17 @@ repository.
 | Status bar | What happened | What the message offers |
 |---|---|---|
 | `bridgewatch: CLI not found` | No `bridgewatch` on the `PATH` or at `bridgewatch.cliPath`. | **Install Guide**, **Open Settings** |
-| `bridgewatch: sign in` | An account is not signed in, or its sign-in expired or was revoked. | **Sign In in a Terminal** (runs `bridgewatch auth login --account <name>`), **How to Sign In** |
+| `bridgewatch: sign in` | An account is not signed in, or its sign-in expired or was revoked. | **Sign In in a Terminal** (runs `bridgewatch auth login --account <name>`; offered when the CLI's message names the account), **How to Sign In** |
 | `bridgewatch: check config` | The CLI could not read its configuration (exit 78). | **Setup Guide**, **Show Output**, **Restart** |
-| `bridgewatch` with a disconnected icon | The watch stopped for another reason. The extension restarts it, waiting 1, 2, 4 and so on up to 60 seconds between tries. | **Show Output** in the Command Palette |
+| `bridgewatch` with a disconnected icon | The watch stopped for another reason. The extension restarts it, waiting 1, 2, 4 and so on up to 60 seconds between tries. | No message: the status bar tooltip says what happened, and **Bridgewatch: Show Output** has the details |
 
 ![The status bar reading "bridgewatch: sign in" and a message naming the account, with Sign In in a Terminal](images/vscode-sign-in.png)
 
 A message is shown once per distinct problem, not on every retry. The extension's log is in
 the **Bridgewatch** output channel (**Bridgewatch: Show Output**); it holds the CLI's own log
-lines with anything shaped like a token removed.
+lines, with tokens in the known formats removed: GitLab (`glpat-` and its other
+prefixes), GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), and the value
+after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wrote it.
 
 ## Settings
 
@@ -96,7 +104,9 @@ cannot change the program the extension runs. Changing either restarts the watch
 ## How it runs the CLI
 
 - Every run is a direct process spawn with an argument list, never through a shell, so no
-  setting or commit is ever interpreted as shell text.
+  setting or commit is ever interpreted as shell text. The one exception is **Sign In in a
+  Terminal**, which types `bridgewatch auth login` into a terminal you can see, so that you
+  can answer it; every value in that command is single-quoted.
 - `watch --json` prints a snapshot per change and a line per notification. The extension
   reads them line by line, keeps a half-received line until it is complete, and skips (and
   logs once) a line that is not valid JSON or is over 8 MiB, without stopping the watch.
