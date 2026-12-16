@@ -40,6 +40,7 @@ ignore-dev-dependencies = true
 private = { ignore = true }
 
 # Per-crate licences, the same as deny.toml's `[[licenses.exceptions]]`: accepted for
-# that crate only, on top of `accepted`.
+# that crate only, on top of `accepted`. The CLI does not link notify, so its run warns
+# "config found for a crate not present in the graph" here; that is expected.
 [xxhash-rust]
 accepted = ["BSL-1.0"]
