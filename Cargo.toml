@@ -11,10 +11,12 @@ version = "2.2.0"
 edition = "2024"
 # ⛔ NOT 1.85, WHICH IS WHAT EDITION 2024 ALONE WOULD IMPLY. The floor is the
 # highest of these, and none of them is visible in this file:
-#   1. Resolved dependencies declare 1.90: Tauri 2.12 (tauri, tauri-runtime,
-#      tauri-runtime-wry, tauri-utils, tray-icon) and the 2.x plugins it pairs
-#      with (autostart 2.7, notification 2.5, opener 2.7, positioner 2.4). This is
-#      the number that sets the floor today. Re-derive rather than trust this:
+#   1. Resolved dependencies declare 1.92: Tauri 2.13 (tauri, tauri-build,
+#      tauri-runtime, tauri-runtime-wry, tauri-utils, tauri-plugin). The 2.x plugins
+#      it pairs with (autostart 2.7, notification 2.8, opener 2.7, positioner 2.4,
+#      global-shortcut 2.4) say 1.90. This is the number that sets the floor today.
+#      Resolver 3 is MSRV-aware, so Tauri only moves past a minor once this is raised
+#      to its floor, and the CLI checks @tauri-apps/api against `tauri` by minor. Re-derive rather than trust this:
 #      `cargo metadata --format-version 1 --offline | python3 -c "…max rust_version…"`.
 #   2. `if let … && let …` chains, stable in edition 2024 only since 1.88. They
 #      live in bridgewatch-core (`config/mod.rs`, `config/edit.rs`, `poll/mod.rs`);
@@ -26,7 +28,7 @@ edition = "2024"
 # this one, and a citation that has rotted reads exactly like a citation that has not.
 # The `msrv` job in .github/workflows/ci.yml is what keeps this honest; until it
 # existed CI pinned `stable` and nothing ever compiled at the declared floor.
-rust-version = "1.90"
+rust-version = "1.92"
 license = "Apache-2.0"
 repository = "https://github.com/distronode-corporation/bridgewatch"
 # Also the Maintainer field of the .deb: tauri-bundler takes it from `authors` before it

@@ -281,9 +281,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.tooltip(TRAY_LABEL);
     }
 
-    builder = builder
-        .icon(initial.image)
-        .icon_as_template(initial.template);
+    // The template flag goes in with the image (see `TraySink::put`).
+    builder = if initial.template {
+        builder.icon_templated(initial.image)
+    } else {
+        builder.icon(initial.image)
+    };
     if let Some(dir) = icon_dir() {
         builder = builder.temp_dir_path(&dir);
         let _ = ICON_DIR.set(dir);

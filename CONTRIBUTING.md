@@ -31,7 +31,7 @@ LICENSES/, REUSE.toml      This repository's own licence texts and the REUSE met
 
 ## Setup
 
-You need Rust 1.90 or newer (via [rustup](https://rustup.rs); `rust-toolchain.toml` pins
+You need Rust 1.92 or newer (via [rustup](https://rustup.rs); `rust-toolchain.toml` pins
 the stable channel), Node.js 24, and the platform packages listed in
 [docs/building.md](docs/building.md): the Xcode Command Line Tools on macOS, the WebKitGTK
 4.1 and libayatana-appindicator3 development packages (and the rest of that list) on

@@ -60,3 +60,10 @@ updates:
       # svelte-check accepts 7.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # The Tauri CLI refuses to build when @tauri-apps/api and the `tauri` crate are on
+      # different minor versions, and the cargo side cannot follow on its own: resolver 3
+      # holds the crates at the `rust-version` floor, and Tauri 2.12 and 2.13 each raised it
+      # (#161 moved the npm packages to 2.13 alone and broke main). A Tauri minor moves by
+      # hand, npm, crates and `rust-version` in one PR; patches still come from here.
+      - dependency-name: "@tauri-apps/*"
+        update-types: ["version-update:semver-minor"]
