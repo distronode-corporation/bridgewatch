@@ -10,7 +10,7 @@ name: CI
 # platforms, `coverage` holds every crate's line coverage to coverage-floors.toml,
 # `frontend` the Svelte half including the Tailwind build and its coverage floors, and `msrv` and
 # `repo` guard the claims the other jobs structurally cannot see: the declared Rust
-# floor, the version written down in two files, and the generated tray icons.
+# floor, the version written down in four files, and the generated tray icons.
 # `cargo-deny`, `dependency-review` (pull requests only) and `zizmor` are the supply
 # chain: advisories and licences for the dependency tree, and the workflows themselves.
 # `cli` builds the command-line binary the way a release ships it, packs the npm
@@ -19,7 +19,9 @@ name: CI
 # release's own packaging scripts on the three binaries: the tarballs, the staged npm
 # package, the pack checks and `npm publish --dry-run`. `launcher` runs the npm
 # launcher's tests on every Node the package admits. `repeatable` builds the Linux CLI
-# and the frontend twice each and fails if the two builds differ by a byte.
+# and the frontend twice each and fails if the two builds differ by a byte. `vscode`
+# type-checks and tests the VS Code extension in editors/vscode/ and packages it the way
+# release.yml does.
 #
 # `installers` is off unless asked for: a manual run with `build_installers` ticked
 # builds the seven unsigned app bundles a release would ship (not the CLI tarballs,
@@ -405,10 +407,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # Written in Cargo.toml and package.json, and neither derives from the other
-      # (tauri.conf.json carries none, so the bundles take Cargo.toml's; the script
-      # refuses one reappearing). The only thing that catches a partial bump.
-      - name: The two version literals agree
+      # Written in Cargo.toml and three package.json files (the frontend, the npm
+      # package, the VS Code extension), and none derives from another (tauri.conf.json
+      # carries none, so the bundles take Cargo.toml's; the script refuses one
+      # reappearing). The only thing that catches a partial bump.
+      - name: The version literals agree
         run: python3 scripts/check-version.py
 
       # The coverage check's own rules, against planted reports and floors files. The
@@ -902,6 +905,53 @@ jobs:
 
       - name: node --test
         run: node --test packaging/npm/test/*.test.js
+
+  # The VS Code extension (editors/vscode/): its own lockfile, tsc over the source and the
+  # tests, the vitest suite against a fake CLI with 100% floors, and the .vsix built by the
+  # same `npm run package` release.yml runs, with vsce from the pinned
+  # .github/publish/package-lock.json. The last step reads the package back with the
+  # check release.yml runs before each publish (scripts/check-vsix.mjs).
+  vscode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # The checkout; nothing here writes.
+      contents: read
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - run: npm ci
+
+      - name: tsc
+        run: npm run typecheck
+
+      - name: vitest
+        run: npx vitest run --coverage
+
+      - name: Install vsce from the publish lockfile
+        working-directory: .github/publish
+        run: npm ci --ignore-scripts
+
+      - name: Package the .vsix
+        run: npm run package
+
+      - name: The .vsix holds the bundle and nothing else
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          node scripts/check-vsix.mjs "bridgewatch-${version}.vsix" "$version"
 
   # Manual only. The same bundles release.yml builds, from any ref, UNSIGNED, as
   # workflow artifacts with 3-day retention: for installing a candidate from a private

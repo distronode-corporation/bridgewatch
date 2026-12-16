@@ -76,9 +76,9 @@ A release is a `vX.Y.Z` tag on `main`, and
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds, signs and publishes
 everything from that tag. The release manager's part:
 
-1. A pull request bumps the version in the three places it is written down (`Cargo.toml`,
-   `package.json` and `packaging/npm/package.json`; `python3 scripts/check-version.py`
-   checks they agree) and fills in the version's section of [CHANGELOG.md](CHANGELOG.md),
+1. A pull request bumps the version in the four places it is written down (`Cargo.toml`,
+   `package.json`, `packaging/npm/package.json` and `editors/vscode/package.json`;
+   `python3 scripts/check-version.py` checks they agree) and fills in the version's section of [CHANGELOG.md](CHANGELOG.md),
    which becomes the GitHub Release text.
 2. Once that pull request is merged (as a squash or rebase, so as a new commit on `main`), the
    release manager runs the checks in

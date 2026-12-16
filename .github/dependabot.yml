@@ -67,3 +67,31 @@ updates:
       # hand, npm, crates and `rust-version` in one PR; patches still come from here.
       - dependency-name: "@tauri-apps/*"
         update-types: ["version-update:semver-minor"]
+
+  # The VS Code extension's own lockfile (editors/vscode/).
+  - package-ecosystem: npm
+    directory: /editors/vscode
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      vscode-minor:
+        update-types: [minor, patch]
+    ignore:
+      # @types/vscode is the API the extension may use, and it is held to the lowest
+      # VS Code in package.json's `engines.vscode`: vsce refuses to package when the
+      # types are newer than the engine. It moves by hand, with the engine.
+      - dependency-name: "@types/vscode"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # vsce and ovsx, which release.yml publishes the extension with (.github/publish/).
+  - package-ecosystem: npm
+    directory: /.github/publish
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      publish-minor:
+        update-types: [minor, patch]
