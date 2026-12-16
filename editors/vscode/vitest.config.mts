@@ -16,6 +16,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts"],
+    setupFiles: ["test/setup.ts"],
     globals: false,
     // Real processes: a loaded machine can take more than the default 5 s.
     testTimeout: 20_000,

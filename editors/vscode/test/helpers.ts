@@ -25,6 +25,9 @@ export function recorded(name: string): Record<string, unknown> {
 
 export type Scenario = Record<string, unknown>;
 
+/** Every Rig not yet cleaned up: test/setup.ts removes them all after each test, so a test that makes a second Rig, or fails before its own cleanup, leaves no directory behind. */
+const live = new Set<Rig>();
+
 /** A scratch directory with a scenario file, and a spawner that hands it to the fake. */
 export class Rig {
   readonly dir = mkdtempSync(join(tmpdir(), "bw-vscode-test-"));
@@ -33,6 +36,7 @@ export class Rig {
   readonly spawned: { file: string; args: string[] }[] = [];
 
   constructor(scenario: Scenario = {}) {
+    live.add(this);
     this.set(scenario);
   }
 
@@ -62,8 +66,14 @@ export class Rig {
   }
 
   cleanup(): void {
+    live.delete(this);
     rmSync(this.dir, { recursive: true, force: true });
   }
+}
+
+/** Removes every Rig's directory. */
+export function cleanupRigs(): void {
+  for (const rig of [...live]) rig.cleanup();
 }
 
 /** Poll until `check` is true, or fail after `ms`. */
