@@ -537,6 +537,13 @@ describe("Wait for This Commit", () => {
     expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/10"]);
   });
 
+  it("redacts a token split across two reads before it reaches the progress or the output", async () => {
+    await waitFor({ wait: { stderr: ["waiting: token glpat-AbCdEf01", "23456789xyz\n"], stdout: [waitJson()] } });
+    expect(fake.state.progress[0].reports).toEqual(["token [redacted]"]);
+    expect(fake.state.output).toContainEqual({ level: "info", text: "wait: waiting: token [redacted]" });
+    expect(JSON.stringify([fake.state.progress, fake.state.output])).not.toMatch(/AbCdEf|23456789xyz/);
+  });
+
   it("names the first failure of a failed commit and opens its log", async () => {
     fake.state.answers.push("Open Log");
     const failed = (failedSnapshot().watches as Record<string, unknown>[])[0].rows as Record<string, unknown>[];
