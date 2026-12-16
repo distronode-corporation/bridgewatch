@@ -29,7 +29,7 @@ base64 = "0.23.1"
 # `last_poll`, which serde writes as RFC 3339 as chrono did. Replaced chrono, which
 # is unmaintained (RUSTSEC-2026-0543, #106). Only UTC instants are used, so none of
 # the time zone database features.
-jiff = { version = "0.2.37", default-features = false, features = ["std", "serde"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 dirs = "7.0.0"
 # `join_all`, for `client::http::in_order`. Already in the engine's graph with
 # this feature (hyper-util, tower and tower-http all use it), so naming it adds
