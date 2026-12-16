@@ -114,7 +114,13 @@ check "  ...naming 504" says "::error::HTTP 504 from $base/a, still after retryi
 run "503 200" "200" 120 "$base/a"
 check "a 503 is retried too" test "$rc" -eq 0 -a "$a" -eq 2
 
-run "504" "200" 4 "$base/a" "$base/b"
+# ⛔ Each source's share must be at least 3 s for "retried" to be guaranteed. The
+# script counts in bash's SECONDS, which ticks on the wall clock's whole seconds,
+# so a first request that straddles a tick has already used one second of the
+# share, and the 1 s delay then fits only if the share is over 2 s. With 4 s over
+# two sources (2 s each) a run that started within a few milliseconds of a tick
+# asked /a once (CI, 2026-12-16); 6 s over two leaves no such run.
+run "504" "200" 6 "$base/a" "$base/b"
 check "a source that keeps answering 504 hands over to the next, within the bound" \
   test "$rc" -eq 0 -a "$a" -gt 1 -a "$b" -eq 1 -a "$secs" -le 15
 check "  ...with a warning for the first" says "::warning::HTTP 504 from $base/a"
