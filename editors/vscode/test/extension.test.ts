@@ -1,0 +1,690 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// The extension end to end against the fake `vscode` and the fake CLI, a real child
+// process: what the person sees in the status bar, the view and the notifications, and
+// what the CLI is run with.
+
+import { execFileSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { INSTALL_URL, SETUP_URL, SIGN_IN_URL, type Spawner } from "../src/cli";
+import { type Deps, WINDOWS_MESSAGE, activate, deactivate, describeWait, failureText, isWebUrl, shellQuote } from "../src/extension";
+import { snapshot, waitResult } from "../src/snapshot";
+import type { Node } from "../src/tree";
+import type { Timers } from "../src/watcher";
+import { CONTRIBUTED_COMMANDS, ThemeColor, TreeItem, TreeItemCollapsibleState, Uri, fake, messagesAtLeast } from "./fake-vscode";
+import { FAKE_CLI, Rig, fixture, job, recorded, row, until } from "./helpers";
+
+const NOW = Date.parse("2026-12-16T12:00:00Z");
+const DWF_LINE = fixture("watch-deployed-with-failure.jsonl").trimEnd();
+const NOT_SIGNED_IN_LINE = fixture("watch-not-signed-in.jsonl").trimEnd();
+const SHA = "ca41ab285c888b276fb4fc798de9fd39f84ace41";
+
+/** Timers that never fire: a failed run is not retried during a test. */
+const idleTimers: Timers = { set: () => 0, clear: () => undefined };
+
+/** A snapshot with one primary watch whose newest pipeline failed in a bridge, with a failure line. */
+function failedSnapshot(extra: Record<string, unknown>[] = []): Record<string, unknown> {
+  return {
+    icon_state: "failed",
+    watches: [
+      {
+        id: "main-push",
+        role: "primary",
+        icon_state: "failed",
+        rows: [
+          row({
+            id: 42,
+            state: "failed",
+            bridges: [
+              {
+                name: "trigger:web",
+                status: "failed",
+                verdict: "failed",
+                verdict_jobs: ["test:unit"],
+                jobs: [job({ id: 7, name: "test:unit", class: "blocking_failure", status: "failed", failure: "src/a.test.ts:12: expected 1 to be 2", web_url: "https://gitlab.example/p/-/jobs/7" })],
+                bridges: [],
+              },
+            ],
+          }),
+        ],
+        error: null,
+      },
+      ...extra,
+    ],
+    errors: [],
+    last_poll: "2026-12-16T11:59:00Z",
+  };
+}
+
+const notifyLine = (over: Record<string, unknown> = {}): string =>
+  JSON.stringify({
+    notify: { watch: "main-push", kind: "blocking_failure", pipeline_id: 42, title: "main-push abcdef0 failed", body: "failed\ntest:unit: exit 1", url: "https://gitlab.example/p/-/pipelines/42", key: "k", ...over },
+  });
+
+let rig: Rig;
+let context: { subscriptions: { dispose(): unknown }[] };
+
+function deps(over: Partial<Deps> = {}): Deps {
+  return { spawner: rig.spawner, now: () => NOW, timers: idleTimers, platform: "linux", pathEnv: () => undefined, extraDirs: [], ...over };
+}
+
+async function start(scenario: Record<string, unknown>, over: Partial<Deps> = {}, cliPath: string = FAKE_CLI): Promise<void> {
+  rig = new Rig(scenario);
+  fake.state.config.set("bridgewatch.cliPath", cliPath);
+  await activate(context as never, deps(over));
+}
+
+/** The argv of the run of one subcommand (the watch and a wait start in either order). */
+function call(command: string): string[] | undefined {
+  return rig.calls().find((c) => c[0] === command);
+}
+
+function roots(): Node[] {
+  return fake.state.treeViews[0].provider.getChildren() as Node[];
+}
+
+beforeEach(() => {
+  fake.reset();
+  context = { subscriptions: [] };
+});
+
+afterEach(async () => {
+  await deactivate();
+  rig?.cleanup();
+});
+
+describe("activation", () => {
+  it("on Windows says it is not supported and does nothing else", async () => {
+    rig = new Rig();
+    await activate(context as never, deps({ platform: "win32" }));
+    expect(fake.state.messages).toEqual([{ severity: "info", text: WINDOWS_MESSAGE, actions: [] }]);
+    expect(fake.state.commands.size).toBe(0);
+    expect(fake.state.statusBar).toBeNull();
+    expect(rig.spawned).toEqual([]);
+    expect(WINDOWS_MESSAGE).toBe("Bridgewatch for VS Code is not supported on Windows yet.");
+  });
+
+  it("runs with the real spawner, clock and PATH when given no seams", async () => {
+    rig = new Rig({ watch: { stdout: [`${DWF_LINE}\n`], hang: true } });
+    fake.state.config.set("bridgewatch.cliPath", FAKE_CLI);
+    const saved = process.env.FAKE_BW_SCENARIO;
+    process.env.FAKE_BW_SCENARIO = rig.scenarioPath;
+    try {
+      await activate(context as never);
+      await until(() => fake.state.statusBar!.text.includes("main-push"), 5000, "the status bar");
+      expect(fake.state.statusBar!.tooltip).toMatch(/ca41ab2 on main, push, \d+d ago/);
+    } finally {
+      if (saved === undefined) delete process.env.FAKE_BW_SCENARIO;
+      else process.env.FAKE_BW_SCENARIO = saved;
+    }
+  });
+
+  it("registers exactly the commands the manifest contributes", async () => {
+    await start({ watch: { hang: true } });
+    expect([...fake.state.commands.keys()].sort()).toEqual([...CONTRIBUTED_COMMANDS].sort());
+  });
+
+  it("shows the primary watch's verdict in the status bar and the watches in the view", async () => {
+    await start({ watch: { stdout: [`${DWF_LINE}\n`], hang: true } });
+    const bar = fake.state.statusBar!;
+    expect(bar.shown).toBe(true);
+    expect(bar.command).toBe("bridgewatch.showWatches");
+    await until(() => bar.text.includes("main-push"), 5000, "the status bar");
+    expect(bar.text).toBe("$(warning) main-push: deployed, and something failed");
+    expect(bar.backgroundColor).toEqual(new ThemeColor("statusBarItem.warningBackground"));
+    expect(rig.calls()).toEqual([["watch", "--json"]]);
+    expect(roots().map((n) => n.label)).toEqual(["main-push", "hourly", "preflights"]);
+    const provider = fake.state.treeViews[0].provider;
+    const watchItem = provider.getTreeItem(roots()[0]);
+    expect(watchItem.collapsibleState).toBe(TreeItemCollapsibleState.Expanded);
+    const [pipelineNode] = provider.getChildren(roots()[0]) as Node[];
+    const pipelineItem = provider.getTreeItem(pipelineNode) as TreeItem;
+    expect([pipelineItem.label, pipelineItem.description, pipelineItem.collapsibleState, pipelineItem.command]).toEqual(["#13072 ca41ab2", "main · push · 90d ago", TreeItemCollapsibleState.Collapsed, undefined]);
+    expect(provider.getTreeItem(roots()[1]).collapsibleState).toBe(TreeItemCollapsibleState.None);
+    await fake.state.commands.get("bridgewatch.showWatches")!();
+    expect(fake.state.executed.map((e) => e.id)).toContain("bridgewatch.watches.focus");
+    await fake.state.commands.get("bridgewatch.showOutput")!();
+    expect(fake.state.outputShown).toBe(1);
+  });
+
+  it("gives a failed job Open Log and a leaf bridge Open in Browser on click", async () => {
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`], hang: true } });
+    await until(() => roots().length === 1, 5000, "the view");
+    const provider = fake.state.treeViews[0].provider;
+    const [p] = roots()[0].children;
+    const bridge = p.children[0];
+    const failed = bridge.children[0];
+    expect(provider.getTreeItem(failed).command).toEqual({ command: "bridgewatch.openLog", title: "Open Log", arguments: [failed] });
+    const leaf = { ...bridge, children: [], url: "https://gitlab.example/p/-/pipelines/43" };
+    expect(provider.getTreeItem(leaf).command).toEqual({ command: "bridgewatch.openInBrowser", title: "Open in Browser", arguments: [leaf] });
+    expect(provider.getTreeItem(p).iconPath).toMatchObject({ id: "error", color: { id: "testing.iconFailed" } });
+    expect(provider.getTreeItem({ ...p, icon: { id: "sync~spin", color: null } }).iconPath).toMatchObject({ id: "sync~spin", color: undefined });
+    expect(fake.state.statusBar!.backgroundColor).toEqual(new ThemeColor("statusBarItem.errorBackground"));
+  });
+
+  it("stops the CLI on deactivate and through the context's subscription", async () => {
+    await start({ watch: { stdout: [`${DWF_LINE}\n`], hang: true } });
+    await until(() => roots().length === 3, 5000, "the view");
+    await deactivate();
+    expect(fake.state.commands.size).toBe(0);
+    expect(fake.state.disposed).toBeGreaterThanOrEqual(3);
+    // A second deactivate, and the subscription VS Code would dispose, are both harmless.
+    await deactivate();
+    for (const s of context.subscriptions) s.dispose();
+  });
+
+  it("restarts when the CLI or config path setting changes, and on the Restart command", async () => {
+    await start({ watch: { hang: true } });
+    await until(() => rig.spawned.length === 1, 5000, "the first run");
+    fake.state.configEvents.fire({ affectsConfiguration: (s: string) => s === "bridgewatch.notifyOnFailure" });
+    fake.state.config.set("bridgewatch.configPath", "/home/u/bw.toml");
+    fake.state.configEvents.fire({ affectsConfiguration: (s: string) => s === "bridgewatch.configPath" });
+    await until(() => rig.spawned.length === 2, 5000, "the restart");
+    expect(rig.spawned[1].args).toEqual(["--config", "/home/u/bw.toml", "watch", "--json"]);
+    fake.state.configEvents.fire({ affectsConfiguration: (s: string) => s === "bridgewatch.cliPath" });
+    await until(() => rig.spawned.length === 3, 5000, "the second restart");
+    await fake.state.commands.get("bridgewatch.restart")!();
+    await until(() => rig.spawned.length === 4, 5000, "the third restart");
+    expect(fake.state.statusBar!.text).toBe("$(sync~spin) bridgewatch");
+  });
+});
+
+describe("problems", () => {
+  it("says the CLI is missing from PATH and links the install guide", async () => {
+    fake.state.answers.push("Install Guide");
+    await start({}, {}, "");
+    const [m] = await messagesAtLeast(1);
+    expect(m.severity).toBe("error");
+    expect(m.text).toMatch(/there is none on your PATH/);
+    expect(m.actions).toEqual(["Install Guide", "Open Settings"]);
+    await until(() => fake.state.opened.length === 1, 2000, "the link");
+    expect(fake.state.opened).toEqual([INSTALL_URL]);
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    expect(fake.state.output).toContainEqual({ level: "warn", text: "bridgewatch CLI not found" });
+  });
+
+  it("names a configured CLI path that is not there and opens the setting", async () => {
+    fake.state.answers.push("Open Settings");
+    await start({}, {}, "/nonexistent/bridgewatch");
+    const [m] = await messagesAtLeast(1);
+    expect(m.text).toBe("bridgewatch.cliPath is /nonexistent/bridgewatch, which is not an executable file. Fix the setting, or clear it to use bridgewatch from your PATH.");
+    await until(() => fake.state.executed.some((e) => e.id === "workbench.action.openSettings"), 2000, "the settings");
+    expect(fake.state.executed.find((e) => e.id === "workbench.action.openSettings")?.args).toEqual(["bridgewatch.cliPath"]);
+  });
+
+  it("asks for a sign-in once, and runs auth login in a terminal with every value quoted", async () => {
+    fake.state.answers.push("Sign In in a Terminal");
+    fake.state.config.set("bridgewatch.configPath", "/home/u/it's.toml");
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`, `${NOT_SIGNED_IN_LINE.replace("2026", "2026")}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect(m.severity).toBe("warning");
+    expect(m.text).toMatch(/^Bridgewatch: account "github" is not signed in to GitHub/);
+    expect(m.actions).toEqual(["Sign In in a Terminal", "How to Sign In"]);
+    await until(() => fake.state.terminals.length === 1, 2000, "the terminal");
+    expect(fake.state.terminals[0]).toEqual({ name: "Bridgewatch sign-in", shown: true, sent: [`'${FAKE_CLI}' --config '/home/u/it'\\''s.toml' auth login --account 'github'`] });
+    expect(fake.state.statusBar!.text).toBe("$(account) bridgewatch: sign in");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(fake.state.messages).toHaveLength(1);
+  });
+
+  it("leaves --config out of the sign-in command when no config path is set", async () => {
+    fake.state.answers.push("Sign In in a Terminal");
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } });
+    await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
+    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' auth login --account 'github'`]);
+  });
+
+  it("links the sign-in guide, and offers no terminal when the account is not named", async () => {
+    fake.state.answers.push("How to Sign In");
+    const line = JSON.stringify({ ...recorded("watch-not-signed-in.jsonl"), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: 'account "x" is not signed in to GitLab' }] });
+    await start({ watch: { stdout: [`${line}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect(m.actions).toEqual(["How to Sign In"]);
+    await until(() => fake.state.opened.length === 1, 2000, "the link");
+    expect(fake.state.opened).toEqual([SIGN_IN_URL]);
+  });
+
+  it("does not open a terminal when the CLI has gone missing since", async () => {
+    let answer: (a: string) => void = () => undefined;
+    fake.state.answers.push(new Promise<string>((r) => (answer = r)));
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } });
+    await messagesAtLeast(1);
+    fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch");
+    answer("Sign In in a Terminal");
+    await until(() => fake.state.messages.length === 2, 3000, "the missing message");
+    expect(fake.state.terminals).toEqual([]);
+    expect(fake.state.messages[1].text).toMatch(/^bridgewatch.cliPath is \/nonexistent\/bridgewatch/);
+  });
+
+  it("explains a config file that will not load, and its three actions work", async () => {
+    const config = { watch: { stderr: "error: cannot load configuration: no configuration file found: pass --config\n", exit: 78 } };
+    for (const [answer, check] of [
+      ["Setup Guide", () => fake.state.opened.includes(SETUP_URL)],
+      ["Show Output", () => fake.state.outputShown === 1],
+      ["Restart", () => rig.spawned.length === 2],
+    ] as const) {
+      fake.reset();
+      fake.state.answers.push(answer);
+      await start(config);
+      const [m] = await messagesAtLeast(1);
+      expect(m.text).toBe("Bridgewatch could not load its configuration. error: cannot load configuration: no configuration file found: pass --config");
+      await until(check, 3000, answer);
+      await until(() => fake.state.statusBar!.text === "$(gear) bridgewatch: check config", 3000, "the status bar");
+      await deactivate();
+      rig.cleanup();
+    }
+  });
+
+  it("keeps a run that keeps failing to the status bar and the output, with no notification", async () => {
+    await start({ watch: { stderr: "error: transport error: connection refused\n", exit: 70 } });
+    await until(() => fake.state.statusBar!.text === "$(debug-disconnect) bridgewatch", 5000, "the status bar");
+    expect(fake.state.statusBar!.tooltip).toBe("error: transport error: connection refused");
+    expect(fake.state.messages).toEqual([]);
+    expect(fake.state.output).toContainEqual({ level: "warn", text: "error: transport error: connection refused" });
+  });
+});
+
+describe("failure notifications", () => {
+  it("names the first failing line and opens its log", async () => {
+    fake.state.answers.push("Open Log");
+    await start({
+      watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n${notifyLine()}\n`], hang: true },
+      log: { stdout: [JSON.stringify({ lines: ["$ npm test", "expected 1 to be 2"], truncated: true })] },
+    });
+    const [m] = await messagesAtLeast(1);
+    expect(m).toEqual({ severity: "error", text: "main-push abcdef0 failed: test:unit: src/a.test.ts:12: expected 1 to be 2", actions: ["Open Log", "Open in Browser"] });
+    await until(() => fake.state.shown.length === 1, 5000, "the log");
+    expect(call("log")).toEqual(["log", "https://gitlab.example/p/-/jobs/7", "--json"]);
+    expect(fake.state.shown[0]).toEqual({
+      language: "log",
+      content: "# test:unit: https://gitlab.example/p/-/jobs/7\n# The log is long; this is its end.\n\n$ npm test\nexpected 1 to be 2\n",
+    });
+    expect(fake.state.progress[0]).toMatchObject({ title: "Bridgewatch: reading the log", cancellable: false });
+  });
+
+  it("opens the pipeline in the browser", async () => {
+    fake.state.answers.push("Open in Browser");
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n${notifyLine()}\n`], hang: true } });
+    await messagesAtLeast(1);
+    await until(() => fake.state.opened.length === 1, 3000, "the browser");
+    expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/42"]);
+  });
+
+  it("falls back to the body's failing line, and offers only what it has", async () => {
+    const snap = recorded("watch-pre-marker-failure.jsonl");
+    const s = snapshot(snap);
+    const p = s.watches[0].rows[0];
+    await start({ watch: { stdout: [`${JSON.stringify(snap)}\n${notifyLine({ pipeline_id: p.id, body: "deployed with failure\nbuild:ecr_mirror_marketing: job failed", url: null })}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect(m.text).toBe("main-push abcdef0 failed: build:ecr_mirror_marketing: job failed");
+    expect(m.actions).toEqual(["Open Log"]);
+  });
+
+  it("shows a failing batch, and not a batch, a deploy or anything else that went well", async () => {
+    await start({
+      watch: {
+        stdout: [
+          `${JSON.stringify(failedSnapshot([{ id: "green", role: "secondary", icon_state: null, rows: [row({ id: 5 })], error: null }]))}\n`,
+          `${notifyLine({ kind: "deployed" })}\n`,
+          `${notifyLine({ kind: "batch", watch: "green", pipeline_id: 5 })}\n`,
+          `${notifyLine({ kind: "batch", pipeline_id: 999 })}\n`,
+          `${notifyLine({ kind: "batch", title: "3 updates" })}\n`,
+        ],
+        hang: true,
+      },
+    });
+    const [m] = await messagesAtLeast(1);
+    expect(m.text).toMatch(/^3 updates: test:unit:/);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(fake.state.messages).toHaveLength(1);
+    expect(fake.state.output).toContainEqual({ level: "info", text: "notification: deployed main-push #42" });
+  });
+
+  it("warns about a token, with the sign-in guide", async () => {
+    fake.state.answers.push("How to Sign In");
+    await start({ watch: { stdout: [`${notifyLine({ kind: "token", title: "Token expiring", body: "github expires in 24 hours\nmore" })}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect(m).toEqual({ severity: "warning", text: "Token expiring: github expires in 24 hours", actions: ["How to Sign In"] });
+    await until(() => fake.state.opened.length === 1, 2000, "the link");
+    expect(fake.state.opened).toEqual([SIGN_IN_URL]);
+  });
+
+  it("names the failure from the body alone when no snapshot has arrived yet", async () => {
+    await start({ watch: { stdout: [`${notifyLine()}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect(m).toEqual({ severity: "error", text: "main-push abcdef0 failed: test:unit: exit 1", actions: ["Open in Browser"] });
+  });
+
+  it("lets a token warning be dismissed", async () => {
+    await start({ watch: { stdout: [`${notifyLine({ kind: "token", title: "Token expired", body: "gone" })}\n`], hang: true } });
+    const [m] = await messagesAtLeast(1);
+    expect(m.text).toBe("Token expired: gone");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.state.opened).toEqual([]);
+  });
+
+  it("stays quiet when failure notifications are off", async () => {
+    fake.state.config.set("bridgewatch.notifyOnFailure", false);
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n${notifyLine()}\n`], hang: true } });
+    await until(() => fake.state.output.some((o) => o.text.startsWith("notification:")), 5000, "the notification");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.state.messages).toEqual([]);
+  });
+});
+
+describe("Open Log and Open in Browser", () => {
+  const node = (over: Partial<Node>): Node => ({
+    id: "n",
+    label: "lint",
+    description: "",
+    tooltip: "",
+    icon: { id: "error", color: null },
+    children: [],
+    expanded: false,
+    url: null,
+    jobUrl: null,
+    contextValue: "job",
+    ...over,
+  });
+
+  it("opens only web pages", async () => {
+    await start({ watch: { hang: true } });
+    await until(() => rig.calls().length === 1, 5000, "the watch");
+    const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
+    await open(node({ url: "https://gitlab.example/p" }));
+    await open(node({ url: "file:///etc/passwd" }));
+    await open(node({ url: null }));
+    await open(undefined);
+    expect(fake.state.opened).toEqual(["https://gitlab.example/p"]);
+    const log = fake.state.commands.get("bridgewatch.openLog")!;
+    await log(node({ jobUrl: "command:workbench.action.terminal.new" }));
+    await log(undefined);
+    expect(rig.calls()).toEqual([["watch", "--json"]]);
+  });
+
+  it("says when the log is empty, and names a job with no label", async () => {
+    await start({ watch: { hang: true }, log: { stdout: ['{"lines": [], "truncated": false}'] } });
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/1", label: undefined as unknown as string }));
+    expect(fake.state.shown[0].content).toBe("# job: https://gitlab.example/p/-/jobs/1\n# The log is empty.\n\n");
+  });
+
+  it("explains a log request that failed, and output that is not the documented shape", async () => {
+    fake.state.answers.push("Show Output");
+    await start({ watch: { hang: true }, log: { runs: [{ stderr: "error: GitLab refused: 403\n", exit: 70 }, { stdout: ["not json"] }, { stdout: ['{"lines": "x", "truncated": false}'] }] } });
+    const log = fake.state.commands.get("bridgewatch.openLog")!;
+    const n = node({ jobUrl: "https://gitlab.example/p/-/jobs/1" });
+    await log(n);
+    await log(n);
+    await log(n);
+    const ms = await messagesAtLeast(3);
+    expect(ms.map((m) => m.text)).toEqual([
+      "Bridgewatch: error: GitLab refused: 403",
+      "Bridgewatch: bridgewatch log --json printed something unexpected (not JSON).",
+      "Bridgewatch: bridgewatch log --json printed something unexpected (log.lines is not a list).",
+    ]);
+    await until(() => fake.state.outputShown === 1, 2000, "the output");
+    expect(fake.state.output).toContainEqual({ level: "warn", text: "error: GitLab refused: 403" });
+  });
+
+  it("reports a CLI that is missing, or that cannot be started, for a log", async () => {
+    await start({ watch: { hang: true } });
+    const n = node({ jobUrl: "https://gitlab.example/p/-/jobs/1" });
+    fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch");
+    await fake.state.commands.get("bridgewatch.openLog")!(n);
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    await deactivate();
+    for (const [code, text] of [
+      ["ENOENT", "$(warning) bridgewatch: CLI not found"],
+      ["EMFILE", "$(debug-disconnect) bridgewatch"],
+    ]) {
+      fake.reset();
+      const failing: Spawner = (file, args) => {
+        if (args[0] === "watch") return rig.spawner(file, args);
+        const child = new EventEmitter() as ChildProcess;
+        setTimeout(() => child.emit("error", Object.assign(new Error(`spawn ${code}`), { code })), 5);
+        return child;
+      };
+      await start({ watch: { hang: true } }, { spawner: failing });
+      await fake.state.commands.get("bridgewatch.openLog")!(n);
+      expect(fake.state.statusBar!.text).toBe(text);
+      await deactivate();
+    }
+  });
+});
+
+describe("Wait for This Commit", () => {
+  const folder = (path: string, index = 0) => ({ uri: Uri.file(path), name: path.split("/").pop() as string, index });
+  const waitJson = (over: Record<string, unknown> = {}) => JSON.stringify({ watch: "main-push", sha: SHA, state: "deployed", exit: 0, timed_out: false, reason: null, pipeline: row({ sha: SHA, sha7: SHA.slice(0, 7) }), ...over });
+
+  async function waitFor(scenario: Record<string, unknown>, setup: () => void = () => undefined, over: Partial<Deps> = {}): Promise<void> {
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    await start({ watch: { hang: true }, ...scenario }, over);
+    setup();
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+  }
+
+  it("waits for the folder's HEAD with --sha and says what it deployed", async () => {
+    fake.state.answers.push("Open in Browser");
+    await waitFor({ wait: { stderr: "2026-12-16T19:40:26Z  INFO bridgewatch: using x\nwaiting: main-push ca41ab2 #9: running (deploy: in_progress)\n", stdout: [waitJson()] } });
+    expect(call("wait")).toEqual(["wait", "--sha", SHA, "--json"]);
+    const p = fake.state.progress[0];
+    expect(p).toMatchObject({ title: "Bridgewatch: waiting for ca41ab2", cancellable: true, reports: ["main-push ca41ab2 #9: running (deploy: in_progress)"] });
+    expect(fake.state.messages[0]).toEqual({ severity: "info", text: "Bridgewatch: ca41ab2 on main-push: deployed", actions: ["Open in Browser"] });
+    expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/10"]);
+  });
+
+  it("names the first failure of a failed commit and opens its log", async () => {
+    fake.state.answers.push("Open Log");
+    const failed = (failedSnapshot().watches as Record<string, unknown>[])[0].rows as Record<string, unknown>[];
+    await waitFor({ wait: { stdout: [waitJson({ state: "failed", exit: 1, pipeline: failed[0] })], exit: 1 }, log: { stdout: ['{"lines": ["boom"], "truncated": false}'] } });
+    expect(fake.state.messages[0]).toEqual({
+      severity: "error",
+      text: "Bridgewatch: ca41ab2 on main-push: failed. First failure: test:unit: src/a.test.ts:12: expected 1 to be 2",
+      actions: ["Open Log", "Open in Browser"],
+    });
+    expect(fake.state.shown[0].content).toBe("# test:unit: https://gitlab.example/p/-/jobs/7\n\nboom\n");
+  });
+
+  it("reads the real CLI's answer for a deploy with a failure as a warning", async () => {
+    await waitFor({ wait: { stdout: [fixture("wait-deployed-with-failure.json")], exit: 2 } });
+    expect(fake.state.messages[0].severity).toBe("warning");
+    expect(fake.state.messages[0].text).toMatch(/^Bridgewatch: ca41ab2 on main-push: deployed, and something failed. First failure: verify:android/);
+  });
+
+  it("asks which watch when the CLI could not choose, and stops if the person does not", async () => {
+    const two = { ...failedSnapshot([{ id: "other", role: "primary", icon_state: null, rows: [], error: null }]) };
+    fake.state.quickPickAnswers.push(undefined, "other");
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    await start({ watch: { stdout: [`${JSON.stringify(two)}\n`], hang: true }, wait: { stdout: [waitJson({ watch: "other" })] } });
+    await until(() => roots().length === 2, 5000, "the view");
+    const run = fake.state.commands.get("bridgewatch.waitForHead")!;
+    await run();
+    expect(fake.state.quickPicks[0]).toEqual({ items: ["main-push", "other"], placeHolder: "Which watch carries ca41ab2?" });
+    expect(rig.calls()).toHaveLength(1);
+    await run();
+    expect(call("wait")).toEqual(["wait", "--sha", SHA, "--json", "--watch", "other"]);
+  });
+
+  it("stops waiting when the progress notification is cancelled", async () => {
+    await waitFor({ wait: { hang: true } }, () => {
+      fake.state.cancelAfterMs = 150;
+    });
+    expect(fake.state.messages[0]).toEqual({ severity: "info", text: "Stopped waiting for ca41ab2.", actions: [] });
+  });
+
+  it("stops a wait in flight when the extension is deactivated, and says nothing", async () => {
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    await start({ watch: { hang: true }, wait: { stdout: ["waiting"], hang: true } });
+    const waiting = fake.state.commands.get("bridgewatch.waitForHead")!();
+    await until(() => call("wait") !== undefined, 5000, "the wait");
+    const child = rig.spawned.length;
+    expect(child).toBe(2);
+    await deactivate();
+    await waiting;
+    expect(fake.state.messages).toEqual([]);
+  });
+
+  it("is off in a workspace that is not trusted, and needs a folder with a commit", async () => {
+    await waitFor({}, () => {
+      fake.state.trusted = false;
+    });
+    expect(fake.state.messages[0].text).toMatch(/off until you trust this workspace/);
+    await deactivate();
+    fake.reset();
+    await waitFor({}, () => {
+      fake.state.folders = [];
+    });
+    expect(fake.state.messages[0].text).toBe("Open a folder with a git repository to wait for its commit.");
+    await deactivate();
+    fake.reset();
+    await waitFor({}, () => {
+      fake.state.gitExtension = false;
+      fake.state.folders = [folder(rig?.dir ?? "/nonexistent")];
+    });
+    expect(fake.state.messages[0].text).toMatch(/has no git commit to wait for\.$/);
+  });
+
+  it("asks git itself when the git extension has no answer", async () => {
+    const repo = new Rig();
+    const dir = join(repo.dir, "repo");
+    mkdirSync(dir);
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } });
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "c");
+    const head = git("rev-parse", "HEAD").toString().trim();
+    try {
+      for (const setup of [
+        () => void (fake.state.gitThrows = true),
+        () => void (fake.state.gitRepo = null),
+        () => void (fake.state.gitActive = false),
+      ]) {
+        fake.reset();
+        await waitFor({ wait: { stdout: [waitJson({ sha: head })] } }, () => {
+          setup();
+          if (fake.state.gitRepo !== null) fake.state.gitRepo = { state: { HEAD: {} } };
+          fake.state.folders = [folder(dir)];
+        });
+        expect(call("wait")).toEqual(["wait", "--sha", head, "--json"]);
+        await deactivate();
+      }
+      expect(fake.state.output.some((o) => o.text.startsWith("the git extension did not answer"))).toBe(false);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("needs a commit when git itself cannot be run", async () => {
+    const noGit: Spawner = (file, args) => {
+      if (file !== "git") return rig.spawner(file, args);
+      const child = new EventEmitter() as ChildProcess;
+      setTimeout(() => child.emit("error", Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" })), 5);
+      return child;
+    };
+    await waitFor({}, () => void (fake.state.gitExtension = false), { spawner: noGit });
+    expect(fake.state.messages[0].text).toBe("app has no git commit to wait for.");
+  });
+
+  it("logs a git extension that throws", async () => {
+    await waitFor({ wait: { stdout: [waitJson()] } }, () => {
+      fake.state.gitThrows = true;
+      fake.state.folders = [folder("/nonexistent/app")];
+    });
+    expect(fake.state.output).toContainEqual({ level: "warn", text: "the git extension did not answer: git is still opening the repository" });
+  });
+
+  it("takes the folder of the active editor, or asks among several", async () => {
+    await waitFor({ wait: { stdout: [waitJson()] } }, () => {
+      fake.state.folders = [folder("/work/a"), folder("/work/b", 1)];
+      fake.state.activeFile = Uri.file("/work/b/src/x.ts");
+    });
+    expect(fake.state.messages[0].severity).toBe("info");
+    await deactivate();
+    fake.reset();
+    await waitFor({}, () => {
+      fake.state.folders = [folder("/work/a"), folder("/work/b", 1)];
+      fake.state.activeFile = Uri.file("/elsewhere/x.ts");
+      fake.state.folderPickAnswer = undefined;
+    });
+    expect(fake.state.messages[0].text).toBe("Open a folder with a git repository to wait for its commit.");
+  });
+
+  it("explains an answer with no verdict: sign-in, config, usage, timeout", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ stdout: [waitJson({ state: null, exit: 4, pipeline: null, reason: 'account github: account "github" is not signed in to GitHub: sign in again in Settings (Accounts, Token source), or run bridgewatch auth login --account github' })], exit: 4 }, "warning:Bridgewatch: account github: account \"github\" is not signed in"],
+      [{ stderr: "error: cannot load configuration: no configuration file found\n", exit: 78 }, "error:Bridgewatch could not load its configuration. error: cannot load configuration"],
+      [{ stderr: "error: more than one watch could carry this push; name one with --watch\n", exit: 64 }, "error:Bridgewatch: Wait for This Commit: error: more than one watch could carry this push"],
+      [{ stdout: [waitJson({ state: null, exit: 4, pipeline: null, reason: "no pipeline for ca41ab2 after 10m" })], exit: 4 }, "warning:Bridgewatch: No verdict for ca41ab2 on main-push: no pipeline for ca41ab2 after 10m."],
+      [{ stdout: [waitJson({ state: "running", exit: 124, timed_out: true, reason: "timed out after 60s" })], exit: 124 }, "warning:Bridgewatch: Stopped waiting for ca41ab2 on main-push: timed out after 60s."],
+    ];
+    for (const [plan, expected] of cases) {
+      fake.reset();
+      await waitFor({ wait: plan });
+      const [m] = await messagesAtLeast(1);
+      expect(`${m.severity}:${m.text}`.startsWith(expected)).toBe(true);
+      await deactivate();
+    }
+  });
+
+  it("reports a CLI that is missing, or that cannot be started, for a wait", async () => {
+    await waitFor({}, () => fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch"));
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    await deactivate();
+    for (const [code, text] of [
+      ["ENOENT", "$(warning) bridgewatch: CLI not found"],
+      ["EMFILE", "$(debug-disconnect) bridgewatch"],
+    ]) {
+      fake.reset();
+      const failing: Spawner = (file, args) => {
+        if (args[0] !== "wait") return rig.spawner(file, args);
+        const child = new EventEmitter() as ChildProcess;
+        setTimeout(() => child.emit("error", Object.assign(new Error(`spawn ${code}`), { code })), 5);
+        return child;
+      };
+      await waitFor({}, () => undefined, { spawner: failing });
+      expect(fake.state.statusBar!.text).toBe(text);
+      await deactivate();
+    }
+  });
+});
+
+describe("pure helpers", () => {
+  it("opens only http and https", () => {
+    expect(isWebUrl("https://x")).toBe(true);
+    expect(isWebUrl("HTTP://x")).toBe(true);
+    expect(isWebUrl("javascript:alert(1)")).toBe(false);
+  });
+
+  it("quotes for a POSIX shell", () => {
+    expect(shellQuote("a b")).toBe("'a b'");
+    expect(shellQuote("it's")).toBe("'it'\\''s'");
+  });
+
+  it("words every kind of wait answer", () => {
+    const base = { watch: "w", sha: SHA, exit: 0, timed_out: false, reason: null };
+    const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
+    expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
+    expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");
+    expect(describeWait({ ...base, state: "failed", pipeline: p })).toEqual({ severity: "error", text: "ca41ab2 on w: failed" });
+    const noLine = waitResult({ ...base, state: "failed", pipeline: row({ parent_jobs: [job({ class: "blocking_failure" })] }) });
+    expect(describeWait(noLine).text).toBe("ca41ab2 on w: failed. First failure: test");
+    expect(describeWait({ ...base, state: null, pipeline: null }).text).toBe("No verdict for ca41ab2 on w: no pipeline.");
+    expect(describeWait({ ...base, state: null, pipeline: null, timed_out: true }).text).toBe("Stopped waiting for ca41ab2 on w: the timeout ran out.");
+  });
+
+  it("finds the failing line from the snapshot or the body", () => {
+    const n = { watch: "w", kind: "blocking_failure", pipeline_id: 1, title: "T", body: "", url: null };
+    expect(failureText(n, null)).toEqual({ text: "T", jobUrl: null, jobName: null });
+    expect(failureText({ ...n, body: "only line" }, null).text).toBe("T: only line");
+  });
+});

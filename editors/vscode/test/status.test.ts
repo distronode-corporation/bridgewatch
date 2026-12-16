@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+import { describe, expect, it } from "vitest";
+
+import { ICON_STATES, snapshot } from "../src/snapshot";
+import { LOOKS, STARTING, age, bridgeState, problemStatusBar, statusBar, verdictWords } from "../src/status";
+import { recorded, row } from "./helpers";
+
+const NOW = Date.parse("2026-12-16T12:00:00Z");
+
+describe("looks", () => {
+  it("has a codicon and words for every state, and colours only the two that need attention", () => {
+    for (const s of ICON_STATES) {
+      expect(LOOKS[s].icon).toMatch(/^[a-z-]+(~spin)?$/);
+      expect(LOOKS[s].words).not.toBe("");
+    }
+    expect(ICON_STATES.filter((s) => LOOKS[s].background !== null)).toEqual(["failed", "deployed_with_failure"]);
+  });
+
+  it("maps each bridge verdict", () => {
+    expect(
+      ["passed", "passed_with_warnings", "failed", "dead", "running", "awaiting_gate", "canceled", "skipped", "unknown", "new_word"].map(bridgeState),
+    ).toEqual(["succeeded_no_deploy", "deployed_with_failure", "failed", "failed", "running", "parked_gate", "canceled", "canceled", "unknown", "unknown"]);
+    expect(verdictWords("passed_with_warnings")).toBe("passed with warnings");
+  });
+
+  it("words an age", () => {
+    expect(age(null, NOW)).toBe("");
+    expect(age("yesterday", NOW)).toBe("");
+    expect(age("2026-12-16T12:00:30Z", NOW)).toBe("just now");
+    expect(age("2026-12-16T11:59:10Z", NOW)).toBe("just now");
+    expect(age("2026-12-16T11:56:00Z", NOW)).toBe("4m ago");
+    expect(age("2026-12-16T09:00:00Z", NOW)).toBe("3h ago");
+    expect(age("2026-12-14T13:00:00Z", NOW)).toBe("47h ago");
+    expect(age("2026-12-13T12:00:00Z", NOW)).toBe("3d ago");
+  });
+});
+
+describe("statusBar", () => {
+  it("names the one primary watch and its verdict, from a real snapshot", () => {
+    const v = statusBar(snapshot(recorded("watch-deployed-with-failure.jsonl")), NOW);
+    expect(v.text).toBe("$(warning) main-push: deployed, and something failed");
+    expect(v.background).toBe("warning");
+    expect(v.tooltip.split("\n")).toEqual([
+      "Bridgewatch: deployed, and something failed",
+      "main-push: deployed, and something failed (ca41ab2 on main, push, 90d ago)",
+      "",
+      "Click to show the watches.",
+    ]);
+  });
+
+  it("says bridgewatch with several primary watches, or none, and shows a watch's error", () => {
+    const s = snapshot({
+      icon_state: "failed",
+      watches: [
+        { id: "a", role: "primary", icon_state: "failed", rows: [row({ source: null, created_at: null })], error: null },
+        { id: "b", role: "primary", icon_state: null, rows: [], error: "server error (502)" },
+      ],
+      errors: [],
+      last_poll: "2026-12-16T10:00:00Z",
+    });
+    const v = statusBar(s, NOW);
+    expect(v.text).toBe("$(error) bridgewatch: failed");
+    expect(v.background).toBe("error");
+    expect(v.tooltip).toContain("a: failed (abcdef0 on main)");
+    expect(v.tooltip).toContain("b: no verdict: server error (502)");
+    const none = statusBar({ ...s, icon_state: "unknown", watches: [] }, NOW);
+    expect(none.text).toBe("$(question) bridgewatch: no verdict");
+    expect(none.tooltip).toContain("No primary watch is configured");
+    expect(none.background).toBeNull();
+  });
+
+  it("says what is wrong when the CLI cannot answer", () => {
+    expect(problemStatusBar({ kind: "missing", configured: null }).text).toBe("$(warning) bridgewatch: CLI not found");
+    expect(problemStatusBar({ kind: "not_signed_in", account: "a", message: "m" })).toEqual({ text: "$(account) bridgewatch: sign in", tooltip: "m", background: "warning" });
+    expect(problemStatusBar({ kind: "config", message: "c" }).text).toBe("$(gear) bridgewatch: check config");
+    expect(problemStatusBar({ kind: "failed", code: 70, message: "f" })).toEqual({ text: "$(debug-disconnect) bridgewatch", tooltip: "f", background: null });
+    expect(STARTING.text).toBe("$(sync~spin) bridgewatch");
+  });
+});

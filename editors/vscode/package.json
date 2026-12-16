@@ -1,0 +1,203 @@
+{
+  "name": "bridgewatch",
+  "displayName": "Bridgewatch",
+  "description": "Did your push deploy? The bridgewatch verdict for GitLab CI and GitHub Actions in the status bar, through the bridgewatch CLI you already use.",
+  "version": "2.2.0",
+  "publisher": "distronode",
+  "icon": "media/icon.png",
+  "preview": true,
+  "galleryBanner": {
+    "color": "#16263d",
+    "theme": "dark"
+  },
+  "license": "Apache-2.0",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/distronode-corporation/bridgewatch.git",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://github.com/distronode-corporation/bridgewatch/tree/main/editors/vscode#readme",
+  "bugs": {
+    "url": "https://github.com/distronode-corporation/bridgewatch/issues"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "ci",
+    "gitlab",
+    "github actions",
+    "deploy",
+    "pipeline"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In a workspace you have not trusted, Wait for This Commit is off, because it reads the commit from the workspace's git repository."
+    },
+    "virtualWorkspaces": false
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "scripts": {
+    "bundle": "node scripts/bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json && tsc -p test/tsconfig.json",
+    "test": "vitest run",
+    "package": "node scripts/bundle.mjs && ../../.github/publish/node_modules/.bin/vsce package --no-dependencies --out bridgewatch-$npm_package_version.vsix"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "bridgewatch",
+          "title": "Bridgewatch",
+          "icon": "media/bridgewatch.svg"
+        }
+      ]
+    },
+    "views": {
+      "bridgewatch": [
+        {
+          "id": "bridgewatch.watches",
+          "name": "Watches",
+          "when": "!isWindows"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "bridgewatch.watches",
+        "contents": "Waiting for the first answer from the bridgewatch CLI.\n[Show Output](command:bridgewatch.showOutput)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "bridgewatch.showWatches",
+        "title": "Show Watches",
+        "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.waitForHead",
+        "title": "Wait for This Commit",
+        "category": "Bridgewatch",
+        "icon": "$(watch)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "bridgewatch.restart",
+        "title": "Restart the Watch",
+        "category": "Bridgewatch",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "bridgewatch.openLog",
+        "title": "Open Log",
+        "category": "Bridgewatch",
+        "icon": "$(output)"
+      },
+      {
+        "command": "bridgewatch.openInBrowser",
+        "title": "Open in Browser",
+        "category": "Bridgewatch",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "bridgewatch.showOutput",
+        "title": "Show Output",
+        "category": "Bridgewatch"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "bridgewatch.waitForHead",
+          "when": "view == bridgewatch.watches",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bridgewatch.restart",
+          "when": "view == bridgewatch.watches",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "bridgewatch.openLog",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bjob\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "bridgewatch.openInBrowser",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\blink\\b/",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "bridgewatch.showWatches",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.waitForHead",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.restart",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.openLog",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.openInBrowser",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.showOutput",
+          "when": "!isWindows"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Bridgewatch",
+      "properties": {
+        "bridgewatch.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Path to the `bridgewatch` CLI. Empty finds `bridgewatch` on your `PATH`. User or remote settings only, never workspace settings, so a repository cannot choose the program this runs."
+        },
+        "bridgewatch.configPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "A `config.toml` to use instead of the one `bridgewatch config path` prints, passed to the CLI as `--config`. Empty uses the CLI's own lookup (`$BRIDGEWATCH_CONFIG`, then the platform config directory)."
+        },
+        "bridgewatch.notifyOnFailure": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "markdownDescription": "Show a notification when a primary watch fails, naming the first failing line, with **Open Log**."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.95.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// A small fake of the parts of the `vscode` API the extension uses; vitest aliases
+// `vscode` to this file. Each piece answers the way the real API does for the calls made
+// here (a dismissed message resolves `undefined`, a duplicate command id throws,
+// `<view>.focus` exists only for a contributed view), and `fake` lets a test play the
+// person: answer a message, pick from a quick pick, cancel a progress notification.
+
+import { readFileSync } from "node:fs";
+
+type Listener<T> = (e: T) => unknown;
+export type Disposable = { dispose(): unknown };
+
+export class EventEmitter<T> {
+  private listeners = new Set<Listener<T>>();
+  readonly event = (fn: Listener<T>): Disposable => {
+    this.listeners.add(fn);
+    return { dispose: () => this.listeners.delete(fn) };
+  };
+  fire(e: T): void {
+    for (const fn of [...this.listeners]) fn(e);
+  }
+  dispose(): void {
+    this.listeners.clear();
+  }
+}
+
+export class Uri {
+  private constructor(
+    readonly scheme: string,
+    readonly path: string,
+    private readonly text: string,
+  ) {}
+  static parse(text: string): Uri {
+    const m = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(text);
+    if (m === null) throw new Error(`not a URI: ${text}`);
+    return new Uri(m[1].toLowerCase(), m[2], text);
+  }
+  static file(path: string): Uri {
+    return new Uri("file", path, `file://${path}`);
+  }
+  get fsPath(): string {
+    return this.path;
+  }
+  toString(): string {
+    return this.text;
+  }
+}
+
+export class ThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export class ThemeIcon {
+  constructor(
+    readonly id: string,
+    readonly color?: ThemeColor,
+  ) {}
+}
+
+export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } as const;
+
+export class TreeItem {
+  id?: string;
+  description?: string;
+  tooltip?: string;
+  iconPath?: ThemeIcon;
+  contextValue?: string;
+  command?: { command: string; title: string; arguments?: unknown[] };
+  constructor(
+    readonly label: string,
+    readonly collapsibleState: number,
+  ) {}
+}
+
+export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
+
+// ---- the state a test inspects and drives ----
+
+type Command = (...args: unknown[]) => unknown;
+type Message = { severity: "info" | "warning" | "error"; text: string; actions: string[] };
+type Progress = { title: string; location: number; cancellable: boolean; reports: string[]; cancel(): void };
+type Folder = { uri: Uri; name: string; index: number };
+type Repo = { state: { HEAD?: { commit?: string } } };
+
+const contributed = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+  contributes: { views: Record<string, { id: string }[]>; commands: { command: string }[] };
+};
+const VIEW_IDS = new Set(Object.values(contributed.contributes.views).flatMap((l) => l.map((v) => v.id)));
+
+function fresh() {
+  return {
+    commands: new Map<string, Command>(),
+    executed: [] as { id: string; args: unknown[] }[],
+    config: new Map<string, unknown>(),
+    configEvents: new EventEmitter<{ affectsConfiguration(section: string): boolean }>(),
+    messages: [] as Message[],
+    /** Answers to messages, in order: an action title, undefined for "dismissed", or a promise of either (an answer the person gives later). */
+    answers: [] as (string | undefined | Promise<string | undefined>)[],
+    quickPicks: [] as { items: readonly string[]; placeHolder?: string }[],
+    quickPickAnswers: [] as (string | undefined)[],
+    folderPickAnswer: undefined as Folder | undefined,
+    progress: [] as Progress[],
+    /** When set, every cancellable progress is cancelled this many ms after it starts. */
+    cancelAfterMs: null as number | null,
+    opened: [] as string[],
+    documents: [] as { language: string; content: string }[],
+    shown: [] as { language: string; content: string }[],
+    terminals: [] as { name: string; sent: string[]; shown: boolean }[],
+    output: [] as { level: string; text: string }[],
+    outputShown: 0,
+    statusBar: null as null | { text: string; tooltip: string; backgroundColor?: ThemeColor; command?: string; shown: boolean; name?: string },
+    treeViews: [] as { id: string; provider: { getChildren(n?: unknown): unknown[]; getTreeItem(n: unknown): TreeItem; onDidChangeTreeData: (fn: Listener<unknown>) => Disposable } }[],
+    trusted: true,
+    folders: [] as Folder[],
+    activeFile: null as Uri | null,
+    gitRepo: null as Repo | null,
+    gitExtension: true,
+    gitActive: true,
+    gitThrows: false,
+    disposed: 0,
+  };
+}
+
+export const fake = { state: fresh(), reset(): void {
+  fake.state = fresh();
+} };
+
+/** Resolves once `n` messages have been shown (or rejects after a while). */
+export async function messagesAtLeast(n: number, timeoutMs = 4000): Promise<Message[]> {
+  const until = Date.now() + timeoutMs;
+  while (fake.state.messages.length < n) {
+    if (Date.now() > until) throw new Error(`expected ${n} messages, saw ${JSON.stringify(fake.state.messages)}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  return fake.state.messages;
+}
+
+function message(severity: Message["severity"]) {
+  return (text: string, ...actions: string[]): Promise<string | undefined> => {
+    fake.state.messages.push({ severity, text, actions });
+    return Promise.resolve(fake.state.answers.shift());
+  };
+}
+
+// ---- the namespaces ----
+
+export const window = {
+  createOutputChannel(name: string, options: { log: true }) {
+    if (!options.log) throw new Error("a plain output channel");
+    const line = (level: string) => (text: string) => void fake.state.output.push({ level, text });
+    return { name, info: line("info"), warn: line("warn"), error: line("error"), show: () => void (fake.state.outputShown += 1), dispose: () => void (fake.state.disposed += 1) };
+  },
+  createStatusBarItem(_id: string, _alignment: number, _priority: number) {
+    const item = { text: "", tooltip: "", shown: false, show() {
+      item.shown = true;
+    }, dispose: () => void (fake.state.disposed += 1) } as NonNullable<ReturnType<typeof fresh>["statusBar"]> & { show(): void; dispose(): void };
+    fake.state.statusBar = item;
+    return item;
+  },
+  createTreeView(id: string, options: { treeDataProvider: ReturnType<typeof fresh>["treeViews"][number]["provider"] }) {
+    if (!VIEW_IDS.has(id)) throw new Error(`no view ${id} is contributed`);
+    fake.state.treeViews.push({ id, provider: options.treeDataProvider });
+    return { dispose: () => void (fake.state.disposed += 1) };
+  },
+  showInformationMessage: message("info"),
+  showWarningMessage: message("warning"),
+  showErrorMessage: message("error"),
+  showQuickPick(items: readonly string[], options: { placeHolder?: string }) {
+    fake.state.quickPicks.push({ items, placeHolder: options.placeHolder });
+    return Promise.resolve(fake.state.quickPickAnswers.shift());
+  },
+  showWorkspaceFolderPick() {
+    return Promise.resolve(fake.state.folderPickAnswer);
+  },
+  async withProgress<T>(options: { title?: string; location: number; cancellable?: boolean }, task: (p: { report(v: { message?: string }): void }, t: { onCancellationRequested(fn: () => void): Disposable }) => Promise<T>): Promise<T> {
+    const cancelListeners: (() => void)[] = [];
+    const record: Progress = {
+      title: options.title ?? "",
+      location: options.location,
+      cancellable: options.cancellable === true,
+      reports: [],
+      cancel: () => {
+        for (const fn of cancelListeners) fn();
+      },
+    };
+    fake.state.progress.push(record);
+    const token = {
+      onCancellationRequested(fn: () => void) {
+        cancelListeners.push(fn);
+        return { dispose: () => undefined };
+      },
+    };
+    const ms = fake.state.cancelAfterMs;
+    if (record.cancellable && ms !== null) setTimeout(record.cancel, ms);
+    return task({ report: (v) => void record.reports.push(v.message ?? "") }, token);
+  },
+  createTerminal(options: { name: string }) {
+    const t = { name: options.name, sent: [] as string[], shown: false };
+    fake.state.terminals.push(t);
+    return { show: () => void (t.shown = true), sendText: (s: string) => void t.sent.push(s) };
+  },
+  get activeTextEditor() {
+    const uri = fake.state.activeFile;
+    return uri === null ? undefined : { document: { uri } };
+  },
+  showTextDocument(doc: { language: string; content: string }) {
+    fake.state.shown.push(doc);
+    return Promise.resolve({});
+  },
+};
+
+export const workspace = {
+  getConfiguration(section: string) {
+    return {
+      get<T>(key: string, fallback: T): T {
+        const full = `${section}.${key}`;
+        return fake.state.config.has(full) ? (fake.state.config.get(full) as T) : fallback;
+      },
+    };
+  },
+  onDidChangeConfiguration(fn: Listener<{ affectsConfiguration(section: string): boolean }>) {
+    return fake.state.configEvents.event(fn);
+  },
+  get isTrusted() {
+    return fake.state.trusted;
+  },
+  get workspaceFolders() {
+    return fake.state.folders.length === 0 ? undefined : fake.state.folders;
+  },
+  getWorkspaceFolder(uri: Uri) {
+    return fake.state.folders.find((f) => uri.path.startsWith(`${f.uri.path}/`));
+  },
+  openTextDocument(options: { language: string; content: string }) {
+    fake.state.documents.push(options);
+    return Promise.resolve(options);
+  },
+};
+
+export const commands = {
+  registerCommand(id: string, fn: Command) {
+    if (fake.state.commands.has(id)) throw new Error(`command '${id}' already exists`);
+    fake.state.commands.set(id, fn);
+    return { dispose: () => fake.state.commands.delete(id) };
+  },
+  async executeCommand(id: string, ...args: unknown[]) {
+    fake.state.executed.push({ id, args });
+    const viewFocus = /^(.*)\.focus$/.exec(id);
+    if (viewFocus !== null && VIEW_IDS.has(viewFocus[1])) return undefined;
+    if (id === "workbench.action.openSettings") return undefined;
+    const fn = fake.state.commands.get(id);
+    if (fn === undefined) throw new Error(`command '${id}' not found`);
+    return fn(...args);
+  },
+};
+
+export const env = {
+  openExternal(uri: Uri) {
+    fake.state.opened.push(uri.toString());
+    return Promise.resolve(true);
+  },
+};
+
+export const extensions = {
+  getExtension(id: string) {
+    if (id !== "vscode.git" || !fake.state.gitExtension) return undefined;
+    const api = {
+      getAPI(version: number) {
+        if (version !== 1) throw new Error("only version 1");
+        if (fake.state.gitThrows) throw new Error("git is still opening the repository");
+        return { getRepository: (_uri: Uri) => fake.state.gitRepo };
+      },
+    };
+    return {
+      isActive: fake.state.gitActive,
+      exports: api,
+      activate: () => Promise.resolve(api),
+    };
+  },
+};
+
+/** The command ids the manifest contributes, for the test that holds code and manifest together. */
+export const CONTRIBUTED_COMMANDS = contributed.contributes.commands.map((c) => c.command);

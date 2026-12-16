@@ -1,0 +1,313 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// The JSON the CLI prints, as this extension reads it: `watch --json` (a Snapshot per
+// change, `{"notify": {...}}` per notification), `wait --json` and `log --json`. The
+// shapes are bridgewatch-core's `Snapshot`, `WatchView`, `PipelineView`, `BridgeView`,
+// `JobView`, `Notification` and `LogTail`, reduced to the fields read here. Every field
+// is checked before it is trusted: a line that does not have the shape is reported as
+// malformed, never half-read.
+
+/** The tray icon's states, `IconState` in the core (snake_case). */
+export const ICON_STATES = [
+  "unknown",
+  "failed",
+  "deployed_with_failure",
+  "deployed",
+  "running",
+  "canceled",
+  "parked_gate",
+  "succeeded_no_deploy",
+] as const;
+export type IconState = (typeof ICON_STATES)[number];
+
+export type JobView = {
+  id: number;
+  name: string;
+  /** `JobClass`: `passed`, `live`, `blocking_failure`, `warning_failure`, `gate`, ... */
+  class: string;
+  status: string;
+  stage: string | null;
+  web_url: string | null;
+  /** The first failing line of a failed job, or null. */
+  failure: string | null;
+};
+
+export type BridgeView = {
+  name: string;
+  status: string;
+  /** `passed`, `failed`, `dead`, `awaiting_gate`, `running`, ... */
+  verdict: string;
+  verdict_jobs: string[];
+  child_url: string | null;
+  web_url: string | null;
+  jobs: JobView[];
+  bridges: BridgeView[];
+};
+
+export type PipelineView = {
+  id: number;
+  iid: number | null;
+  sha: string;
+  sha7: string;
+  ref: string;
+  source: string | null;
+  status: string;
+  web_url: string | null;
+  state: IconState;
+  /** `absent`, `in_progress`, `live`, `failed`, `dead`, `canceled`. */
+  deploy: string;
+  failures: string[];
+  bridges: BridgeView[];
+  parent_jobs: JobView[];
+  created_at: string | null;
+  live: boolean;
+  title: string | null;
+};
+
+export type WatchView = {
+  id: string;
+  role: "primary" | "secondary";
+  /** Null for a secondary watch, which never touches the icon. */
+  icon_state: IconState | null;
+  rows: PipelineView[];
+  error: string | null;
+};
+
+export type Snapshot = {
+  icon_state: IconState;
+  watches: WatchView[];
+  errors: string[];
+  last_poll: string;
+};
+
+export type Notification = {
+  watch: string;
+  /** `NotifyKind`: `deployed`, `blocking_failure`, `finished`, `batch`, `token`, ... */
+  kind: string;
+  pipeline_id: number;
+  title: string;
+  body: string;
+  url: string | null;
+};
+
+export type LogTail = { lines: string[]; truncated: boolean };
+
+export type WaitResult = {
+  watch: string;
+  sha: string;
+  state: IconState | null;
+  exit: number;
+  timed_out: boolean;
+  reason: string | null;
+  pipeline: PipelineView | null;
+};
+
+/** Thrown for anything that is not the shape the CLI documents. */
+export class ShapeError extends Error {}
+
+type Json = Record<string, unknown>;
+
+function object(v: unknown, what: string): Json {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new ShapeError(`${what} is not an object`);
+  return v as Json;
+}
+
+function string(o: Json, key: string, what: string): string {
+  const v = o[key];
+  if (typeof v !== "string") throw new ShapeError(`${what}.${key} is not a string`);
+  return v;
+}
+
+function optString(o: Json, key: string, what: string): string | null {
+  const v = o[key];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") throw new ShapeError(`${what}.${key} is not a string`);
+  return v;
+}
+
+function number(o: Json, key: string, what: string): number {
+  const v = o[key];
+  if (typeof v !== "number" || !Number.isFinite(v)) throw new ShapeError(`${what}.${key} is not a number`);
+  return v;
+}
+
+function optNumber(o: Json, key: string, what: string): number | null {
+  const v = o[key];
+  if (v === undefined || v === null) return null;
+  return number(o, key, what);
+}
+
+function bool(o: Json, key: string, what: string): boolean {
+  const v = o[key];
+  if (typeof v !== "boolean") throw new ShapeError(`${what}.${key} is not a boolean`);
+  return v;
+}
+
+function list<T>(o: Json, key: string, what: string, item: (v: unknown, what: string) => T): T[] {
+  const v = o[key];
+  // `bridges` on a BridgeView is `#[serde(default)]`: absent reads as empty.
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new ShapeError(`${what}.${key} is not a list`);
+  return v.map((x, i) => item(x, `${what}.${key}[${i}]`));
+}
+
+function str(v: unknown, what: string): string {
+  if (typeof v !== "string") throw new ShapeError(`${what} is not a string`);
+  return v;
+}
+
+/** A state this build does not know reads as `unknown`, as a new core state would. */
+export function iconState(v: unknown): IconState {
+  return (ICON_STATES as readonly unknown[]).includes(v) ? (v as IconState) : "unknown";
+}
+
+function job(v: unknown, what: string): JobView {
+  const o = object(v, what);
+  return {
+    id: number(o, "id", what),
+    name: string(o, "name", what),
+    class: string(o, "class", what),
+    status: string(o, "status", what),
+    stage: optString(o, "stage", what),
+    web_url: optString(o, "web_url", what),
+    failure: optString(o, "failure", what),
+  };
+}
+
+function bridge(v: unknown, what: string): BridgeView {
+  const o = object(v, what);
+  return {
+    name: string(o, "name", what),
+    status: string(o, "status", what),
+    verdict: string(o, "verdict", what),
+    verdict_jobs: list(o, "verdict_jobs", what, str),
+    child_url: optString(o, "child_url", what),
+    web_url: optString(o, "web_url", what),
+    jobs: list(o, "jobs", what, job),
+    bridges: list(o, "bridges", what, bridge),
+  };
+}
+
+export function pipeline(v: unknown, what: string): PipelineView {
+  const o = object(v, what);
+  return {
+    id: number(o, "id", what),
+    iid: optNumber(o, "iid", what),
+    sha: string(o, "sha", what),
+    sha7: string(o, "sha7", what),
+    ref: string(o, "ref", what),
+    source: optString(o, "source", what),
+    status: string(o, "status", what),
+    web_url: optString(o, "web_url", what),
+    state: iconState(o.state),
+    deploy: string(o, "deploy", what),
+    failures: list(o, "failures", what, str),
+    bridges: list(o, "bridges", what, bridge),
+    parent_jobs: list(o, "parent_jobs", what, job),
+    created_at: optString(o, "created_at", what),
+    live: bool(o, "live", what),
+    title: optString(o, "title", what),
+  };
+}
+
+function watch(v: unknown, what: string): WatchView {
+  const o = object(v, what);
+  return {
+    id: string(o, "id", what),
+    role: o.role === "primary" ? "primary" : "secondary",
+    icon_state: o.icon_state === null || o.icon_state === undefined ? null : iconState(o.icon_state),
+    rows: list(o, "rows", what, pipeline),
+    error: optString(o, "error", what),
+  };
+}
+
+export function snapshot(v: unknown): Snapshot {
+  const o = object(v, "snapshot");
+  if (typeof o.icon_state !== "string") throw new ShapeError("snapshot.icon_state is not a string");
+  return {
+    icon_state: iconState(o.icon_state),
+    watches: list(o, "watches", "snapshot", watch),
+    errors: list(o, "errors", "snapshot", str),
+    last_poll: string(o, "last_poll", "snapshot"),
+  };
+}
+
+export function notification(v: unknown): Notification {
+  const o = object(v, "notify");
+  return {
+    watch: string(o, "watch", "notify"),
+    kind: string(o, "kind", "notify"),
+    pipeline_id: number(o, "pipeline_id", "notify"),
+    title: string(o, "title", "notify"),
+    body: string(o, "body", "notify"),
+    url: optString(o, "url", "notify"),
+  };
+}
+
+export function logTail(v: unknown): LogTail {
+  const o = object(v, "log");
+  return { lines: list(o, "lines", "log", str), truncated: bool(o, "truncated", "log") };
+}
+
+export function waitResult(v: unknown): WaitResult {
+  const o = object(v, "wait");
+  return {
+    watch: string(o, "watch", "wait"),
+    sha: string(o, "sha", "wait"),
+    state: o.state === null || o.state === undefined ? null : iconState(o.state),
+    exit: number(o, "exit", "wait"),
+    timed_out: bool(o, "timed_out", "wait"),
+    reason: optString(o, "reason", "wait"),
+    pipeline: o.pipeline === null || o.pipeline === undefined ? null : pipeline(o.pipeline, "wait.pipeline"),
+  };
+}
+
+/** The newest pipeline of a watch: the highest id, the rule the core uses for its verdict. */
+export function newestRow(w: WatchView): PipelineView | undefined {
+  let best: PipelineView | undefined;
+  for (const r of w.rows) if (best === undefined || r.id > best.id) best = r;
+  return best;
+}
+
+/** The state a watch's rows imply, whatever its role (`WatchView::row_state`). */
+export function rowState(w: WatchView): IconState | undefined {
+  return w.icon_state ?? newestRow(w)?.state;
+}
+
+export function primaryWatches(s: Snapshot): WatchView[] {
+  return s.watches.filter((w) => w.role === "primary");
+}
+
+/** A failed job and where it sits, for a notification's first line and its Open Log. */
+export type FailedJob = { job: JobView; where: string };
+
+/**
+ * The first blocking failure of a pipeline, in the order the popover lists it: the
+ * parent's own jobs, then each bridge depth first. A job with a failure line wins over
+ * one without, because the line is what the notification is for.
+ */
+export function firstFailure(p: PipelineView): FailedJob | undefined {
+  const found: FailedJob[] = [];
+  const visit = (jobs: JobView[], bridges: BridgeView[], where: string): void => {
+    for (const j of jobs) if (j.class === "blocking_failure") found.push({ job: j, where });
+    for (const b of bridges) visit(b.jobs, b.bridges, b.name);
+  };
+  visit(p.parent_jobs, p.bridges, "");
+  return found.find((f) => f.job.failure !== null) ?? found[0];
+}
+
+export function findPipeline(s: Snapshot, watchId: string, pipelineId: number): PipelineView | undefined {
+  return s.watches.find((w) => w.id === watchId)?.rows.find((r) => r.id === pipelineId);
+}
+
+/**
+ * The CLI's `wait` picks the watch by itself when exactly one is configured or exactly
+ * one is primary; otherwise it needs `--watch`. The candidates to offer, or an empty
+ * list when the CLI will choose.
+ */
+export function waitCandidates(s: Snapshot): string[] {
+  if (s.watches.length <= 1 || primaryWatches(s).length === 1) return [];
+  return s.watches.map((w) => w.id);
+}

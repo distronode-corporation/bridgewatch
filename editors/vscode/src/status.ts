@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// What each state looks like: a codicon, a colour and words. Pure data and functions,
+// so the status bar, the tree and the tests all read the same table.
+
+import type { Problem } from "./cli";
+import { type IconState, type Snapshot, newestRow, primaryWatches } from "./snapshot";
+
+export type Look = {
+  /** A codicon id, as `$(id)` takes it. */
+  icon: string;
+  /** A theme colour id for the icon in the tree, or none. */
+  color: string | null;
+  /** Words for the state, lower case. */
+  words: string;
+  /** The status bar background: only the two states that need attention get one. */
+  background: "error" | "warning" | null;
+};
+
+export const LOOKS: Record<IconState, Look> = {
+  deployed: { icon: "rocket", color: "testing.iconPassed", words: "deployed", background: null },
+  succeeded_no_deploy: { icon: "pass", color: "testing.iconPassed", words: "passed, nothing to deploy", background: null },
+  deployed_with_failure: { icon: "warning", color: "list.warningForeground", words: "deployed, and something failed", background: "warning" },
+  failed: { icon: "error", color: "testing.iconFailed", words: "failed", background: "error" },
+  running: { icon: "sync~spin", color: null, words: "running", background: null },
+  parked_gate: { icon: "debug-pause", color: "list.warningForeground", words: "waiting at a manual gate", background: null },
+  canceled: { icon: "circle-slash", color: "disabledForeground", words: "canceled", background: null },
+  unknown: { icon: "question", color: "disabledForeground", words: "no verdict", background: null },
+};
+
+/** A bridge's verdict word (`BridgeVerdict`), as an icon state for its look. */
+export function bridgeState(verdict: string): IconState {
+  switch (verdict) {
+    case "passed":
+      return "succeeded_no_deploy";
+    case "passed_with_warnings":
+      return "deployed_with_failure";
+    case "failed":
+    case "dead":
+      return "failed";
+    case "running":
+      return "running";
+    case "awaiting_gate":
+      return "parked_gate";
+    case "canceled":
+    case "skipped":
+      return "canceled";
+    default:
+      return "unknown";
+  }
+}
+
+/** `awaiting_gate` reads "awaiting gate". */
+export function verdictWords(verdict: string): string {
+  return verdict.replaceAll("_", " ");
+}
+
+/** "just now", "4m ago", "3h ago", "2d ago" from an RFC 3339 time. Empty when there is none. */
+export function age(iso: string | null, now: number): string {
+  if (iso === null) return "";
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return "";
+  const secs = Math.max(0, Math.floor((now - then) / 1000));
+  if (secs < 60) return "just now";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+export type StatusBarView = {
+  text: string;
+  tooltip: string;
+  background: "error" | "warning" | null;
+};
+
+/**
+ * The status bar for a snapshot: the tray icon's state (the worst among primary
+ * watches), named after the primary watch when there is exactly one.
+ */
+export function statusBar(s: Snapshot, now: number): StatusBarView {
+  const look = LOOKS[s.icon_state];
+  const primaries = primaryWatches(s);
+  const name = primaries.length === 1 ? primaries[0].id : "bridgewatch";
+  const lines = primaries.map((w) => {
+    const row = newestRow(w);
+    const state = w.icon_state ?? "unknown";
+    const where = row === undefined ? "" : ` (${row.sha7} on ${row.ref}${row.source === null ? "" : `, ${row.source}`}${row.created_at === null ? "" : `, ${age(row.created_at, now)}`})`;
+    const error = w.error === null ? "" : `: ${w.error}`;
+    return `${w.id}: ${LOOKS[state].words}${where}${error}`;
+  });
+  if (lines.length === 0) lines.push("No primary watch is configured, so nothing drives the verdict.");
+  return {
+    text: `$(${look.icon}) ${name}: ${look.words}`,
+    tooltip: [`Bridgewatch: ${look.words}`, ...lines, "", "Click to show the watches."].join("\n"),
+    background: look.background,
+  };
+}
+
+/** The status bar while the CLI cannot answer. */
+export function problemStatusBar(p: Problem): StatusBarView {
+  switch (p.kind) {
+    case "missing":
+      return { text: "$(warning) bridgewatch: CLI not found", tooltip: "Bridgewatch could not find the bridgewatch CLI. Click for details.", background: "warning" };
+    case "not_signed_in":
+      return { text: "$(account) bridgewatch: sign in", tooltip: p.message, background: "warning" };
+    case "config":
+      return { text: "$(gear) bridgewatch: check config", tooltip: p.message, background: "warning" };
+    case "failed":
+      return { text: "$(debug-disconnect) bridgewatch", tooltip: p.message, background: null };
+  }
+}
+
+export const STARTING: StatusBarView = { text: "$(sync~spin) bridgewatch", tooltip: "Starting bridgewatch watch.", background: null };

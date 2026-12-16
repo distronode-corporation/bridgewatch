@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// One long-running `bridgewatch watch --json`, kept alive. The CLI polls on its own
+// intervals and prints a line only when something changed, so this only has to read
+// lines, restart the process when it ends, and stop it when the extension does.
+//
+// Restarts back off: 1 s, 2 s, 4 s, ... up to a minute, and back to 1 s once a run has
+// produced a snapshot. A run that ends with a configuration or usage error (exit 78 or
+// 64) is not restarted: the same file gives the same answer, so it waits for Restart or
+// a settings change. A CLI that is not there is not restarted either.
+
+import type { ChildProcess } from "node:child_process";
+
+import { EXIT, type Problem, type Spawner, classifyExit, isMissing, messageLines, redact } from "./cli";
+import type { Notification, Snapshot } from "./snapshot";
+import { LineDecoder, type StreamEvent } from "./stream";
+
+export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as const;
+/** How long a stopped child gets to exit on SIGTERM before SIGKILL. */
+export const KILL_GRACE_MS = 3_000;
+
+export type Timers = {
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+};
+
+export const realTimers: Timers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+
+export type WatcherEvents = {
+  snapshot(s: Snapshot): void;
+  notify(n: Notification): void;
+  /** The CLI could not answer, or stopped answering. Cleared by the next snapshot. */
+  problem(p: Problem): void;
+  /** A line for the output channel, already redacted. */
+  log(line: string): void;
+};
+
+export type WatcherOptions = {
+  spawner: Spawner;
+  /** Resolves the CLI anew on each start, so installing it fixes a running window. */
+  resolve: () => Promise<string | null>;
+  /** The arguments, `--config` included. */
+  args: () => string[];
+  /** The configured CLI path, or null for "from PATH", for the missing-CLI message. */
+  configured: () => string | null;
+  events: WatcherEvents;
+  timers?: Timers;
+};
+
+export class Watcher {
+  private child: ChildProcess | null = null;
+  private retry: unknown = null;
+  private attempt = 0;
+  /** Bumped on every start and stop, so a late event from an old child is ignored. */
+  private generation = 0;
+  private readonly timers: Timers;
+
+  constructor(private readonly options: WatcherOptions) {
+    this.timers = options.timers ?? realTimers;
+  }
+
+  get running(): boolean {
+    return this.child !== null;
+  }
+
+  /** Start (or restart) now, with the backoff reset. */
+  async start(): Promise<void> {
+    await this.stop();
+    this.attempt = 0;
+    await this.launch();
+  }
+
+  /** Stop the child and any pending restart. Resolves once the child has exited. */
+  async stop(): Promise<void> {
+    this.generation += 1;
+    if (this.retry !== null) {
+      this.timers.clear(this.retry);
+      this.retry = null;
+    }
+    const child = this.child;
+    this.child = null;
+    if (child !== null) await terminate(child, this.timers);
+  }
+
+  private async launch(): Promise<void> {
+    const generation = this.generation;
+    const file = await this.options.resolve();
+    if (generation !== this.generation) return;
+    const { events } = this.options;
+    if (file === null) {
+      events.problem({ kind: "missing", configured: this.options.configured() });
+      return;
+    }
+    const args = this.options.args();
+    events.log(`starting: ${redact([file, ...args].join(" "))}`);
+    let child: ChildProcess;
+    try {
+      child = this.options.spawner(file, args);
+    } catch (e) {
+      this.ended(null, `could not start: ${(e as Error).message}`);
+      return;
+    }
+    this.child = child;
+    const decoder = new LineDecoder();
+    let stderr = "";
+    const deliver = (list: StreamEvent[]): void => {
+      if (generation !== this.generation) return;
+      for (const e of list) this.deliver(e);
+    };
+    child.stdout?.on("data", (c: Buffer) => deliver(decoder.push(c)));
+    child.stderr?.on("data", (c: Buffer) => {
+      const text = c.toString("utf8");
+      // Kept only to explain an exit; capped so a chatty run cannot grow it forever.
+      stderr = (stderr + text).slice(-16_384);
+      for (const line of messageLines(text)) events.log(redact(line));
+    });
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      if (generation !== this.generation) return;
+      this.child = null;
+      if (isMissing(error)) {
+        events.problem({ kind: "missing", configured: this.options.configured() });
+        return;
+      }
+      this.ended(null, `could not start: ${error.message}`);
+    });
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
+      deliver(decoder.end());
+      if (generation !== this.generation || this.child !== child) return;
+      this.child = null;
+      events.log(`bridgewatch watch exited (${signal ?? `code ${code}`})`);
+      if (code === EXIT.CONFIG || code === EXIT.USAGE) {
+        events.problem(classifyExit(code, stderr));
+        return;
+      }
+      this.ended(code, stderr);
+    });
+  }
+
+  private deliver(e: StreamEvent): void {
+    const { events } = this.options;
+    if (e.kind === "snapshot") {
+      this.attempt = 0;
+      events.snapshot(e.snapshot);
+    } else if (e.kind === "notify") {
+      events.notify(e.notification);
+    } else {
+      events.log(`ignored a line from bridgewatch watch --json: ${e.reason}`);
+    }
+  }
+
+  /**
+   * The run ended for a reason a later run may not have: report it and try again later.
+   * Every caller has just checked that this run is still the current one (no stop came
+   * in between, with no await since), so there is nothing to re-check here.
+   */
+  private ended(code: number | null, stderr: string): void {
+    const { events } = this.options;
+    events.problem(classifyExit(code, stderr));
+    const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
+    this.attempt += 1;
+    events.log(`restarting in ${delay / 1000}s`);
+    this.retry = this.timers.set(() => {
+      this.retry = null;
+      void this.launch();
+    }, delay);
+  }
+}
+
+/** SIGTERM, then SIGKILL if the child is still there after {@link KILL_GRACE_MS}. */
+export function terminate(child: ChildProcess, timers: Timers): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const force = timers.set(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+    child.once("close", () => {
+      timers.clear(force);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
