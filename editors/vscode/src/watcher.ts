@@ -131,7 +131,8 @@ export class Watcher {
     const logLines = (lines: string[]): void => {
       for (const line of lines) {
         // Kept only to explain an exit; capped so a chatty run cannot grow it forever.
-        stderr = `${stderr}${line}\n`.slice(-16_384);
+        // Redacted before the cap, which could otherwise cut a marker off and keep its value.
+        stderr = `${stderr}${redact(line)}\n`.slice(-16_384);
         for (const message of messageLines(line)) events.log(redact(message));
       }
     };

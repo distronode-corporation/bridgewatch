@@ -288,7 +288,9 @@ class Controller {
         );
       case "not_signed_in": {
         const account = p.account;
-        const terminal: [string, () => unknown][] = account === null ? [] : [["Sign In in a Terminal", () => this.signInTerminal(account)]];
+        // The config as the prompt is shown: a later change of setting is not the account this names.
+        const config = settings().configPath.trim();
+        const terminal: [string, () => unknown][] = account === null ? [] : [["Sign In in a Terminal", () => this.signInTerminal(account, config)]];
         return offer(w.showWarningMessage, `Bridgewatch: ${p.message}`, [...terminal, ["How to Sign In", openUrl(SIGN_IN_URL)]]);
       }
       case "config":
@@ -303,10 +305,9 @@ class Controller {
   }
 
   /** `bridgewatch auth login` in a terminal the person can see and answer. */
-  private async signInTerminal(account: string): Promise<void> {
+  private async signInTerminal(account: string, config: string): Promise<void> {
     const file = await this.resolve();
     if (file === null) return this.onProblem(missing());
-    const config = settings().configPath.trim();
     const args = [shellQuote(file), ...(config === "" ? [] : ["--config", shellQuote(config)]), "auth", "login", "--account", shellQuote(account)];
     const term = vscode.window.createTerminal({ name: "Bridgewatch sign-in" });
     term.show();

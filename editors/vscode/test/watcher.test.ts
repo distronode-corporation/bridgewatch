@@ -133,6 +133,18 @@ describe("Watcher", () => {
     expect(timers.delays.slice(-2)).toEqual([60_000, 60_000]);
   });
 
+  it("redacts the kept stderr before capping it, so the cap cannot cut a marker off its value", async () => {
+    const timers = new ManualTimers();
+    const value = "AbCdEf0123456789xyzAbCdEf0123456789xyzQQ";
+    // The cap keeps the last 16,384 characters: sized so that, unredacted, it would start at "earer ".
+    const filler = "y".repeat(16_384 - `earer ${value}\n`.length - 1);
+    const { w, seen } = make({ watch: { stderr: `warning: Bearer ${value}\n${filler}\n`, exit: 78 } }, { timers });
+    await w.start();
+    await until(() => seen.problems.length === 1, 5000, "the problem");
+    expect(seen.problems[0].kind).toBe("config");
+    expect(JSON.stringify(seen.problems[0])).not.toContain(value);
+  });
+
   it("does not restart after a configuration or usage error", async () => {
     const timers = new ManualTimers();
     const { w, seen } = make({ watch: { stderr: "error: cannot load configuration: no configuration file found\n", exit: 78 } }, { timers });

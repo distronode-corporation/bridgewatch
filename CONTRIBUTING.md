@@ -92,7 +92,8 @@ npm run typecheck                           # tsc over src/ and test/
 npx vitest run --coverage                   # tests against the fake CLI; 100% floors
 (cd ../../.github/publish && npm ci --ignore-scripts)
 npm run package                             # esbuild bundle, then vsce package
-node scripts/check-vsix.mjs bridgewatch-<version>.vsix <version>   # the exact file list
+version="$(node -p 'require("./package.json").version')"
+node scripts/check-vsix.mjs "bridgewatch-${version}.vsix" "$version"   # the exact file list
 ```
 
 CI additionally runs `cargo check` at the declared minimum Rust version (the `msrv`

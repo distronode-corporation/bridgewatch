@@ -253,6 +253,18 @@ describe("problems", () => {
     expect(fake.state.opened).toEqual([SIGN_IN_URL]);
   });
 
+  it("signs in with the config the prompt was shown under, not one set since", async () => {
+    let answer: (a: string) => void = () => undefined;
+    fake.state.answers.push(new Promise<string>((r) => (answer = r)));
+    fake.state.config.set("bridgewatch.configPath", "/home/u/first.toml");
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], hang: true } });
+    await messagesAtLeast(1);
+    fake.state.config.set("bridgewatch.configPath", "/home/u/second.toml");
+    answer("Sign In in a Terminal");
+    await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
+    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/home/u/first.toml' auth login --account 'github'`]);
+  });
+
   it("does not open a terminal when the CLI has gone missing since", async () => {
     let answer: (a: string) => void = () => undefined;
     fake.state.answers.push(new Promise<string>((r) => (answer = r)));
