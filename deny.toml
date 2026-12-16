@@ -103,6 +103,15 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# Licences allowed for one crate only, so the list above stays the policy for the
+# rest of the tree. ⛔ about.toml carries the same entries as per-crate `accepted`.
+[[licenses.exceptions]]
+# xxhash-rust is BSL-1.0 (Boost Software License 1.0: permissive, OSI approved, no
+# copyleft, and no attribution needed in a binary). notify 9 depends on it
+# unconditionally: its PollWatcher hashes file contents with xxh3.
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
+
 [licenses.private]
 # The workspace's own crates are not published to crates.io.
 ignore = true

@@ -38,3 +38,8 @@ targets = [
 ignore-build-dependencies = false
 ignore-dev-dependencies = true
 private = { ignore = true }
+
+# Per-crate licences, the same as deny.toml's `[[licenses.exceptions]]`: accepted for
+# that crate only, on top of `accepted`.
+[xxhash-rust]
+accepted = ["BSL-1.0"]
