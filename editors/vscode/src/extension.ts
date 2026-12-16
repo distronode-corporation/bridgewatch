@@ -346,6 +346,7 @@ class Controller {
     try {
       result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.run(file, withConfig(settings(), ["log", url, "--json"])).done);
     } catch (e) {
+      if (this.disposed) return;
       return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
     }
     if (this.disposed) return;

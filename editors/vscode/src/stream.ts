@@ -42,6 +42,9 @@ export function parseLine(line: string): StreamEvent {
   }
 }
 
+/** What {@link TextLines} returns for a line it dropped: a newline, which no line it splits can contain. */
+export const OVERFLOWED = "\n";
+
 /**
  * Splits a byte stream into text lines. A chunk may end inside a line or inside a UTF-8
  * character; only the new text of each chunk is scanned for newlines, and the bytes
@@ -49,9 +52,6 @@ export function parseLine(line: string): StreamEvent {
  * work. A line over {@link MAX_LINE_BYTES} comes back as {@link OVERFLOWED}, once,
  * however it arrived: in one chunk or in many.
  */
-/** What {@link TextLines} returns for a line it dropped: a newline, which no line it splits can contain. */
-export const OVERFLOWED = "\n";
-
 export class TextLines {
   private readonly decoder = new StringDecoder("utf8");
   private parts: string[] = [];

@@ -451,6 +451,32 @@ describe("Open Log and Open in Browser", () => {
     expect([fake.state.shown, fake.state.messages]).toEqual([[], []]);
   });
 
+  it("reports nothing for a log run that fails after deactivate", async () => {
+    // Node emits "error" on a child it could not signal; here that is the stop deactivate sends.
+    let spawned = false;
+    const failsOnStop: Spawner = (file, args) => {
+      if (args[0] !== "log") return rig.spawner(file, args);
+      spawned = true;
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null }) as unknown as ChildProcess;
+      child.kill = () => {
+        setTimeout(() => {
+          child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
+          child.emit("close", null, "SIGTERM");
+        }, 5);
+        return false;
+      };
+      return child;
+    };
+    await start({ watch: { hang: true } }, { spawner: failsOnStop });
+    await until(() => rig.calls().length === 1, 5000, "the watch");
+    const before = fake.state.statusBar!.text;
+    const reading = fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/1" }));
+    await until(() => spawned, 5000, "the log run");
+    await deactivate();
+    await reading;
+    expect([fake.state.shown, fake.state.messages, fake.state.statusBar!.text]).toEqual([[], [], before]);
+  });
+
   it("reports a CLI that is missing, or that cannot be started, for a log", async () => {
     await start({ watch: { hang: true } });
     const n = node({ jobUrl: "https://gitlab.example/p/-/jobs/1" });
