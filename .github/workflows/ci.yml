@@ -348,7 +348,7 @@ jobs:
       - name: Install Tauri system dependencies
         uses: $/.github/actions/linux-tauri-deps
 
-      # One source of truth: the floor is read out of the manifest (1.90 today) rather
+      # One source of truth: the floor is read out of the manifest (1.92 today) rather
       # than duplicated here, so bumping Cargo.toml bumps this job.
       - name: Read the declared MSRV
         id: msrv

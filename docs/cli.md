@@ -2,7 +2,7 @@
 
 The CLI runs the same core as the GUI, so anything the icon knows it can print: in a
 shell prompt, a status bar or a script. Install it with npm or from the release
-tarballs (see [Install](install.md#install)), or build it with Rust 1.90 or newer, from a clone of
+tarballs (see [Install](install.md#install)), or build it with Rust 1.92 or newer, from a clone of
 this repository:
 
 ```

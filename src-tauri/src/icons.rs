@@ -29,7 +29,7 @@ use bridgewatch_core::verdict::IconState;
 /// `the_builtin_set_is_exactly_the_cores_glyph_list` fails if they diverge.
 macro_rules! builtin_set {
     ($($name:literal),* $(,)?) => {
-        /// Black on transparent: macOS renders these with `icon_as_template`.
+        /// Black on transparent: macOS draws these as template images (`icon_templated`).
         const TEMPLATE: &[(&str, &[u8])] = &[
             $(($name, include_bytes!(concat!("../icons/tray/template/", $name, ".png")))),*
         ];

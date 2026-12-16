@@ -22,6 +22,11 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ### Changed
 
+- **Tauri 2.13, and Rust 1.92 to build from source.** The `@tauri-apps/api` and
+  `@tauri-apps/cli` packages had moved to 2.13 while the Rust crates stayed on 2.12, and the
+  Tauri CLI refuses to build when the two disagree on the minor version. The Rust side is on
+  Tauri 2.13 now (tauri 2.13.1, tauri-build 2.8.1), which needs Rust 1.92, so building from
+  source now needs Rust 1.92 or newer (was 1.90).
 - **Off chrono, onto jiff.** `chrono` is unmaintained (RUSTSEC-2026-0543), so date and time
   handling in the core, the command line and the app now uses jiff's types (`Timestamp` for
   instants, `SignedDuration` for spans): the API's RFC 3339 times, the ages and durations,

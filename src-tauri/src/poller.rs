@@ -462,18 +462,24 @@ pub trait TraySink {
 
 impl TraySink for tauri::tray::TrayIcon {
     fn put(&self, image: tauri::image::Image<'static>, template: bool) -> Result<(), String> {
-        // ⛔ One call, never `set_icon` then `set_icon_as_template`. On macOS
-        // tray-icon 0.24's `set_icon` installs the new NSImage with template
-        // OFF, and the flag is only put back by a second main-thread call that
-        // re-sets the same NSImage. The builtin template glyphs are pure black
-        // on transparent, so between the two calls (and for as long as AppKit
-        // does not redraw after the second) the icon is black on a dark menu
-        // bar: present, clickable and invisible. This is the most likely cause
-        // of the icon vanishing for ~20 minutes on 2026-09-18 (not reproduced:
-        // the app is not run by the lanes). The atomic setter builds the image
-        // with the flag before AppKit sees it; on Linux it is `set_icon`.
-        self.set_icon_with_as_template(Some(image), template)
-            .map_err(|e| e.to_string())
+        // ⛔ One call, never `set_icon` then the deprecated
+        // `set_icon_as_template`. On macOS tray-icon 0.24's `set_icon` installed
+        // the new NSImage with template OFF, and the flag was only put back by a
+        // second main-thread call that re-set the same NSImage. The builtin
+        // template glyphs are pure black on transparent, so between the two
+        // calls (and for as long as AppKit does not redraw after the second) the
+        // icon is black on a dark menu bar: present, clickable and invisible.
+        // This is the most likely cause of the icon vanishing for ~20 minutes on
+        // 2026-09-18 (not reproduced: the app is not run by the lanes). Since
+        // Tauri 2.13 (tray-icon 0.27) `set_icon_templated` and `set_icon` each
+        // build the image with its flag (on, off) before AppKit sees it; on
+        // Linux and Windows both are plain `set_icon`.
+        if template {
+            self.set_icon_templated(Some(image))
+        } else {
+            self.set_icon(Some(image))
+        }
+        .map_err(|e| e.to_string())
     }
 }
 

@@ -1,6 +1,6 @@
 # Build from source
 
-Requirements: Rust 1.90 or newer (via [rustup](https://rustup.rs); the repository pins
+Requirements: Rust 1.92 or newer (via [rustup](https://rustup.rs); the repository pins
 the stable channel), Node.js 24 (CI's version; `package.json` also accepts 20.19+ and
 22.12+), and the platform toolchain.
 
