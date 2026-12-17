@@ -33,7 +33,11 @@ export const realTimers: Timers = {
 
 export type WatcherEvents = {
   snapshot(s: Snapshot): void;
-  notify(n: Notification): void;
+  /**
+   * `context` is the last snapshot the same run printed, which the notification is about:
+   * the view may hold another run's by now, or none of this run's latest.
+   */
+  notify(n: Notification, context: Snapshot | null): void;
   /** The CLI could not answer, or stopped answering. Cleared by the next snapshot. */
   problem(p: Problem): void;
   /** A line for the output channel, already redacted. */
@@ -120,11 +124,15 @@ export class Watcher {
     this.child = child;
     const decoder = new LineDecoder();
     let stderr = "";
+    let last: Snapshot | null = null;
     const deliver = (list: StreamEvent[]): void => {
       // A run being replaced says nothing more about the view, but a notification it
       // printed is one the CLI has already recorded as delivered and will not raise again.
       const current = generation === this.generation;
-      for (const e of list) if (current || e.kind === "notify") this.deliver(e);
+      for (const e of list) {
+        if (e.kind === "snapshot") last = e.snapshot;
+        if (current || e.kind === "notify") this.deliver(e, last);
+      }
     };
     child.stdout?.on("data", (c: Buffer) => deliver(decoder.push(c)));
     // Logged a whole line at a time, so a token split across two reads is still redacted.
@@ -162,13 +170,13 @@ export class Watcher {
     });
   }
 
-  private deliver(e: StreamEvent): void {
+  private deliver(e: StreamEvent, context: Snapshot | null): void {
     const { events } = this.options;
     if (e.kind === "snapshot") {
       this.attempt = 0;
       events.snapshot(e.snapshot);
     } else if (e.kind === "notify") {
-      events.notify(e.notification);
+      events.notify(e.notification, context);
     } else {
       events.log(`ignored a line from bridgewatch watch --json: ${e.reason}`);
     }

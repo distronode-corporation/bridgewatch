@@ -155,6 +155,17 @@ describe("activation", () => {
     expect([fake.state.messages, fake.state.output.filter((o) => o.text.startsWith("notification:"))]).toEqual([[], []]);
   });
 
+  it("shows a batch failure from a watch being replaced, judged by that run's own snapshot", async () => {
+    // Run 1 shows a deploy, is told to restart, and before it exits prints a newer snapshot
+    // (never shown) holding the failed pipeline 42, then the batch notification about it.
+    const first = { stdout: [`${DWF_LINE}\n`, `${JSON.stringify(failedSnapshot())}\n${notifyLine({ kind: "batch" })}\n`], delayMs: 300, ignoreTerm: true };
+    await start({ watch: { runs: [first, { hang: true }] } });
+    await until(() => fake.state.statusBar!.text.includes("main-push"), 5000, "the first snapshot");
+    fake.state.configEvents.fire({ affectsConfiguration: (s: string) => s === "bridgewatch.configPath" });
+    const [m] = await messagesAtLeast(1);
+    expect(m).toMatchObject({ severity: "error", text: "main-push abcdef0 failed: test:unit: src/a.test.ts:12: expected 1 to be 2" });
+  });
+
   it("registers exactly the commands the manifest contributes", async () => {
     await start({ watch: { hang: true } });
     expect([...fake.state.commands.keys()].sort()).toEqual([...CONTRIBUTED_COMMANDS].sort());
@@ -318,6 +329,11 @@ describe("problems", () => {
     expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg" }), "/Users/u", "darwin")).toBe("/Users/u/Library/Application Support/bridgewatch/config.toml");
     // Nothing is normalised: through a symlink, `link/..` is not the directory `link` is in.
     expect(effectiveConfig("~/link/../config.toml", none, "/home/u/", "linux")).toBe("/home/u/link/../config.toml");
+    expect(effectiveConfig("x.toml", none, "/", "linux")).toBe("/x.toml");
+    // Trailing slashes are trimmed by a linear scan: a long run of them followed by
+    // something else is not a slow case.
+    const slashes = `/${"/".repeat(200_000)}a`;
+    expect(effectiveConfig("", env({ XDG_CONFIG_HOME: `${slashes}///` }), "/home/u", "linux")).toBe(`${slashes}/bridgewatch/config.toml`);
     expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg/link/../" }), "/home/u", "linux")).toBe("/xdg/link/../bridgewatch/config.toml");
   });
 

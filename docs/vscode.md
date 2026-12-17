@@ -116,8 +116,9 @@ cannot change the program the extension runs. Changing either restarts the watch
 - If the watch exits, the extension restarts it with backoff, except after a configuration
   or usage error, which needs you to change something first.
 - While a watch is being replaced (a restart, or a changed setting), its snapshots are
-  ignored, but a notification it prints is still shown: the CLI has already recorded it
-  as delivered and would not raise it again.
+  ignored, but a notification it prints is still handled like any other (logged, and
+  shown under the rules in Notifications), judged against that run's own last snapshot:
+  the CLI has already recorded it as delivered and would not raise it again.
 - A sign-in prompt names the config file of the run that reported the problem, even if
   the setting has changed since.
 - When VS Code closes the window or disables the extension, every process it started is

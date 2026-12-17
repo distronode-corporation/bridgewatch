@@ -40,7 +40,7 @@ class ManualTimers implements Timers {
   }
 }
 
-type Seen = { snapshots: Snapshot[]; notifications: Notification[]; problems: Problem[]; logs: string[] };
+type Seen = { snapshots: Snapshot[]; notifications: Notification[]; contexts: (Snapshot | null)[]; problems: Problem[]; logs: string[] };
 
 let rig: Rig;
 let watcher: Watcher | null = null;
@@ -52,7 +52,7 @@ afterEach(async () => {
 
 function make(scenario: Record<string, unknown>, opts: { cli?: string | null; timers?: Timers; configured?: string | null } = {}): { w: Watcher; seen: Seen } {
   rig = new Rig(scenario);
-  const seen: Seen = { snapshots: [], notifications: [], problems: [], logs: [] };
+  const seen: Seen = { snapshots: [], notifications: [], contexts: [], problems: [], logs: [] };
   const w = new Watcher({
     spawner: rig.spawner,
     resolve: () => Promise.resolve(opts.cli === undefined ? FAKE_CLI : opts.cli),
@@ -61,7 +61,10 @@ function make(scenario: Record<string, unknown>, opts: { cli?: string | null; ti
     timers: opts.timers,
     events: {
       snapshot: (s) => void seen.snapshots.push(s),
-      notify: (n) => void seen.notifications.push(n),
+      notify: (n, context) => {
+        seen.notifications.push(n);
+        seen.contexts.push(context);
+      },
       problem: (p) => void seen.problems.push(p),
       log: (l) => void seen.logs.push(l),
     },
@@ -241,9 +244,10 @@ describe("Watcher", () => {
 
   it("still delivers a notification from a run being stopped, and nothing else", async () => {
     const timers = new ManualTimers();
-    // The second write comes after the stop: a notification the CLI has recorded as
-    // delivered, then a snapshot that no longer describes anything.
-    const { w, seen } = make({ watch: { stdout: [`${SNAPSHOT_LINE}\n`, `${NOTIFY_LINE}\n${SNAPSHOT_LINE}\n`], delayMs: 300, hang: true, ignoreTerm: true } }, { timers });
+    // The second write comes after the stop: a snapshot the view never sees, the
+    // notification it explains (which the CLI has recorded as delivered), and another.
+    const moved = SNAPSHOT_LINE.replace('{"icon_state":"deployed_with_failure"', '{"icon_state":"failed"');
+    const { w, seen } = make({ watch: { stdout: [`${SNAPSHOT_LINE}\n`, `${moved}\n${NOTIFY_LINE}\n${SNAPSHOT_LINE}\n`], delayMs: 300, hang: true, ignoreTerm: true } }, { timers });
     await w.start();
     await until(() => seen.snapshots.length === 1, 5000, "the first snapshot");
     const stopping = w.stop();
@@ -251,6 +255,8 @@ describe("Watcher", () => {
     timers.fire(KILL_GRACE_MS);
     await stopping;
     expect([seen.snapshots.length, seen.notifications.map((n) => n.kind)]).toEqual([1, ["blocking_failure"]]);
+    // The notification comes with the snapshot its own run printed just before it.
+    expect(seen.contexts.map((c) => c?.icon_state)).toEqual(["failed"]);
   });
 
   it("launches nothing for a restart that a stop overtook while the old child was exiting", async () => {

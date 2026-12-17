@@ -133,7 +133,12 @@ export function shellQuote(s: string): string {
 export function effectiveConfig(setting: string, env: (name: string) => string | undefined, home: string, platform: NodeJS.Platform): string {
   // Joined by hand, as the CLI's PathBuf::join does: path.join would fold `link/..` away,
   // where the file system follows the link.
-  const under = (dir: string, rest: string) => `${dir.replace(/\/+$/, "")}/${rest}`;
+  const under = (dir: string, rest: string) => {
+    // Trailing slashes trimmed by a scan: a regex here is quadratic on a long run of them.
+    let end = dir.length;
+    while (end > 0 && dir[end - 1] === "/") end -= 1;
+    return `${dir.slice(0, end)}/${rest}`;
+  };
   const p = setting !== "" ? setting : (env("BRIDGEWATCH_CONFIG") ?? "");
   if (p !== "") return isAbsolute(p) ? p : under(home, p.startsWith("~/") ? p.slice(2) : p);
   const xdg = env("XDG_CONFIG_HOME") ?? "";
@@ -212,7 +217,7 @@ class Controller {
       timers: this.timers,
       events: {
         snapshot: (s) => this.onSnapshot(s),
-        notify: (n) => void this.onNotify(n),
+        notify: (n, context) => void this.onNotify(n, context),
         problem: (p) => this.onProblem(p),
         log: (line) => this.output.info(line),
       },
@@ -349,7 +354,7 @@ class Controller {
     term.sendText(args.join(" "));
   }
 
-  private async onNotify(n: Notification): Promise<void> {
+  private async onNotify(n: Notification, context: Snapshot | null): Promise<void> {
     // A replaced watch's last notification can arrive as the extension is deactivated.
     if (this.disposed) return;
     this.output.info(`notification: ${n.kind} ${n.watch} #${n.pipeline_id}`);
@@ -358,10 +363,10 @@ class Controller {
       return offer(vscode.window.showWarningMessage, `${n.title}: ${n.body.split("\n")[0]}`, [["How to Sign In", openUrl(SIGN_IN_URL)]]);
     }
     if (!vscode.workspace.getConfiguration("bridgewatch").get<boolean>("notifyOnFailure", true)) return;
-    const state = this.snapshot === null ? undefined : findPipeline(this.snapshot, n.watch, n.pipeline_id)?.state;
+    const state = context === null ? undefined : findPipeline(context, n.watch, n.pipeline_id)?.state;
     const failing = n.kind === "blocking_failure" || (n.kind === "batch" && (state === "failed" || state === "deployed_with_failure"));
     if (!failing) return;
-    const f = failureText(n, this.snapshot);
+    const f = failureText(n, context);
     const page = n.url;
     const log = f.jobUrl;
     return offer(vscode.window.showErrorMessage, f.text, [
