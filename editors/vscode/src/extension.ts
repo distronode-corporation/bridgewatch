@@ -9,7 +9,7 @@
 
 import type { ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
@@ -131,11 +131,14 @@ export function shellQuote(s: string): string {
  * `dirs` crate finds it (Windows never gets here).
  */
 export function effectiveConfig(setting: string, env: (name: string) => string | undefined, home: string, platform: NodeJS.Platform): string {
+  // Joined by hand, as the CLI's PathBuf::join does: path.join would fold `link/..` away,
+  // where the file system follows the link.
+  const under = (dir: string, rest: string) => `${dir.replace(/\/+$/, "")}/${rest}`;
   const p = setting !== "" ? setting : (env("BRIDGEWATCH_CONFIG") ?? "");
-  if (p !== "") return isAbsolute(p) ? p : join(home, p.startsWith("~/") ? p.slice(2) : p);
+  if (p !== "") return isAbsolute(p) ? p : under(home, p.startsWith("~/") ? p.slice(2) : p);
   const xdg = env("XDG_CONFIG_HOME") ?? "";
-  const dir = platform === "darwin" ? join(home, "Library", "Application Support") : isAbsolute(xdg) ? xdg : join(home, ".config");
-  return join(dir, "bridgewatch", "config.toml");
+  const dir = platform === "darwin" ? under(home, "Library/Application Support") : isAbsolute(xdg) ? xdg : under(home, ".config");
+  return under(dir, "bridgewatch/config.toml");
 }
 
 const SHA = /^[0-9a-f]{7,64}$/;
@@ -177,6 +180,8 @@ class Controller {
   private readonly provider = new WatchesProvider();
   private readonly watcher: Watcher;
   private snapshot: Snapshot | null = null;
+  /** The config file the current watch was started with: see {@link configNow}. */
+  private watchConfig = "";
   /** The last problem announced in a notification, so a restart loop does not nag. */
   private announced: string | null = null;
   private readonly disposables: vscode.Disposable[] = [];
@@ -199,7 +204,10 @@ class Controller {
     this.watcher = new Watcher({
       spawner: deps.spawner,
       resolve: () => this.resolve(),
-      args: () => withConfig(settings(), ["watch", "--json"]),
+      args: () => {
+        this.watchConfig = this.configNow();
+        return withConfig(settings(), ["watch", "--json"]);
+      },
       configured: configuredCli,
       timers: this.timers,
       events: {
@@ -256,6 +264,15 @@ class Controller {
     return run;
   }
 
+  /**
+   * The config file a run started now reads. Taken as each run starts and handed to
+   * {@link announce} with what that run reports, so a sign-in prompt names the file of
+   * the run that asked for it, not one set since.
+   */
+  private configNow(): string {
+    return effectiveConfig(settings().configPath.trim(), this.deps.env, homedir(), this.deps.platform);
+  }
+
   private resolve(): Promise<string | null> {
     return resolveCli(settings().cliPath, this.deps.pathEnv(), this.deps.extraDirs);
   }
@@ -279,7 +296,7 @@ class Controller {
     this.show(statusBar(s, this.deps.now()));
   }
 
-  private onProblem(p: Problem): void {
+  private onProblem(p: Problem, config: string = this.watchConfig): void {
     this.show(problemStatusBar(p));
     this.output.warn(p.kind === "missing" ? "bridgewatch CLI not found" : p.message);
     // A failure the watcher retries on its own is in the output and the status bar; a
@@ -288,11 +305,11 @@ class Controller {
     const key = JSON.stringify(p);
     if (key === this.announced) return;
     this.announced = key;
-    void this.announce(p);
+    void this.announce(p, config);
   }
 
   /** Tell the person what is wrong and offer the one thing that fixes it. */
-  async announce(p: Problem): Promise<void> {
+  async announce(p: Problem, config: string): Promise<void> {
     const w = vscode.window;
     switch (p.kind) {
       case "missing":
@@ -308,10 +325,6 @@ class Controller {
         );
       case "not_signed_in": {
         const account = p.account;
-        // The config as the prompt is shown, as the CLI that reported it resolved it: a later
-        // change of setting, or a terminal's own directory and environment, is not the
-        // account this names.
-        const config = effectiveConfig(settings().configPath.trim(), this.deps.env, homedir(), this.deps.platform);
         const terminal: [string, () => unknown][] = account === null ? [] : [["Sign In in a Terminal", () => this.signInTerminal(account, config)]];
         return offer(w.showWarningMessage, `Bridgewatch: ${p.message}`, [...terminal, ["How to Sign In", openUrl(SIGN_IN_URL)]]);
       }
@@ -337,6 +350,8 @@ class Controller {
   }
 
   private async onNotify(n: Notification): Promise<void> {
+    // A replaced watch's last notification can arrive as the extension is deactivated.
+    if (this.disposed) return;
     this.output.info(`notification: ${n.kind} ${n.watch} #${n.pipeline_id}`);
     // A token or sign-in about to stop working is always said: notifyOnFailure is about failures.
     if (n.kind === "token") {
@@ -365,6 +380,7 @@ class Controller {
     if (url === null || !isWebUrl(url)) return;
     const file = await this.resolve();
     if (file === null) return this.onProblem(missing());
+    const config = this.configNow();
     let result;
     try {
       result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.run(file, withConfig(settings(), ["log", url, "--json"])).done);
@@ -376,14 +392,14 @@ class Controller {
     if (result.code !== EXIT.OK) {
       const p = classifyExit(result.code, result.stderr);
       this.output.warn(p.message);
-      return void this.announce(p);
+      return void this.announce(p, config);
     }
     let tail;
     try {
       tail = logTail(JSON.parse(result.stdout));
     } catch (e) {
       const why = e instanceof ShapeError ? e.message : "not JSON";
-      return void this.announce({ kind: "failed", code: EXIT.OK, message: `bridgewatch log --json printed something unexpected (${why}).` });
+      return void this.announce({ kind: "failed", code: EXIT.OK, message: `bridgewatch log --json printed something unexpected (${why}).` }, config);
     }
     const header = [`# ${name ?? "job"}: ${url}`, ...(tail.truncated ? ["# The log is long; this is its end."] : []), ...(tail.lines.length === 0 ? ["# The log is empty."] : []), ""];
     const doc = await vscode.workspace.openTextDocument({ language: "log", content: [...header, ...tail.lines].join("\n") + "\n" });
@@ -446,6 +462,7 @@ class Controller {
     const file = await this.resolve();
     if (file === null) return this.onProblem(missing());
     const args = withConfig(settings(), ["wait", "--sha", sha, "--json", ...(watch === undefined ? [] : ["--watch", watch])]);
+    const config = this.configNow();
     let cancelled = false;
     let result;
     try {
@@ -485,10 +502,10 @@ class Controller {
     }
     if (parsed === null) {
       const p = classifyExit(result.code, result.stderr);
-      return void this.announce(p.kind === "failed" ? { ...p, message: `Wait for This Commit: ${p.message}` } : p);
+      return void this.announce(p.kind === "failed" ? { ...p, message: `Wait for This Commit: ${p.message}` } : p, config);
     }
     const signIn = parsed.reason === null ? null : signInProblem(parsed.reason);
-    if (signIn !== null) return void this.announce(signIn);
+    if (signIn !== null) return void this.announce(signIn, config);
     await this.showWait(parsed);
   }
 

@@ -121,8 +121,10 @@ export class Watcher {
     const decoder = new LineDecoder();
     let stderr = "";
     const deliver = (list: StreamEvent[]): void => {
-      if (generation !== this.generation) return;
-      for (const e of list) this.deliver(e);
+      // A run being replaced says nothing more about the view, but a notification it
+      // printed is one the CLI has already recorded as delivered and will not raise again.
+      const current = generation === this.generation;
+      for (const e of list) if (current || e.kind === "notify") this.deliver(e);
     };
     child.stdout?.on("data", (c: Buffer) => deliver(decoder.push(c)));
     // Logged a whole line at a time, so a token split across two reads is still redacted.

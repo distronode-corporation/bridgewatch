@@ -147,6 +147,14 @@ describe("activation", () => {
     }
   });
 
+  it("says nothing for a notification that arrives after deactivate", async () => {
+    // The child ignores the stop, prints a notification, then exits by itself.
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`, `${notifyLine()}\n`], delayMs: 300, ignoreTerm: true } });
+    await until(() => fake.state.statusBar!.text.includes("main-push"), 5000, "the snapshot");
+    await deactivate();
+    expect([fake.state.messages, fake.state.output.filter((o) => o.text.startsWith("notification:"))]).toEqual([[], []]);
+  });
+
   it("registers exactly the commands the manifest contributes", async () => {
     await start({ watch: { hang: true } });
     expect([...fake.state.commands.keys()].sort()).toEqual([...CONTRIBUTED_COMMANDS].sort());
@@ -308,6 +316,18 @@ describe("problems", () => {
     expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg" }), "/home/u", "linux")).toBe("/xdg/bridgewatch/config.toml");
     expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "rel" }), "/home/u", "linux")).toBe("/home/u/.config/bridgewatch/config.toml");
     expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg" }), "/Users/u", "darwin")).toBe("/Users/u/Library/Application Support/bridgewatch/config.toml");
+    // Nothing is normalised: through a symlink, `link/..` is not the directory `link` is in.
+    expect(effectiveConfig("~/link/../config.toml", none, "/home/u/", "linux")).toBe("/home/u/link/../config.toml");
+    expect(effectiveConfig("", env({ XDG_CONFIG_HOME: "/xdg/link/../" }), "/home/u", "linux")).toBe("/xdg/link/../bridgewatch/config.toml");
+  });
+
+  it("signs in for the config the watch started with, not one set since without a restart", async () => {
+    fake.state.answers.push("Sign In in a Terminal");
+    fake.state.config.set("bridgewatch.configPath", "/home/u/a.toml");
+    await start({ watch: { stdout: [`${NOT_SIGNED_IN_LINE}\n`], delayMs: 300, hang: true } });
+    fake.state.config.set("bridgewatch.configPath", "/home/u/b.toml");
+    await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
+    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/home/u/a.toml' auth login --account 'github'`]);
   });
 
   it("does not open a terminal when the CLI has gone missing since", async () => {
@@ -587,6 +607,22 @@ describe("Wait for This Commit", () => {
     expect(fake.state.progress[0].reports).toEqual(["token [redacted]"]);
     expect(fake.state.output).toContainEqual({ level: "info", text: "wait: waiting: token [redacted]" });
     expect(JSON.stringify([fake.state.progress, fake.state.output])).not.toMatch(/AbCdEf|23456789xyz/);
+  });
+
+  it("signs in for the config a wait started with, not one set while it ran", async () => {
+    fake.state.answers.push("Sign In in a Terminal");
+    fake.state.config.set("bridgewatch.configPath", "/home/u/a.toml");
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    const reason = 'account github: account "github" is not signed in to GitHub: run bridgewatch auth login --account github';
+    await start({ watch: { hang: true }, wait: { stdout: [waitJson({ state: null, exit: 4, pipeline: null, reason })], exit: 4, delayMs: 300 } });
+    const waiting = fake.state.commands.get("bridgewatch.waitForHead")!();
+    await until(() => rig.calls().some((c) => c.includes("wait")), 5000, "the wait");
+    fake.state.config.set("bridgewatch.configPath", "/home/u/b.toml");
+    fake.state.configEvents.fire({ affectsConfiguration: (s: string) => s === "bridgewatch.configPath" });
+    await waiting;
+    await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
+    expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/home/u/a.toml' auth login --account 'github'`]);
   });
 
   it("names the first failure of a failed commit and opens its log", async () => {

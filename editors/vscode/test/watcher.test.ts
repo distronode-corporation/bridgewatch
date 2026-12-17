@@ -239,6 +239,20 @@ describe("Watcher", () => {
     expect(w.running).toBe(false);
   });
 
+  it("still delivers a notification from a run being stopped, and nothing else", async () => {
+    const timers = new ManualTimers();
+    // The second write comes after the stop: a notification the CLI has recorded as
+    // delivered, then a snapshot that no longer describes anything.
+    const { w, seen } = make({ watch: { stdout: [`${SNAPSHOT_LINE}\n`, `${NOTIFY_LINE}\n${SNAPSHOT_LINE}\n`], delayMs: 300, hang: true, ignoreTerm: true } }, { timers });
+    await w.start();
+    await until(() => seen.snapshots.length === 1, 5000, "the first snapshot");
+    const stopping = w.stop();
+    await until(() => seen.notifications.length === 1, 5000, "the notification");
+    timers.fire(KILL_GRACE_MS);
+    await stopping;
+    expect([seen.snapshots.length, seen.notifications.map((n) => n.kind)]).toEqual([1, ["blocking_failure"]]);
+  });
+
   it("launches nothing for a restart that a stop overtook while the old child was exiting", async () => {
     const { w } = make({ watch: { hang: true } });
     await w.start();
