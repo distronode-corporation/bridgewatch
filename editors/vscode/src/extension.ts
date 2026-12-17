@@ -185,8 +185,15 @@ class Controller {
   private readonly provider = new WatchesProvider();
   private readonly watcher: Watcher;
   private snapshot: Snapshot | null = null;
-  /** The config file the current watch was started with: see {@link configNow}. */
+  /**
+   * `bridgewatch.configPath` as the current watch was started with it, and the file that
+   * names (see {@link configFor}); then as the run that printed the snapshot on show
+   * started with it. An action on what a run reported (Open Log, the Wait picker, a
+   * sign-in prompt) uses that run's config, not one set since.
+   */
+  private watchSetting = "";
   private watchConfig = "";
+  private snapshotSetting = "";
   /** The last problem announced in a notification, so a restart loop does not nag. */
   private announced: string | null = null;
   private readonly disposables: vscode.Disposable[] = [];
@@ -210,8 +217,9 @@ class Controller {
       spawner: deps.spawner,
       resolve: () => this.resolve(),
       args: () => {
-        this.watchConfig = this.configNow();
-        return withConfig(settings(), ["watch", "--json"]);
+        this.watchSetting = settings().configPath.trim();
+        this.watchConfig = this.configFor(this.watchSetting);
+        return withConfig({ ...settings(), configPath: this.watchSetting }, ["watch", "--json"]);
       },
       configured: configuredCli,
       timers: this.timers,
@@ -232,7 +240,7 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.restart", () => this.restart()),
       vscode.commands.registerCommand("bridgewatch.showOutput", () => this.output.show()),
       vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null)),
-      vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => this.openLog(node?.jobUrl ?? null, node?.label ?? null)),
+      vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting)),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("bridgewatch.cliPath") || e.affectsConfiguration("bridgewatch.configPath")) void this.restart();
@@ -270,12 +278,12 @@ class Controller {
   }
 
   /**
-   * The config file a run started now reads. Taken as each run starts and handed to
+   * The config file a run given `setting` reads. Taken as each run starts and handed to
    * {@link announce} with what that run reports, so a sign-in prompt names the file of
    * the run that asked for it, not one set since.
    */
-  private configNow(): string {
-    return effectiveConfig(settings().configPath.trim(), this.deps.env, homedir(), this.deps.platform);
+  private configFor(setting: string): string {
+    return effectiveConfig(setting, this.deps.env, homedir(), this.deps.platform);
   }
 
   private resolve(): Promise<string | null> {
@@ -290,6 +298,9 @@ class Controller {
 
   private onSnapshot(s: Snapshot): void {
     this.snapshot = s;
+    // Only the current run's snapshots reach here, and the next run's setting is taken
+    // only once this one has closed.
+    this.snapshotSetting = this.watchSetting;
     this.provider.set(buildTree(s, this.deps.now()));
     // A watch that cannot sign in still produces a snapshot: its error says so.
     const signIn = s.watches.map((w) => (w.error === null ? null : signInProblem(w.error))).find((p) => p !== null) ?? null;
@@ -367,10 +378,13 @@ class Controller {
     const failing = n.kind === "blocking_failure" || (n.kind === "batch" && (state === "failed" || state === "deployed_with_failure"));
     if (!failing) return;
     const f = failureText(n, context);
+    // The run that printed this is still the current one, or the one just stopped: the
+    // next takes its setting only after this one has closed.
+    const setting = this.watchSetting;
     const page = n.url;
     const log = f.jobUrl;
     return offer(vscode.window.showErrorMessage, f.text, [
-      ...(log === null ? [] : [["Open Log", () => this.openLog(log, f.jobName)] as [string, () => unknown]]),
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, f.jobName, setting)] as [string, () => unknown]]),
       ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
     ]);
   }
@@ -381,14 +395,14 @@ class Controller {
   }
 
   /** `bridgewatch log <job-url> --json`, opened in a new untitled editor (nothing is written to disk). */
-  async openLog(url: string | null, name: string | null): Promise<void> {
+  async openLog(url: string | null, name: string | null, setting: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
     const file = await this.resolve();
     if (file === null) return this.onProblem(missing());
-    const config = this.configNow();
+    const config = this.configFor(setting);
     let result;
     try {
-      result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.run(file, withConfig(settings(), ["log", url, "--json"])).done);
+      result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json"])).done);
     } catch (e) {
       if (this.disposed) return;
       return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
@@ -459,6 +473,8 @@ class Controller {
       return;
     }
     let watch: string | undefined;
+    // The watches offered are the snapshot's, so the wait runs with the config it came from.
+    const setting = this.snapshot === null ? settings().configPath.trim() : this.snapshotSetting;
     const candidates = this.snapshot === null ? [] : waitCandidates(this.snapshot);
     if (candidates.length > 0) {
       watch = await vscode.window.showQuickPick(candidates, { placeHolder: `Which watch carries ${sha.slice(0, 7)}?` });
@@ -466,8 +482,8 @@ class Controller {
     }
     const file = await this.resolve();
     if (file === null) return this.onProblem(missing());
-    const args = withConfig(settings(), ["wait", "--sha", sha, "--json", ...(watch === undefined ? [] : ["--watch", watch])]);
-    const config = this.configNow();
+    const args = withConfig({ ...settings(), configPath: setting }, ["wait", "--sha", sha, "--json", ...(watch === undefined ? [] : ["--watch", watch])]);
+    const config = this.configFor(setting);
     let cancelled = false;
     let result;
     try {
@@ -511,17 +527,17 @@ class Controller {
     }
     const signIn = parsed.reason === null ? null : signInProblem(parsed.reason);
     if (signIn !== null) return void this.announce(signIn, config);
-    await this.showWait(parsed);
+    await this.showWait(parsed, setting);
   }
 
-  private async showWait(r: WaitResult): Promise<void> {
+  private async showWait(r: WaitResult, setting: string): Promise<void> {
     const { severity, text } = describeWait(r);
     const first = r.pipeline === null ? undefined : firstFailure(r.pipeline);
     const log = first === undefined ? null : first.job.web_url;
     const page = r.pipeline === null ? null : r.pipeline.web_url;
     const show = severity === "error" ? vscode.window.showErrorMessage : severity === "warning" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
     return offer(show, `Bridgewatch: ${text}`, [
-      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name)] as [string, () => unknown]]),
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name, setting)] as [string, () => unknown]]),
       ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
     ]);
   }

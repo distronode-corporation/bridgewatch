@@ -119,8 +119,9 @@ cannot change the program the extension runs. Changing either restarts the watch
   ignored, but a notification it prints is still handled like any other (logged, and
   shown under the rules in Notifications), judged against that run's own last snapshot:
   the CLI has already recorded it as delivered and would not raise it again.
-- A sign-in prompt names the config file of the run that reported the problem, even if
-  the setting has changed since.
+- An action on something a run reported uses that run's config, even if the setting has
+  changed since: Open Log (from the view or a notification), the watches Wait for This
+  Commit offers, and a sign-in prompt's terminal.
 - When VS Code closes the window or disables the extension, every process it started is
   sent `SIGTERM`, then `SIGKILL` after three seconds.
 - The extension never writes a token or the configuration file to its log.

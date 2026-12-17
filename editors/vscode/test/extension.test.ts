@@ -535,6 +535,24 @@ describe("Open Log and Open in Browser", () => {
     expect(fake.state.output).toContainEqual({ level: "warn", text: "error: GitLab refused: 403" });
   });
 
+  it("reads a log with the config of the run that reported the job, not one set since", async () => {
+    fake.state.config.set("bridgewatch.configPath", "/home/u/a.toml");
+    let answer: (a: string) => void = () => undefined;
+    fake.state.answers.push(new Promise<string>((r) => (answer = r)));
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n${notifyLine()}\n`], hang: true }, log: { stdout: ['{"lines": ["boom"], "truncated": false}'] } });
+    await messagesAtLeast(1);
+    fake.state.config.set("bridgewatch.configPath", "/home/u/b.toml");
+    // From the notification, and from the view, which still shows the same run's snapshot.
+    answer("Open Log");
+    await until(() => fake.state.shown.length === 1, 5000, "the log");
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/7" }));
+    const logs = rig.calls().filter((c) => c.includes("log"));
+    expect(logs).toEqual([
+      ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json"],
+      ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json"],
+    ]);
+  });
+
   it("opens nothing for a log the extension was deactivated while reading", async () => {
     await start({ watch: { hang: true }, log: { hang: true } });
     const reading = fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/1" }));
@@ -657,6 +675,20 @@ describe("Wait for This Commit", () => {
     await waitFor({ wait: { stdout: [fixture("wait-deployed-with-failure.json")], exit: 2 } });
     expect(fake.state.messages[0].severity).toBe("warning");
     expect(fake.state.messages[0].text).toMatch(/^Bridgewatch: ca41ab2 on main-push: deployed, and something failed. First failure: verify:android/);
+  });
+
+  it("waits with the config of the snapshot its watches were picked from", async () => {
+    const two = { ...failedSnapshot([{ id: "other", role: "primary", icon_state: null, rows: [], error: null }]) };
+    fake.state.quickPickAnswers.push("other");
+    fake.state.config.set("bridgewatch.configPath", "/home/u/a.toml");
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    await start({ watch: { stdout: [`${JSON.stringify(two)}\n`], hang: true }, wait: { stdout: [waitJson({ watch: "other" })] } });
+    await until(() => roots().length === 2, 5000, "the view");
+    // Set, but the watch has not restarted: the view, and so the picker, are still a.toml's.
+    fake.state.config.set("bridgewatch.configPath", "/home/u/b.toml");
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+    expect(rig.calls().find((c) => c.includes("wait"))).toEqual(["--config", "/home/u/a.toml", "wait", "--sha", SHA, "--json", "--watch", "other"]);
   });
 
   it("asks which watch when the CLI could not choose, and stops if the person does not", async () => {
