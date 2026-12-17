@@ -128,8 +128,9 @@ the release workflow is given; no one's personal device is involved:
   repository token and its OIDC identity. The attestation is signed through Sigstore with a
   short-lived certificate issued to the workflow, so there is no long-lived signing key for
   anyone to hold.
-- The npm package is published through npm trusted publishing: npm exchanges the workflow's
-  OIDC token for a one-time publish token, so no npm token is stored.
+- The npm package is published through npm trusted publishing, from a job that runs in the
+  repository's own `npm` environment: npm exchanges that job's OIDC token for a one-time
+  publish token, so no npm token is stored.
 - The macOS signing identity and the notarisation key belong to Distronode Corporation and are
   stored as secrets of the repository's `release` environment, which only a `v*` tag can
   reach. The workflow reads them when it runs; no branch and no pull request can.
