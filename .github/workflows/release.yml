@@ -995,10 +995,10 @@ jobs:
   # token (npm 11.5.1 or later) and adds the provenance attestation itself.
   #
   # ⛔ OFF until vars.NPM_PUBLISH is 'true', which is set only once the `bridgewatch`
-  # package's trusted publisher on npm names this repository and this file,
-  # release.yml, with no environment. npm requires the first publish under a new
-  # trusted publisher within 2 days of creating it. Renaming this file or adding an
-  # environment breaks publishing until that entry is changed to match.
+  # package's trusted publisher on npm names this repository, this file, release.yml,
+  # and the environment `npm`, which this job alone runs in. npm requires the first
+  # publish under a new trusted publisher within 2 days of creating it. Renaming this
+  # file or the environment breaks publishing until that entry is changed to match.
   # ⛔ The trusted publisher must also ALLOW `npm publish` (`npm trust ...
   # --allow-publish`), which is off by default: without it the first publish from
   # here fails with 403 even though the trust entry exists. This job publishes
@@ -1010,6 +1010,7 @@ jobs:
     needs: [guard, publish]
     if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-24.04
+    environment: npm
     timeout-minutes: 15
     permissions:
       # The checkout and the release download.
