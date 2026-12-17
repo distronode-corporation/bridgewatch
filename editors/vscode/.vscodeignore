@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Distronode Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Everything is left out of the .vsix except what the extension runs and shows: an
+# allow-list, so a new file is never shipped by accident.
+**
+!package.json
+!README.md
+!LICENSE
+!NOTICE
+!CHANGELOG.md
+!dist/extension.js
+!media/icon.png
+!media/bridgewatch.svg

@@ -1,0 +1,79 @@
+# Bridgewatch for VS Code
+
+Your CI verdict in the status bar. Bridgewatch tells you whether a push to GitLab CI or GitHub
+Actions actually deployed, with every downstream pipeline as a bridge, instead of the raw
+pipeline status. This extension shows what the `bridgewatch` command-line tool sees, inside
+VS Code.
+
+It wraps the CLI: it runs `bridgewatch watch --json`, `wait --json` and `log --json` and shows
+their answers. It uses the CLI's own configuration file and sign-in, so a watch you set up
+for the tray app or the CLI shows here unchanged, and the extension holds no token of its own.
+
+![The Watches view: main-push deployed with a failure in its Android bridge, the failing job and its first failing line underneath, and the verdict in the status bar](https://raw.githubusercontent.com/distronode-corporation/bridgewatch/main/docs/images/vscode-watches.png)
+
+## Features
+
+- **The verdict in the status bar.** The primary watch's verdict with its icon: deployed,
+  passed with nothing to deploy, deployed with something failed, failed, running, waiting at
+  a manual gate, canceled. Click it to open the Watches view.
+- **The Watches view.** Watches, then their pipelines, then each bridge and child pipeline,
+  with the branch, age, commit and what started it (push, schedule, merge request). Failed
+  jobs show their first failing line; click one to read the end of its log.
+- **A notification on failure.** When a primary watch fails, a notification names the first
+  failing line, with **Open Log** and **Open in Browser**. Turn it off with
+  `bridgewatch.notifyOnFailure`.
+- **Bridgewatch: Wait for This Commit.** Takes the commit checked out in your workspace and
+  waits for its pipeline to reach a verdict, in a notification you can cancel.
+
+## Requirements
+
+- macOS or Linux. On Windows the extension says it is not supported yet and does nothing
+  else.
+- The `bridgewatch` CLI, on your `PATH` or set in `bridgewatch.cliPath`. The extension is
+  released with the CLI of the same version and reads the JSON that version writes, so keep
+  the two in step.
+  See [Install](https://github.com/distronode-corporation/bridgewatch#install); the
+  quickest is `npm install -g bridgewatch`.
+- A configured watch and a signed-in account, which the
+  [quick start](https://github.com/distronode-corporation/bridgewatch#quick-start) and
+  [Setup and sign-in](https://github.com/distronode-corporation/bridgewatch/blob/main/docs/setup.md)
+  walk through. Check it with `bridgewatch check`.
+
+When the CLI is missing, the configuration cannot be read, or an account needs signing in
+again, the status bar says so and a message offers the fix: the install guide, the setup
+guide, or `bridgewatch auth login` in a terminal.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `bridgewatch.cliPath` | empty | The `bridgewatch` CLI to run, as an absolute path. Empty finds it on your `PATH`, then in the usual install directories. |
+| `bridgewatch.configPath` | empty | A `config.toml` to use instead of the CLI's own lookup, passed as `--config`. |
+| `bridgewatch.notifyOnFailure` | `true` | Show a notification when a primary watch fails. |
+
+`cliPath` and `configPath` are machine settings: they can be set in your user or remote
+settings, never in a repository's workspace settings, so a repository cannot choose the
+program the extension runs.
+
+## Commands
+
+- **Bridgewatch: Show Watches**
+- **Bridgewatch: Wait for This Commit** (off in a workspace you have not trusted)
+- **Bridgewatch: Restart the Watch**
+- **Bridgewatch: Show Output**: the CLI's own log lines, with tokens in the known GitLab and
+  GitHub formats (and `Bearer`, `PRIVATE-TOKEN` and `token=` values) removed.
+
+## Privacy
+
+The extension sends nothing anywhere itself and collects no telemetry. The `bridgewatch`
+CLI it runs talks to the GitLab and GitHub servers in your configuration, as it does on its
+own.
+
+## More
+
+- [Bridgewatch on GitHub](https://github.com/distronode-corporation/bridgewatch)
+- [The CLI's commands and exit codes](https://github.com/distronode-corporation/bridgewatch/blob/main/docs/cli.md)
+- [Icon states and verdict rules](https://github.com/distronode-corporation/bridgewatch/blob/main/docs/verdicts.md)
+- [Issues](https://github.com/distronode-corporation/bridgewatch/issues)
+
+Apache-2.0. Bridgewatch is made by Distronode Corporation.

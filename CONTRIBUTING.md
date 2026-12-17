@@ -16,6 +16,9 @@ src-tauri/                 The Tauri 2 shell (crate `bridgewatch-app`): tray, wi
 src/                       Svelte 5 + TypeScript frontend: popover, job view, Settings,
                            setup wizard. UI components are vendored shadcn-svelte under
                            src/lib/components/ui/, themed in src/lib/theme/.
+editors/vscode/            The VS Code extension (TypeScript): wraps the CLI's `watch`,
+                           `wait` and `log --json`; its own package.json, tests against
+                           a fake CLI in test/fixtures/, and an esbuild bundle.
 examples/                  The shipped example configs: distronode.toml (GitLab) and
                            github.toml (GitHub).
 scripts/                   record-fixture.sh, check-version.py and
@@ -73,12 +76,24 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo check -p bridgewatch-app --locked
-python3 scripts/check-version.py            # Cargo.toml and both package.json agree; tauri.conf.json sets no version
+python3 scripts/check-version.py            # Cargo.toml and the three package.json agree; tauri.conf.json sets no version
 python3 src-tauri/icons/generate.py --check # tray icons match the generator
 npm run typecheck                           # tsc
 npm run check                               # svelte-check, failing on warnings
 npx vitest run --coverage                   # frontend tests and their coverage floors
 npm run build                               # vite build (compiles Tailwind)
+```
+
+CI's `vscode` job runs the extension's gate, from `editors/vscode/`:
+
+```
+npm ci --ignore-scripts
+npm run typecheck                           # tsc over src/ and test/
+npx vitest run --coverage                   # tests against the fake CLI; 100% floors
+(cd ../../.github/publish && npm ci --ignore-scripts)
+npm run package                             # esbuild bundle, then vsce package
+version="$(node -p 'require("./package.json").version')"
+node scripts/check-vsix.mjs "bridgewatch-${version}.vsix" "$version"   # the exact file list
 ```
 
 CI additionally runs `cargo check` at the declared minimum Rust version (the `msrv`
@@ -197,6 +212,10 @@ Coverage is measured in CI, and floors only go up:
   reviewer checks that it is green.
 - Frontend: `npx vitest run --coverage` fails under the floors in `vitest.config.ts`
   (statements, branches, functions and lines over every file under `src/`).
+- VS Code extension: `npx vitest run --coverage` in `editors/vscode/` fails under 100% on
+  all four over `editors/vscode/src/` (`editors/vscode/vitest.config.mts`). Its tests run a
+  fake CLI script (`test/fixtures/fake-bridgewatch.mjs`) that replays output recorded from
+  the real CLI, rather than mocking the process.
 
 The last measured numbers, per crate and in total, with the command and the date, are in
 [docs/coverage.md](docs/coverage.md).
@@ -218,7 +237,7 @@ Pull requests run `.github/workflows/ci.yml`, and every job of it that runs must
 The `main` ruleset requires ten checks to pass before a merge: nine of those jobs (the three
 `rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor` and `dependency-review`) and
 `review-threads`, from its own workflow. The other `ci.yml` jobs (`coverage`, `repeatable`,
-the three `cli` legs, `npm-rehearsal` and the four `launcher` legs) run on every pull request
+the three `cli` legs, `npm-rehearsal`, `vscode` and the four `launcher` legs) run on every pull request
 but are not required checks yet, so the reviewer checks them. Docs change in the same pull request as
 the behaviour they describe (see [Docs](#docs)).
 

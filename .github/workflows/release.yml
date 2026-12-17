@@ -13,7 +13,11 @@ name: Release
 # attestation over all ten, attached so it can be verified offline and found by
 # OpenSSF Scorecard. Once the release is public, the `npm` job (off until
 # vars.NPM_PUBLISH is 'true') publishes the same three CLI binaries as the
-# `bridgewatch` npm package.
+# `bridgewatch` npm package, and `vscode` builds the VS Code extension for
+# `marketplace` and `openvsx` (each off until vars.MARKETPLACE_PUBLISH or
+# vars.OPENVSX_PUBLISH is 'true') to publish to the Visual Studio Marketplace and Open
+# VSX. All three publish by OIDC trusted publishing; this workflow stores no registry
+# token.
 #
 # Every bundle carries LICENSE, NOTICE and the licence texts of the third-party code
 # linked into it: THIRD-PARTY-LICENSES-rust.txt (cargo-about over Cargo.lock) and
@@ -116,8 +120,9 @@ jobs:
           fi
           echo "$GITHUB_SHA is on main"
 
-      # The three version literals (Cargo.toml, package.json and the npm package's
-      # packaging/npm/package.json) agree with each other AND with the tag. Without
+      # The four version literals (Cargo.toml, package.json, the npm package's
+      # packaging/npm/package.json and the VS Code extension's
+      # editors/vscode/package.json) agree with each other AND with the tag. Without
       # this a `v1.0.1` tag on an unbumped tree ships ten files named `1.0.0`,
       # because Tauri names every bundle after Cargo.toml's version (tauri.conf.json
       # deliberately sets none) and nothing else compares it with the tag, and the
@@ -1107,3 +1112,224 @@ jobs:
 
       - name: Publish to npm
         run: npm publish "$TGZ" --provenance --access public
+
+  # The VS Code extension (editors/vscode/), built from the tag with the same commands as
+  # ci.yml's `vscode` job, and handed to `marketplace` and `openvsx` as this run's artifact,
+  # so both publish the same bytes. Not a release asset: the GitHub Release keeps its ten.
+  # Runs only when at least one of the two publish jobs is on.
+  vscode:
+    needs: guard
+    if: vars.MARKETPLACE_PUBLISH == 'true' || vars.OPENVSX_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # The checkout; the .vsix goes only to this run's artifact store.
+      contents: read
+    outputs:
+      sha256: ${{ steps.check.outputs.sha256 }}
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # esbuild's install script only checks for the binary its platform package already
+      # brings, so nothing here runs a dependency's install script.
+      - run: npm ci --ignore-scripts
+
+      - name: tsc
+        run: npm run typecheck
+
+      - name: vitest
+        run: npx vitest run --coverage
+
+      - name: Install vsce from the publish lockfile
+        working-directory: .github/publish
+        run: npm ci --ignore-scripts
+
+      - name: Package the .vsix
+        run: npm run package
+
+      # The name, the version inside and the file list, against the tag's version (which
+      # `guard` already held editors/vscode/package.json to). The digest goes to the
+      # publish jobs, which check the artifact they download against it.
+      - name: Check the .vsix
+        id: check
+        run: |
+          set -euo pipefail
+          node scripts/check-vsix.mjs "bridgewatch-$VERSION.vsix" "$VERSION"
+          echo "sha256=$(sha256sum "bridgewatch-$VERSION.vsix" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vscode-vsix
+          path: editors/vscode/bridgewatch-${{ needs.guard.outputs.version }}.vsix
+          if-no-files-found: error
+
+  # The extension to the Visual Studio Marketplace, by trusted publishing: vsce exchanges
+  # this job's OIDC token (audience marketplace.visualstudio.com) for a credential that
+  # lasts minutes, so no token is stored anywhere. vsce 4.0.0 or later, on Node 22 or
+  # later; both pinned in .github/publish/.
+  #
+  # ⛔ OFF until vars.MARKETPLACE_PUBLISH is 'true', which is set only once the publisher
+  # `distronode` has a trusted publishing policy for this repository, this file,
+  # release.yml, and the environment `marketplace` (Marketplace publisher page, Trusted
+  # Publishing). The environment is what binds the policy to this job: without it, every
+  # job here that may request an OIDC token would match. Renaming this file or the
+  # environment breaks publishing until the policy is changed to match. Set without a policy, the token exchange is refused and the job
+  # fails before anything is uploaded: a single .vsix is one upload, so there is no
+  # half-published state either way.
+  # It runs only after `publish`, so the extension never ships ahead of its GitHub
+  # Release; a failure here leaves the release public and can be re-run on its own. It
+  # refuses a version the Marketplace already holds.
+  marketplace:
+    needs: [guard, publish, vscode]
+    if: vars.MARKETPLACE_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    environment: marketplace
+    timeout-minutes: 15
+    permissions:
+      # The checkout of the publish lockfile.
+      contents: read
+      # The OIDC token vsce exchanges for the publish credential.
+      id-token: write
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+      SHA256: ${{ needs.vscode.outputs.sha256 }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install vsce from the publish lockfile
+        working-directory: .github/publish
+        run: npm ci --ignore-scripts
+
+      # Asked of the Marketplace's public gallery query without credentials. No
+      # extension, or one without this version, means not published; anything the
+      # query cannot be read as is an error. Before the download, so a re-run after a
+      # successful publish stops here.
+      - name: The version is not on the Marketplace yet
+        run: |
+          set -euo pipefail
+          curl -sS --fail-with-body -X POST \
+            -H 'Accept: application/json;api-version=7.2-preview.1' \
+            -H 'Content-Type: application/json' \
+            -d '{"filters":[{"criteria":[{"filterType":7,"value":"distronode.bridgewatch"}]}],"flags":1}' \
+            -o "$RUNNER_TEMP/gallery.json" \
+            https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery
+          python3 - "$RUNNER_TEMP/gallery.json" <<'PY'
+          import json, os, sys
+          version = os.environ["VERSION"]
+          found = json.load(open(sys.argv[1]))["results"][0]["extensions"]
+          held = {v["version"] for e in found for v in e["versions"]}
+          if version in held:
+              print(f"::error::distronode.bridgewatch {version} is already on the Marketplace. Refusing to publish it again.")
+              sys.exit(1)
+          print(f"distronode.bridgewatch {version} is not on the Marketplace yet")
+          PY
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vscode-vsix
+          path: vsix
+
+      - name: Check the .vsix
+        run: |
+          set -euo pipefail
+          echo "$SHA256  vsix/bridgewatch-$VERSION.vsix" | sha256sum -c
+          node editors/vscode/scripts/check-vsix.mjs "vsix/bridgewatch-$VERSION.vsix" "$VERSION"
+
+      - name: Publish to the Marketplace
+        run: .github/publish/node_modules/.bin/vsce publish --oidc --packagePath "vsix/bridgewatch-$VERSION.vsix"
+
+  # The same .vsix to Open VSX (VSCodium and the other editors built on VS Code), by
+  # trusted publishing: ovsx exchanges this job's OIDC token for a short-lived publish
+  # token. `--trusted-publishing` makes that explicit, and no access token is passed, so
+  # there is no fallback to one.
+  #
+  # ⛔ OFF until vars.OPENVSX_PUBLISH is 'true', which is set only once the `distronode`
+  # namespace on open-vsx.org has a trusted publisher for this repository, this file,
+  # release.yml, and the environment `openvsx`, which binds it to this job alone, as for
+  # `marketplace`. Open VSX registers a trusted publisher only for an
+  # extension that already has a version, so the first version is published by hand by
+  # a namespace owner and this job takes over from the next. Set without the
+  # registration, the exchange is refused and the job fails before anything is uploaded.
+  # Independent of `marketplace`, so either can be on alone; like it, it runs after
+  # `publish` and refuses a version Open VSX already holds.
+  openvsx:
+    needs: [guard, publish, vscode]
+    if: vars.OPENVSX_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    environment: openvsx
+    timeout-minutes: 15
+    permissions:
+      # The checkout of the publish lockfile.
+      contents: read
+      # The OIDC token ovsx exchanges for the publish token.
+      id-token: write
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+      SHA256: ${{ needs.vscode.outputs.sha256 }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install ovsx from the publish lockfile
+        working-directory: .github/publish
+        run: npm ci --ignore-scripts
+
+      # Asked of the registry without credentials: 404 means not published, 200 means it
+      # is, anything else is an answer this job cannot read.
+      - name: The version is not on Open VSX yet
+        run: |
+          set -euo pipefail
+          status="$(curl -sS -o /dev/null -w '%{http_code}' "https://open-vsx.org/api/distronode/bridgewatch/$VERSION")"
+          case "$status" in
+            404) echo "distronode.bridgewatch $VERSION is not on Open VSX yet" ;;
+            200) echo "::error::distronode.bridgewatch $VERSION is already on Open VSX. Refusing to publish it again."; exit 1 ;;
+            *) echo "::error::Open VSX answered $status for distronode.bridgewatch $VERSION"; exit 1 ;;
+          esac
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vscode-vsix
+          path: vsix
+
+      - name: Check the .vsix
+        run: |
+          set -euo pipefail
+          echo "$SHA256  vsix/bridgewatch-$VERSION.vsix" | sha256sum -c
+          node editors/vscode/scripts/check-vsix.mjs "vsix/bridgewatch-$VERSION.vsix" "$VERSION"
+
+      - name: Publish to Open VSX
+        run: .github/publish/node_modules/.bin/ovsx publish --trusted-publishing --packagePath "vsix/bridgewatch-$VERSION.vsix"

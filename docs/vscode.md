@@ -1,0 +1,133 @@
+# VS Code
+
+Bridgewatch for VS Code puts the verdict in VS Code's status bar and the watches in a side
+view. It wraps the `bridgewatch` CLI rather than reimplementing it: it runs
+`bridgewatch watch --json` for as long as VS Code is open, and `wait --json` and
+`log <job-url> --json` when you ask, and it shows their answers. It reads the CLI's
+configuration file and uses the CLI's sign-in, so the watches you set up for the tray app or
+the CLI show here unchanged. The extension stores no token.
+
+The extension's source is in [`editors/vscode/`](../editors/vscode/). It runs on macOS and
+Linux; on Windows it shows "Bridgewatch for VS Code is not supported on Windows yet" and
+does nothing else.
+
+## Install
+
+1. Install the CLI and set up a watch: [Install](../README.md#install) and the
+   [quick start](../README.md#quick-start). `bridgewatch check` should print a verdict.
+2. Install the extension. Once a release publishes it, it is **Bridgewatch** (publisher
+   `distronode`) on the Visual Studio Marketplace, and on Open VSX for VSCodium and other
+   editors built on VS Code. Until then, build it from this repository: `npm ci` and
+   `npm run package` in `editors/vscode/` (the second needs `npm ci --ignore-scripts` in
+   `.github/publish/` first), then **Extensions: Install from VSIX...** with the
+   `bridgewatch-<version>.vsix` it writes.
+
+The extension finds `bridgewatch` on your `PATH`, then in `/opt/homebrew/bin`,
+`/usr/local/bin`, `~/.cargo/bin`, `~/.local/bin` and `~/.npm-global/bin` (VS Code started
+from the Dock or a desktop launcher often has a shorter `PATH` than your shell). Set
+`bridgewatch.cliPath` to an absolute path to choose one.
+
+## The status bar and the Watches view
+
+![The Watches view: main-push deployed with a failure in its Android bridge, the failing job and its first failing line underneath, and the verdict in the status bar](images/vscode-watches.png)
+
+The status bar shows the verdict of the primary watches with the icon for its
+[state](verdicts.md): with one primary watch, that watch's; with several, the overall verdict
+the CLI computes across them, and the tooltip lists each. Click it to open the Watches view.
+
+The view lists each watch, its pipelines newest first, and under each pipeline the failed
+jobs of the parent pipeline and then every bridge with its child pipeline. A pipeline shows
+its branch, what started it (push, schedule, merge request) and its age; hover for the full
+commit and the failures. Primary watches open expanded, secondary ones closed. Clicking a
+failed job opens the end of its log in an editor tab, and clicking a bridge with nothing
+under it opens its pipeline in the browser. **Open Log** and **Open in Browser** are also in
+the context menu of the rows they apply to.
+
+## Notifications
+
+![A failure notification naming the failing job and its first failing line, with Open Log and Open in Browser](images/vscode-failure.png)
+
+When the CLI reports a blocking failure (secondary watches never notify), a notification names the job and
+its first failing line, with **Open Log** and **Open in Browser**. The CLI decides what
+notifies and when, as it does for the tray app ([Notifications and noise](notifications.md)),
+so the same rules about noise apply. Set `bridgewatch.notifyOnFailure` to `false` to keep
+the status bar and the view without the failure notifications.
+
+When an account's token or sign-in is about to expire, has expired or was revoked, a
+warning says so, with **How to Sign In**, whatever `bridgewatch.notifyOnFailure` says.
+
+## Wait for This Commit
+
+![The cancellable progress notification of Wait for This Commit, with the CLI's latest progress line](images/vscode-wait.png)
+
+**Bridgewatch: Wait for This Commit** (in the Command Palette and on the Watches view's
+title bar) reads the commit checked out in the workspace's git repository and runs
+`bridgewatch wait --sha <commit> --json`. The notification shows the CLI's progress and has
+**Cancel**. When the pipeline reaches a verdict, a message says what it was, with
+**Open Log** for a failure. With more than one watch and no single primary, it asks which
+watch to wait on. In a multi-root workspace it uses the folder of the active editor, or asks.
+
+It is off in a workspace you have not trusted, because it reads that workspace's git
+repository.
+
+## When something is missing
+
+![The status bar reading "bridgewatch: CLI not found" and a message offering the install guide and the settings](images/vscode-missing-cli.png)
+
+| Status bar | What happened | What the message offers |
+|---|---|---|
+| `bridgewatch: CLI not found` | No `bridgewatch` on the `PATH` or at `bridgewatch.cliPath`. | **Install Guide**, **Open Settings** |
+| `bridgewatch: sign in` | An account is not signed in, or its sign-in expired or was revoked. | **Sign In in a Terminal** (runs `bridgewatch auth login --account <name>`; offered when the CLI's message names the account), **How to Sign In** |
+| `bridgewatch: check config` | The CLI could not read its configuration (exit 78). | **Setup Guide**, **Show Output**, **Restart** |
+| `bridgewatch` with a disconnected icon | The watch stopped for another reason. The extension restarts it, waiting 1, 2, 4 and so on up to 60 seconds between tries. | No message: the status bar tooltip says what happened, and **Bridgewatch: Show Output** has the details |
+
+![The status bar reading "bridgewatch: sign in" and a message naming the account, with Sign In in a Terminal](images/vscode-sign-in.png)
+
+A message is shown once per distinct problem, not on every retry. The extension's log is in
+the **Bridgewatch** output channel (**Bridgewatch: Show Output**); it holds the CLI's own log
+lines, with tokens in the known formats removed: GitLab (`glpat-` and its other
+prefixes), GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), and the value
+after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wrote it.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `bridgewatch.cliPath` | empty | The CLI to run, as an absolute path (`~` is expanded). Empty searches as above. |
+| `bridgewatch.configPath` | empty | A `config.toml` to pass to the CLI as `--config`. Empty uses the CLI's own lookup: `$BRIDGEWATCH_CONFIG`, then the platform config directory (`bridgewatch config path`). |
+| `bridgewatch.notifyOnFailure` | `true` | Notify when a primary watch fails. |
+
+`cliPath` and `configPath` are machine-scoped: VS Code reads them from user or remote
+settings and ignores them in a workspace's `.vscode/settings.json`, so opening a repository
+cannot change the program the extension runs. Changing either restarts the watch.
+
+## How it runs the CLI
+
+- Every run is a direct process spawn with an argument list, never through a shell, so no
+  setting or commit is ever interpreted as shell text. The one exception is **Sign In in a
+  Terminal**, which types `bridgewatch auth login` into a terminal you can see, so that you
+  can answer it; every value in that command is single-quoted. It passes `--config` with
+  the absolute path of the file the extension's own runs read (`bridgewatch.configPath`,
+  else `$BRIDGEWATCH_CONFIG`, else the platform default), so the terminal's directory,
+  shell and environment cannot change which file it signs in for.
+- `watch --json` prints a snapshot per change and a line per notification. The extension
+  reads them line by line, keeps a half-received line until it is complete, and skips (and
+  logs once) a line that is not valid JSON or is over 8 MiB, without stopping the watch.
+- If the watch exits, the extension restarts it with backoff, except after a configuration
+  or usage error, which needs you to change something first.
+- While a watch is being replaced (a restart, or a changed setting), its snapshots are
+  ignored, but a notification it prints is still handled like any other (logged, and
+  shown under the rules in Notifications), judged against that run's own last snapshot:
+  the CLI has already recorded it as delivered and would not raise it again.
+- An action on something a run reported uses that run's config, even if the setting has
+  changed since: Open Log (from the view or a notification), the watches Wait for This
+  Commit offers, and a sign-in prompt's terminal.
+- When VS Code closes the window or disables the extension, every process it started is
+  sent `SIGTERM`, then `SIGKILL` after three seconds.
+- The extension never writes a token or the configuration file to its log.
+
+## Remote development
+
+The extension runs where the workspace is (`extensionKind` `workspace`): in a Remote SSH or
+container window it runs the `bridgewatch` CLI on the remote machine, with that
+machine's configuration and sign-in.

@@ -1,0 +1,544 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// Bridgewatch for VS Code: the bridgewatch CLI's verdict in the status bar, its watches
+// in a view, failure notifications with Open Log, and Wait for This Commit. Everything
+// comes from the CLI the person already has (`watch --json`, `wait --json`, `log
+// --json`), with its config file and its sign-in; nothing of the core is reimplemented.
+
+import type { ChildProcess } from "node:child_process";
+import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
+
+import * as vscode from "vscode";
+
+import {
+  EXIT,
+  INSTALL_URL,
+  type Problem,
+  type Run,
+  SETUP_URL,
+  SIGN_IN_URL,
+  type Settings,
+  type Spawner,
+  classifyExit,
+  defaultSpawner,
+  isMissing,
+  messageLines,
+  redact,
+  resolveCli,
+  runOnce,
+  signInProblem,
+  withConfig,
+} from "./cli";
+import {
+  type FailedJob,
+  type Notification,
+  ShapeError,
+  type Snapshot,
+  type WaitResult,
+  findPipeline,
+  firstFailure,
+  logTail,
+  waitCandidates,
+  waitResult,
+} from "./snapshot";
+import { LOOKS, STARTING, type StatusBarView, problemStatusBar, statusBar } from "./status";
+import { type Node, buildTree } from "./tree";
+import { WatchesProvider } from "./view";
+import { type Timers, Watcher, realTimers, terminate } from "./watcher";
+
+export const WINDOWS_MESSAGE = "Bridgewatch for VS Code is not supported on Windows yet.";
+
+/** The seams a test replaces: the process spawner, the clock, the timers, the platform. */
+export type Deps = {
+  spawner: Spawner;
+  now: () => number;
+  timers?: Timers;
+  platform: NodeJS.Platform;
+  pathEnv: () => string | undefined;
+  /** An environment variable as the CLI the extension spawns inherits it. */
+  env: (name: string) => string | undefined;
+  extraDirs?: string[];
+};
+
+const realDeps: Deps = {
+  spawner: defaultSpawner,
+  now: () => Date.now(),
+  platform: process.platform,
+  pathEnv: () => process.env.PATH,
+  env: (name) => process.env[name],
+};
+
+let controller: Controller | null = null;
+
+export async function activate(context: vscode.ExtensionContext, deps: Deps = realDeps): Promise<void> {
+  if (deps.platform === "win32") {
+    void vscode.window.showInformationMessage(WINDOWS_MESSAGE);
+    return;
+  }
+  controller = new Controller(context, deps);
+  await controller.start();
+}
+
+export async function deactivate(): Promise<void> {
+  const c = controller;
+  controller = null;
+  await c?.dispose();
+}
+
+function settings(): Settings {
+  const c = vscode.workspace.getConfiguration("bridgewatch");
+  return { cliPath: c.get<string>("cliPath", ""), configPath: c.get<string>("configPath", "") };
+}
+
+/** The CLI path the person set, or null for "find it on PATH". */
+function configuredCli(): string | null {
+  return settings().cliPath.trim() || null;
+}
+
+function missing(): Problem {
+  return { kind: "missing", configured: configuredCli() };
+}
+
+type Show = (text: string, ...actions: string[]) => Thenable<string | undefined>;
+
+/** A message with actions, each with what it does; the chosen one runs. */
+async function offer(show: Show, text: string, actions: [string, () => unknown][]): Promise<void> {
+  const pick = await show(text, ...actions.map(([title]) => title));
+  const chosen = actions.find(([title]) => title === pick);
+  if (chosen !== undefined) await chosen[1]();
+}
+
+const openUrl = (url: string) => () => vscode.env.openExternal(vscode.Uri.parse(url));
+
+/** Only web pages are opened, never a `file:` or `command:` URI a snapshot might carry. */
+export function isWebUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
+/** `'...'` for a POSIX shell: the one place a value is typed into a terminal. */
+export function shellQuote(s: string): string {
+  return `'${s.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * The config file a CLI the extension spawns reads, as an absolute path, so a terminal
+ * reads the same file whatever its directory, shell or environment: the setting, else
+ * `$BRIDGEWATCH_CONFIG`, made absolute from the home directory the CLI is spawned in with
+ * a leading `~/` expanded as the CLI does; else the platform default, found as the CLI's
+ * `dirs` crate finds it (Windows never gets here).
+ */
+export function effectiveConfig(setting: string, env: (name: string) => string | undefined, home: string, platform: NodeJS.Platform): string {
+  // Joined by hand, as the CLI's PathBuf::join does: path.join would fold `link/..` away,
+  // where the file system follows the link.
+  const under = (dir: string, rest: string) => {
+    // Trailing slashes trimmed by a scan: a regex here is quadratic on a long run of them.
+    let end = dir.length;
+    while (end > 0 && dir[end - 1] === "/") end -= 1;
+    return `${dir.slice(0, end)}/${rest}`;
+  };
+  const p = setting !== "" ? setting : (env("BRIDGEWATCH_CONFIG") ?? "");
+  if (p !== "") return isAbsolute(p) ? p : under(home, p.startsWith("~/") ? p.slice(2) : p);
+  const xdg = env("XDG_CONFIG_HOME") ?? "";
+  const dir = platform === "darwin" ? under(home, "Library/Application Support") : isAbsolute(xdg) ? xdg : under(home, ".config");
+  return under(dir, "bridgewatch/config.toml");
+}
+
+const SHA = /^[0-9a-f]{7,64}$/;
+
+/** The text of a finished wait, and its severity. */
+export function describeWait(r: WaitResult): { severity: "info" | "warning" | "error"; text: string } {
+  const sha7 = r.sha.slice(0, 7);
+  if (r.timed_out) return { severity: "warning", text: `Stopped waiting for ${sha7} on ${r.watch}: ${r.reason ?? "the timeout ran out"}.` };
+  if (r.state === null || r.pipeline === null) return { severity: "warning", text: `No verdict for ${sha7} on ${r.watch}: ${r.reason ?? "no pipeline"}.` };
+  const words = LOOKS[r.state].words;
+  const first = r.state === "failed" || r.state === "deployed_with_failure" ? firstFailure(r.pipeline) : undefined;
+  const failing = first === undefined ? "" : `. First failure: ${first.job.name}${first.job.failure === null ? "" : `: ${first.job.failure}`}`;
+  const text = `${sha7} on ${r.watch}: ${words}${failing}`;
+  if (r.state === "failed") return { severity: "error", text };
+  if (r.state === "deployed_with_failure" || r.state === "canceled") return { severity: "warning", text };
+  return { severity: "info", text };
+}
+
+/** The first failing line a failure notification names, from the snapshot or the body. */
+export function failureText(n: Notification, s: Snapshot | null): { text: string; jobUrl: string | null; jobName: string | null } {
+  const p = s === null ? undefined : findPipeline(s, n.watch, n.pipeline_id);
+  const first = p === undefined ? undefined : firstFailure(p);
+  if (first !== undefined && first.job.failure !== null) {
+    return { text: `${n.title}: ${first.job.name}: ${first.job.failure}`, jobUrl: first.job.web_url, jobName: first.job.name };
+  }
+  // The CLI's default body: the summary line, then the first failing line.
+  const lines = n.body.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  const detail = lines.length > 1 ? lines[1] : (lines[0] ?? "");
+  return {
+    text: detail === "" ? n.title : `${n.title}: ${detail}`,
+    jobUrl: first?.job.web_url ?? null,
+    jobName: first?.job.name ?? null,
+  };
+}
+
+class Controller {
+  private readonly output: vscode.LogOutputChannel;
+  private readonly status: vscode.StatusBarItem;
+  private readonly provider = new WatchesProvider();
+  private readonly watcher: Watcher;
+  private snapshot: Snapshot | null = null;
+  /**
+   * `bridgewatch.configPath` as the current watch was started with it, and the file that
+   * names (see {@link configFor}); then as the run that printed the snapshot on show
+   * started with it. An action on what a run reported (Open Log, the Wait picker, a
+   * sign-in prompt) uses that run's config, not one set since.
+   */
+  private watchSetting = "";
+  private watchConfig = "";
+  private snapshotSetting = "";
+  /** The last problem announced in a notification, so a restart loop does not nag. */
+  private announced: string | null = null;
+  private readonly disposables: vscode.Disposable[] = [];
+  /** The one-shot runs in flight (a wait, a log, git), stopped with the extension. */
+  private readonly runs = new Set<ChildProcess>();
+  private disposed = false;
+  private readonly timers: Timers;
+
+  constructor(
+    context: vscode.ExtensionContext,
+    private readonly deps: Deps,
+  ) {
+    this.timers = deps.timers ?? realTimers;
+    this.output = vscode.window.createOutputChannel("Bridgewatch", { log: true });
+    this.status = vscode.window.createStatusBarItem("bridgewatch.status", vscode.StatusBarAlignment.Left, 10);
+    this.status.name = "Bridgewatch";
+    this.status.command = "bridgewatch.showWatches";
+    this.show(STARTING);
+    this.status.show();
+    this.watcher = new Watcher({
+      spawner: deps.spawner,
+      resolve: () => this.resolve(),
+      args: () => {
+        this.watchSetting = settings().configPath.trim();
+        this.watchConfig = this.configFor(this.watchSetting);
+        return withConfig({ ...settings(), configPath: this.watchSetting }, ["watch", "--json"]);
+      },
+      configured: configuredCli,
+      timers: this.timers,
+      events: {
+        snapshot: (s) => this.onSnapshot(s),
+        notify: (n, context) => void this.onNotify(n, context),
+        problem: (p) => this.onProblem(p),
+        log: (line) => this.output.info(line),
+      },
+    });
+    const tree = vscode.window.createTreeView("bridgewatch.watches", { treeDataProvider: this.provider, showCollapseAll: true });
+    this.disposables.push(
+      this.output,
+      this.status,
+      this.provider,
+      tree,
+      vscode.commands.registerCommand("bridgewatch.showWatches", () => vscode.commands.executeCommand("bridgewatch.watches.focus")),
+      vscode.commands.registerCommand("bridgewatch.restart", () => this.restart()),
+      vscode.commands.registerCommand("bridgewatch.showOutput", () => this.output.show()),
+      vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null)),
+      vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting)),
+      vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("bridgewatch.cliPath") || e.affectsConfiguration("bridgewatch.configPath")) void this.restart();
+      }),
+    );
+    context.subscriptions.push({ dispose: () => void this.dispose() });
+  }
+
+  async start(): Promise<void> {
+    await this.watcher.start();
+  }
+
+  async restart(): Promise<void> {
+    this.announced = null;
+    this.show(STARTING);
+    await this.watcher.start();
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await Promise.all([this.watcher.stop(), ...[...this.runs].map((c) => terminate(c, this.timers))]);
+    for (const d of this.disposables.splice(0)) d.dispose();
+  }
+
+  /** {@link runOnce}, tracked so that deactivating stops it. */
+  private run(file: string, args: string[]): Run {
+    const run = runOnce(this.deps.spawner, file, args);
+    this.runs.add(run.child);
+    const forget = () => void this.runs.delete(run.child);
+    run.done.then(forget, forget);
+    // A command that was still waiting (on a prompt, or on finding the CLI) when the
+    // extension was deactivated: its run is stopped as soon as it starts.
+    if (this.disposed) void terminate(run.child, this.timers);
+    return run;
+  }
+
+  /**
+   * The config file a run given `setting` reads. Taken as each run starts and handed to
+   * {@link announce} with what that run reports, so a sign-in prompt names the file of
+   * the run that asked for it, not one set since.
+   */
+  private configFor(setting: string): string {
+    return effectiveConfig(setting, this.deps.env, homedir(), this.deps.platform);
+  }
+
+  private resolve(): Promise<string | null> {
+    return resolveCli(settings().cliPath, this.deps.pathEnv(), this.deps.extraDirs);
+  }
+
+  private show(v: StatusBarView): void {
+    this.status.text = v.text;
+    this.status.tooltip = v.tooltip;
+    this.status.backgroundColor = v.background === null ? undefined : new vscode.ThemeColor(`statusBarItem.${v.background}Background`);
+  }
+
+  private onSnapshot(s: Snapshot): void {
+    this.snapshot = s;
+    // Only the current run's snapshots reach here, and the next run's setting is taken
+    // only once this one has closed.
+    this.snapshotSetting = this.watchSetting;
+    this.provider.set(buildTree(s, this.deps.now()));
+    // A watch that cannot sign in still produces a snapshot: its error says so.
+    const signIn = s.watches.map((w) => (w.error === null ? null : signInProblem(w.error))).find((p) => p !== null) ?? null;
+    if (signIn !== null) {
+      this.onProblem(signIn);
+      return;
+    }
+    this.announced = null;
+    this.show(statusBar(s, this.deps.now()));
+  }
+
+  private onProblem(p: Problem, config: string = this.watchConfig): void {
+    this.show(problemStatusBar(p));
+    this.output.warn(p.kind === "missing" ? "bridgewatch CLI not found" : p.message);
+    // A failure the watcher retries on its own is in the output and the status bar; a
+    // notification is for what needs the person.
+    if (p.kind === "failed") return;
+    const key = JSON.stringify(p);
+    if (key === this.announced) return;
+    this.announced = key;
+    void this.announce(p, config);
+  }
+
+  /** Tell the person what is wrong and offer the one thing that fixes it. */
+  async announce(p: Problem, config: string): Promise<void> {
+    const w = vscode.window;
+    switch (p.kind) {
+      case "missing":
+        return offer(
+          w.showErrorMessage,
+          p.configured === null
+            ? "Bridgewatch needs the bridgewatch CLI, and there is none on your PATH. Install it (npm install -g bridgewatch, or see the install guide), or set bridgewatch.cliPath."
+            : `bridgewatch.cliPath is ${p.configured}, which is not an executable file. Fix the setting, or clear it to use bridgewatch from your PATH.`,
+          [
+            ["Install Guide", openUrl(INSTALL_URL)],
+            ["Open Settings", () => vscode.commands.executeCommand("workbench.action.openSettings", "bridgewatch.cliPath")],
+          ],
+        );
+      case "not_signed_in": {
+        const account = p.account;
+        const terminal: [string, () => unknown][] = account === null ? [] : [["Sign In in a Terminal", () => this.signInTerminal(account, config)]];
+        return offer(w.showWarningMessage, `Bridgewatch: ${p.message}`, [...terminal, ["How to Sign In", openUrl(SIGN_IN_URL)]]);
+      }
+      case "config":
+        return offer(w.showErrorMessage, `Bridgewatch could not load its configuration. ${p.message}`, [
+          ["Setup Guide", openUrl(SETUP_URL)],
+          ["Show Output", () => this.output.show()],
+          ["Restart", () => this.restart()],
+        ]);
+      case "failed":
+        return offer(w.showErrorMessage, `Bridgewatch: ${p.message}`, [["Show Output", () => this.output.show()]]);
+    }
+  }
+
+  /** `bridgewatch auth login` in a terminal the person can see and answer. */
+  private async signInTerminal(account: string, config: string): Promise<void> {
+    const file = await this.resolve();
+    if (file === null) return this.onProblem(missing());
+    const args = [shellQuote(file), "--config", shellQuote(config), "auth", "login", "--account", shellQuote(account)];
+    const term = vscode.window.createTerminal({ name: "Bridgewatch sign-in" });
+    term.show();
+    term.sendText(args.join(" "));
+  }
+
+  private async onNotify(n: Notification, context: Snapshot | null): Promise<void> {
+    // A replaced watch's last notification can arrive as the extension is deactivated.
+    if (this.disposed) return;
+    this.output.info(`notification: ${n.kind} ${n.watch} #${n.pipeline_id}`);
+    // A token or sign-in about to stop working is always said: notifyOnFailure is about failures.
+    if (n.kind === "token") {
+      return offer(vscode.window.showWarningMessage, `${n.title}: ${n.body.split("\n")[0]}`, [["How to Sign In", openUrl(SIGN_IN_URL)]]);
+    }
+    if (!vscode.workspace.getConfiguration("bridgewatch").get<boolean>("notifyOnFailure", true)) return;
+    const state = context === null ? undefined : findPipeline(context, n.watch, n.pipeline_id)?.state;
+    const failing = n.kind === "blocking_failure" || (n.kind === "batch" && (state === "failed" || state === "deployed_with_failure"));
+    if (!failing) return;
+    const f = failureText(n, context);
+    // The run that printed this is still the current one, or the one just stopped: the
+    // next takes its setting only after this one has closed.
+    const setting = this.watchSetting;
+    const page = n.url;
+    const log = f.jobUrl;
+    return offer(vscode.window.showErrorMessage, f.text, [
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, f.jobName, setting)] as [string, () => unknown]]),
+      ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
+    ]);
+  }
+
+  async openInBrowser(url: string | null): Promise<void> {
+    if (url === null || !isWebUrl(url)) return;
+    await vscode.env.openExternal(vscode.Uri.parse(url));
+  }
+
+  /** `bridgewatch log <job-url> --json`, opened in a new untitled editor (nothing is written to disk). */
+  async openLog(url: string | null, name: string | null, setting: string): Promise<void> {
+    if (url === null || !isWebUrl(url)) return;
+    const file = await this.resolve();
+    if (file === null) return this.onProblem(missing());
+    const config = this.configFor(setting);
+    let result;
+    try {
+      result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json"])).done);
+    } catch (e) {
+      if (this.disposed) return;
+      return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
+    }
+    if (this.disposed) return;
+    if (result.code !== EXIT.OK) {
+      const p = classifyExit(result.code, result.stderr);
+      this.output.warn(p.message);
+      return void this.announce(p, config);
+    }
+    let tail;
+    try {
+      tail = logTail(JSON.parse(result.stdout));
+    } catch (e) {
+      const why = e instanceof ShapeError ? e.message : "not JSON";
+      return void this.announce({ kind: "failed", code: EXIT.OK, message: `bridgewatch log --json printed something unexpected (${why}).` }, config);
+    }
+    const header = [`# ${name ?? "job"}: ${url}`, ...(tail.truncated ? ["# The log is long; this is its end."] : []), ...(tail.lines.length === 0 ? ["# The log is empty."] : []), ""];
+    const doc = await vscode.workspace.openTextDocument({ language: "log", content: [...header, ...tail.lines].join("\n") + "\n" });
+    await vscode.window.showTextDocument(doc, { preview: true });
+  }
+
+  /** The commit to wait for: HEAD of the folder in front, from the git extension or git. */
+  private async headSha(folder: vscode.WorkspaceFolder): Promise<string | null> {
+    type Repo = { rootUri: vscode.Uri; state: { HEAD?: { commit?: string } } };
+    type GitApi = { getRepository(uri: vscode.Uri): Repo | null };
+    const git = vscode.extensions.getExtension<{ getAPI(v: 1): GitApi }>("vscode.git");
+    if (git !== undefined) {
+      try {
+        const api = (git.isActive ? git.exports : await git.activate()).getAPI(1);
+        const commit = api.getRepository(folder.uri)?.state.HEAD?.commit;
+        if (commit !== undefined && SHA.test(commit)) return commit;
+      } catch (e) {
+        this.output.warn(`the git extension did not answer: ${(e as Error).message}`);
+      }
+    }
+    try {
+      const r = await this.run("git", ["-C", folder.uri.fsPath, "rev-parse", "--verify", "HEAD"]).done;
+      const sha = r.stdout.trim().toLowerCase();
+      return r.code === 0 && SHA.test(sha) ? sha : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async pickFolder(): Promise<vscode.WorkspaceFolder | undefined> {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const active = vscode.window.activeTextEditor?.document.uri;
+    const front = active === undefined ? undefined : vscode.workspace.getWorkspaceFolder(active);
+    if (front !== undefined) return front;
+    if (folders.length <= 1) return folders[0];
+    return vscode.window.showWorkspaceFolderPick({ placeHolder: "Wait for the commit checked out in which folder?" });
+  }
+
+  async waitForHead(): Promise<void> {
+    if (!vscode.workspace.isTrusted) {
+      void vscode.window.showWarningMessage("Wait for This Commit reads the workspace's git repository, so it is off until you trust this workspace.");
+      return;
+    }
+    const folder = await this.pickFolder();
+    if (folder === undefined) {
+      void vscode.window.showInformationMessage("Open a folder with a git repository to wait for its commit.");
+      return;
+    }
+    const sha = await this.headSha(folder);
+    if (sha === null) {
+      void vscode.window.showWarningMessage(`${folder.name} has no git commit to wait for.`);
+      return;
+    }
+    let watch: string | undefined;
+    // The watches offered are the snapshot's, so the wait runs with the config it came from.
+    const setting = this.snapshot === null ? settings().configPath.trim() : this.snapshotSetting;
+    const candidates = this.snapshot === null ? [] : waitCandidates(this.snapshot);
+    if (candidates.length > 0) {
+      watch = await vscode.window.showQuickPick(candidates, { placeHolder: `Which watch carries ${sha.slice(0, 7)}?` });
+      if (watch === undefined) return;
+    }
+    const file = await this.resolve();
+    if (file === null) return this.onProblem(missing());
+    const args = withConfig({ ...settings(), configPath: setting }, ["wait", "--sha", sha, "--json", ...(watch === undefined ? [] : ["--watch", watch])]);
+    const config = this.configFor(setting);
+    let cancelled = false;
+    let result;
+    try {
+      result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Bridgewatch: waiting for ${sha.slice(0, 7)}`, cancellable: true },
+        (progress, token) => {
+          const run = this.run(file, args);
+          run.onStderr = (text) => {
+            for (const line of messageLines(text)) {
+              const clean = redact(line);
+              this.output.info(`wait: ${clean}`);
+              progress.report({ message: clean.replace(/^waiting: /, "") });
+            }
+          };
+          token.onCancellationRequested(() => {
+            cancelled = true;
+            // SIGINT is the CLI's own "stop waiting": it exits 3 with nothing on stdout.
+            run.child.kill("SIGINT");
+          });
+          return run.done;
+        },
+      );
+    } catch (e) {
+      return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
+    }
+    // Deactivated mid-wait: the window is going away, so say nothing.
+    if (this.disposed) return;
+    if (cancelled) {
+      void vscode.window.showInformationMessage(`Stopped waiting for ${sha.slice(0, 7)}.`);
+      return;
+    }
+    let parsed: WaitResult | null = null;
+    try {
+      parsed = waitResult(JSON.parse(result.stdout));
+    } catch {
+      parsed = null;
+    }
+    if (parsed === null) {
+      const p = classifyExit(result.code, result.stderr);
+      return void this.announce(p.kind === "failed" ? { ...p, message: `Wait for This Commit: ${p.message}` } : p, config);
+    }
+    const signIn = parsed.reason === null ? null : signInProblem(parsed.reason);
+    if (signIn !== null) return void this.announce(signIn, config);
+    await this.showWait(parsed, setting);
+  }
+
+  private async showWait(r: WaitResult, setting: string): Promise<void> {
+    const { severity, text } = describeWait(r);
+    const first = r.pipeline === null ? undefined : firstFailure(r.pipeline);
+    const log = first === undefined ? null : first.job.web_url;
+    const page = r.pipeline === null ? null : r.pipeline.web_url;
+    const show = severity === "error" ? vscode.window.showErrorMessage : severity === "warning" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+    return offer(show, `Bridgewatch: ${text}`, [
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name, setting)] as [string, () => unknown]]),
+      ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
+    ]);
+  }
+}

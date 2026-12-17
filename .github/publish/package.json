@@ -1,0 +1,13 @@
+{
+  "name": "bridgewatch-release-publish",
+  "private": true,
+  "description": "The CLIs that package and publish the VS Code extension (editors/vscode): ci.yml's vscode job packages it, release.yml's marketplace and openvsx jobs publish it. Pinned through this lockfile.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@vscode/vsce": "4.1.1",
+    "ovsx": "1.4.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.12"
+  }
+}

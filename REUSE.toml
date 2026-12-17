@@ -18,6 +18,7 @@ path = [
   "NOTICE",
   "about.hbs",
   "crates/*/tests/fixtures/**",
+  "editors/vscode/test/fixtures/**",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Distronode Corporation"

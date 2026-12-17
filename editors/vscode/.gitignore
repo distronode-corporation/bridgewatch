@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Distronode Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Build output: the bundle (dist/ is ignored repository-wide), the copies of the
+# repository's licence files and changelog, the packaged extension, coverage, and the
+# VS Code builds the smoke test downloads.
+/LICENSE
+/NOTICE
+/CHANGELOG.md
+*.vsix
+/coverage/
+/.vscode-test/
