@@ -231,10 +231,11 @@ compares a floor with its previous value.
 
 Rust dependencies are locked in `Cargo.lock` and the frontend's, the VS Code extension's and the
 npm publisher's in their `package-lock.json` files (CI builds with `--locked` and `npm ci`).
-Dependabot proposes Cargo, npm and GitHub Actions updates weekly, once a release is 7 days old. On
-every pull request cargo-deny checks advisories, licences and sources against `deny.toml`, and
-GitHub's dependency review runs; `audit.yml` also runs `npm audit`. Choosing, pinning and tracking
-a dependency follows the organization's
+Dependabot proposes Cargo, npm and GitHub Actions updates weekly, once a release is 7 days old (a
+security update comes as soon as its advisory lands). On every pull request cargo-deny checks
+advisories, licences and sources against `deny.toml`, and GitHub's dependency review runs;
+`audit.yml` also runs `npm audit`. Choosing, pinning and tracking a dependency follows the
+organization's
 [dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
 
 ## Commits and pull requests
@@ -244,9 +245,9 @@ not just what. The diff already says what. A good message names the thing that w
 wrong, the evidence, and what would have caught it.
 
 Pull requests run `.github/workflows/ci.yml`, and every job of it that runs must be green.
-The `main` ruleset requires ten checks to pass before a merge: nine of those jobs (the three
-`rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor` and `dependency-review`) and
-`review-threads`, from its own workflow. The other `ci.yml` jobs (`coverage`, `repeatable`,
+The `main` ruleset requires eleven checks to pass before a merge: nine of those jobs (the three
+`rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor` and `dependency-review`),
+`review-threads` and `dco`, each from its own workflow. The other `ci.yml` jobs (`coverage`, `repeatable`,
 the three `cli` legs, `npm-rehearsal`, `vscode` and the four `launcher` legs) run on every pull request
 but are not required checks yet, so the reviewer checks them. Docs change in the same pull request as
 the behaviour they describe (see [Docs](#docs)).
@@ -255,12 +256,15 @@ By contributing you agree that your contribution is licensed under the Apache Li
 section 5 of the licence provides. There is no CLA.
 
 Every commit carries a [Developer Certificate of Origin](https://developercertificate.org/)
-sign-off: a `Signed-off-by:` line naming the commit's author, which `git commit -s` adds. It
-certifies that you wrote the change, or otherwise have the right to submit it under the project's
-licence. The `dco` check fails a pull request with a commit that lacks one; add it with
-`git commit --amend --no-edit -s` for the last commit, or `git rebase --signoff origin/main` for
-several, then `git push --force-with-lease`. Dependabot's commits in its own pull requests are
-exempt. The organization's
+sign-off: a `Signed-off-by:` line naming the commit's author, which `git commit -s` adds from
+your git `user.name` and `user.email`, so those must be the commit author's; a commit someone
+else wrote needs their sign-off, not yours. It certifies that you wrote the change, or otherwise
+have the right to submit it under the project's licence. The `dco` check fails a pull request
+with a commit that lacks one; add it with `git commit --amend --no-edit -s` for the last commit,
+or, on a branch with no merge commits, `git rebase --signoff origin/main` for several (a rebase
+drops merge commits, and any change made inside one), then `git push --force-with-lease`.
+Dependabot's commits in its own pull requests are exempt, and so is a merge commit that only
+joins its parents, as GitHub's "Update branch" makes. The organization's
 [CONTRIBUTING.md](https://github.com/distronode-corporation/.github/blob/main/CONTRIBUTING.md#sign-off-developer-certificate-of-origin)
 has the details.
 

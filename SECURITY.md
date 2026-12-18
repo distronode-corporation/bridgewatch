@@ -23,10 +23,12 @@ project with no paid bug bounty; what you get is credit for the report, if you w
 2. **Assessment** within 7 days, against this file and [SECURITY-MODEL.md](SECURITY-MODEL.md):
    whether it is in [scope](#scope), how bad it is, and which versions it affects. You are
    kept informed in the private advisory or by email, and told if it is not accepted and why.
-3. **Fix or mitigation** within 30 days of the report, for a confirmed vulnerability:
-   developed privately while the report is undisclosed, with a test that fails without it, and
-   released as a new version. Only the latest release is supported (see below), so a fix goes
-   into a new release rather than being backported.
+3. **Fix or mitigation** within 30 days of the report, for a confirmed vulnerability: a fix
+   is developed privately while the report is undisclosed, with a test that fails without it,
+   and released as a new version. Only the latest release is supported (see below), so a fix
+   goes into a new release rather than being backported. Where a fix needs longer, a
+   mitigation (a configuration change, a workaround or published guidance) is published within
+   the 30 days and you are told when the fix will follow.
 4. **Disclosure**: once the fix is released, a GitHub security advisory for this
    repository and an entry in [CHANGELOG.md](CHANGELOG.md).
 5. **Credit**: the reporter is named in the advisory and in the changelog entry, unless
