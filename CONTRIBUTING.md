@@ -227,6 +227,16 @@ right side runs only when a typed value is null (`vitest.svelte-generated.ts`;
 request; lowering one needs a reason stated in review. That is a review rule: no tool
 compares a floor with its previous value.
 
+## Dependencies
+
+Rust dependencies are locked in `Cargo.lock` and the frontend's, the VS Code extension's and the
+npm publisher's in their `package-lock.json` files (CI builds with `--locked` and `npm ci`).
+Dependabot proposes Cargo, npm and GitHub Actions updates weekly, once a release is 7 days old. On
+every pull request cargo-deny checks advisories, licences and sources against `deny.toml`, and
+GitHub's dependency review runs; `audit.yml` also runs `npm audit`. Choosing, pinning and tracking
+a dependency follows the organization's
+[dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
+
 ## Commits and pull requests
 
 Conventional Commits are not required. What is required is that the message says **why**,
@@ -241,8 +251,18 @@ the three `cli` legs, `npm-rehearsal`, `vscode` and the four `launcher` legs) ru
 but are not required checks yet, so the reviewer checks them. Docs change in the same pull request as
 the behaviour they describe (see [Docs](#docs)).
 
-By contributing you agree that your contribution is licensed under the Apache License
-2.0, as section 5 of the licence provides. There is no CLA and no sign-off requirement.
+By contributing you agree that your contribution is licensed under the Apache License 2.0, as
+section 5 of the licence provides. There is no CLA.
+
+Every commit carries a [Developer Certificate of Origin](https://developercertificate.org/)
+sign-off: a `Signed-off-by:` line naming the commit's author, which `git commit -s` adds. It
+certifies that you wrote the change, or otherwise have the right to submit it under the project's
+licence. The `dco` check fails a pull request with a commit that lacks one; add it with
+`git commit --amend --no-edit -s` for the last commit, or `git rebase --signoff origin/main` for
+several, then `git push --force-with-lease`. Dependabot's commits in its own pull requests are
+exempt. The organization's
+[CONTRIBUTING.md](https://github.com/distronode-corporation/.github/blob/main/CONTRIBUTING.md#sign-off-developer-certificate-of-origin)
+has the details.
 
 How a change is reviewed and accepted, who holds which role, and how a release is made is
 in [GOVERNANCE.md](GOVERNANCE.md).

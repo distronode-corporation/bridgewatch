@@ -13,18 +13,20 @@ Include what you did, what happened, and what you expected. A proof of concept i
 but not required. Never include a real token; if a token is part of the problem, say where
 it appeared, not what it was.
 
-Expect an acknowledgement within a few working days. This is a small project with no paid
-bug bounty; what you get is credit for the report, if you want it.
+Expect an acknowledgement within 2 working days, an assessment within 7 days, and for a
+confirmed vulnerability a fix or a mitigation within 30 days of the report. This is a small
+project with no paid bug bounty; what you get is credit for the report, if you want it.
 
 ### How a report is handled
 
-1. **Acknowledgement** within a few working days, in the private advisory or by email.
-2. **Assessment** against this file and [SECURITY-MODEL.md](SECURITY-MODEL.md): whether it
-   is in [scope](#scope), how bad it is, and which versions it affects. You are kept
-   informed in the private advisory or by email, and told if it is not accepted and why.
-3. **Fix**, developed privately while the report is undisclosed, with a test that fails
-   without it, and released as a new version. Only the latest release is supported (see
-   below), so a fix goes into a new release rather than being backported.
+1. **Acknowledgement** within 2 working days, in the private advisory or by email.
+2. **Assessment** within 7 days, against this file and [SECURITY-MODEL.md](SECURITY-MODEL.md):
+   whether it is in [scope](#scope), how bad it is, and which versions it affects. You are
+   kept informed in the private advisory or by email, and told if it is not accepted and why.
+3. **Fix or mitigation** within 30 days of the report, for a confirmed vulnerability:
+   developed privately while the report is undisclosed, with a test that fails without it, and
+   released as a new version. Only the latest release is supported (see below), so a fix goes
+   into a new release rather than being backported.
 4. **Disclosure**: once the fix is released, a GitHub security advisory for this
    repository and an entry in [CHANGELOG.md](CHANGELOG.md).
 5. **Credit**: the reporter is named in the advisory and in the changelog entry, unless
