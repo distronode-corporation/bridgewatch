@@ -15,9 +15,17 @@ does nothing else.
 
 1. Install the CLI and set up a watch: [Install](../README.md#install) and the
    [quick start](../README.md#quick-start). `bridgewatch check` should print a verdict.
-2. Install the extension. Once a release publishes it, it is **Bridgewatch** (publisher
-   `distronode`) on the Visual Studio Marketplace, and on Open VSX for VSCodium and other
-   editors built on VS Code. Until then, build it from this repository: `npm ci` and
+2. Install the extension. From 2.3.0 it is
+   [**Bridgewatch**](https://marketplace.visualstudio.com/items?itemName=distronode.bridgewatch)
+   (publisher `distronode`) on the Visual Studio Marketplace: search for Bridgewatch in the
+   Extensions view, or run
+
+   ```
+   code --install-extension distronode.bridgewatch
+   ```
+
+   Keep it at the same version as the CLI. It is not on Open VSX yet, so for VSCodium and
+   other editors built on VS Code, build it from this repository: `npm ci` and
    `npm run package` in `editors/vscode/` (the second needs `npm ci --ignore-scripts` in
    `.github/publish/` first), then **Extensions: Install from VSIX...** with the
    `bridgewatch-<version>.vsix` it writes.

@@ -25,6 +25,11 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 - **Bridgewatch: Wait for This Commit.** Takes the commit checked out in your workspace and
   waits for its pipeline to reach a verdict, in a notification you can cancel.
 
+## Install
+
+Search for Bridgewatch in the Extensions view, or run
+`code --install-extension distronode.bridgewatch`. Then install the CLI as below.
+
 ## Requirements
 
 - macOS or Linux. On Windows the extension says it is not supported yet and does nothing
