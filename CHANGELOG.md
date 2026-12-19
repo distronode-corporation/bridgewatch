@@ -13,6 +13,18 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-18
+
+bridgewatch 2.3 brings the verdict into VS Code. Bridgewatch for VS Code (preview) runs the
+CLI you already use, with its configuration and sign-in, and shows the primary watch's
+verdict in the status bar, the watches and their bridges in a side view, and a failure's
+first failing line in a notification. It is on the Visual Studio Marketplace as
+`distronode.bridgewatch`, released at the same version as the CLI. Underneath, date and time
+handling moves off the unmaintained chrono onto jiff, the app moves to Tauri 2.13 (building
+from source now needs Rust 1.92), the popover on Linux has one scrollbar again, and two
+setup wizard bugs are fixed. Nothing in 2.3 changes a stored config or `check --json`; the
+one breaking change is to `bridgewatch-core`'s Rust API, for anyone building on the library.
+
 ### Added
 
 - **Bridgewatch for VS Code (preview).** A new extension in `editors/vscode/` that wraps the
@@ -22,9 +34,25 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   **Open Log**, and **Bridgewatch: Wait for This Commit**, which waits on the workspace's
   checked-out commit in a notification you can cancel. It says what to do when the CLI is
   missing or an account needs signing in again. macOS and Linux; on Windows it says it is
-  not supported yet. See [VS Code](docs/vscode.md). The release workflow can publish it to
-  the Visual Studio Marketplace and Open VSX with short-lived OIDC credentials (no stored
-  token); each is off until its trusted publisher is set up.
+  not supported yet. Install it from the Extensions view or with
+  `code --install-extension distronode.bridgewatch`, and see [VS Code](docs/vscode.md).
+  The release workflow publishes it to the Visual Studio Marketplace by trusted publishing,
+  with short-lived OIDC credentials and no stored token (#174). It is not on Open VSX yet:
+  that job stays off until its trusted publisher is set up, so in VSCodium and other
+  editors built on VS Code, install the `.vsix` built from this repository.
+- **Licensing information on every file.** Every source file carries an SPDX licence and
+  copyright header, `REUSE.toml` covers the files that cannot take a comment, the licence
+  texts are in `LICENSES/`, and CI runs `reuse lint` on every pull request (#126).
+- **A desktop end-to-end run of the real app.** `tools/real-device/linux/e2e.sh` drives the
+  real app on the Linux harness's private display, bus and keyring: the tray item and its
+  menu, the tray glyph changing from failed to passed, the global shortcut, the popover,
+  pause and resume, Settings and Quit. CI's coverage job runs it on an instrumented build
+  (#164).
+- **Governance, roadmap and published coverage.** `GOVERNANCE.md` says who decides what and
+  how a release is made, `ROADMAP.md` what is planned and what is not, and
+  [docs/coverage.md](docs/coverage.md) the measured coverage and how to reproduce it. A new
+  CI job builds the Linux CLI and the frontend bundle twice and checks the bytes match
+  (#105, #108, #118).
 
 ### Breaking
 
@@ -39,7 +67,7 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `@tauri-apps/cli` packages had moved to 2.13 while the Rust crates stayed on 2.12, and the
   Tauri CLI refuses to build when the two disagree on the minor version. The Rust side is on
   Tauri 2.13 now (tauri 2.13.1, tauri-build 2.8.1), which needs Rust 1.92, so building from
-  source now needs Rust 1.92 or newer (was 1.90).
+  source now needs Rust 1.92 or newer (was 1.90) (#166).
 - **Off chrono, onto jiff.** `chrono` is unmaintained (RUSTSEC-2026-0543), so date and time
   handling in the core, the command line and the app now uses jiff's types (`Timestamp` for
   instants, `SignedDuration` for spans): the API's RFC 3339 times, the ages and durations,
@@ -49,6 +77,12 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `check --json` and the popover read as before, and a snapshot written by 2.2.0 still
   reads. Its durations measure the gap between two instants, so a hostile timestamp or
   window can no longer overflow the arithmetic. chrono is no longer built (#106).
+- **Dependency updates.** notify 9.0.0, which the app uses to watch the config file, and
+  which brings in xxhash-rust (BSL-1.0, accepted for that crate alone; its licence text is
+  in the bundled third-party licences); jiff 1.1.1, rustls 0.23.48, keyring-core 1.1.0 and
+  serde 1.0.230; in the frontend, @lucide/svelte 1.89.0, bits-ui 2.24.0, Svelte 5.60.2,
+  Tailwind CSS 4.3.5, Vite 8.4.2 and other patch and minor updates; for the tests only,
+  Vitest 5.1.2.
 
 ### Fixed
 
@@ -57,10 +91,21 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   fit its content, so the page itself scrolled as well as the job list: a second scrollbar,
   and the header scrolled out of view. The popover now fills its window by percentages and its
   page never scrolls; only the list does (#119).
+- **A fast double click in the setup wizard sends one request.** Finish and the one-click
+  setup took their busy flag only after their first wait, so a second click in that window
+  sent a second save, or a second round of deploy-job reads. Both now take it before
+  anything else (#128).
+- **A wizard re-run keeps a config's own keyring item.** Detecting glab's or gh's token
+  replaced any CLI-mode token source with the item it found, so a config whose token was
+  its own keyring item was saved with glab's or gh's instead. The detected item is now
+  adopted only when no source is set, or when the source is one an earlier detection gave.
+  A config's own item is used only for its own instance: while the form names another
+  instance it is dropped, so Test connection never sends it to another host, and it comes
+  back on the file's instance (#130).
 - **A repeated Settings notice is read out.** Settings cleared its notice and wrote the
   new text in the same task, and the WebKit web views on macOS and Linux can merge the two
   into no announcement at all, so the same notice twice in a row could go unread. The text now lands 100 ms
-  after the clear.
+  after the clear (#113).
 
 ### Security
 
@@ -71,10 +116,19 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   the client every other request uses (no redirects followed, the same user agent and
   timeout). Its proxy settings change to match too: `HTTPS_PROXY` or `ALL_PROXY` is
   used for the report and `NO_PROXY` is honoured, while `HTTP_PROXY` alone, which the
-  SDK's client also used for https, is no longer used for it.
+  SDK's client also used for https, is no longer used for it (#112).
 - serde_json 1.0.157, which fixes RUSTSEC-2026-0649 (a `RawValue` deserialized from a map skipped
   JSON validation), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the
-  stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a non-UTF-8 error message).
+  stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a non-UTF-8 error message)
+  (#157).
+- url 2.5.9, for RUSTSEC-2026-0592: a stack overflow in `Url::origin` (#121).
+- cookie 0.18.3, for RUSTSEC-2026-0594: private cookie nonces could repeat across a
+  process fork. cookie is not a direct dependency; it arrives through Tauri. The same
+  change moves off two yanked crates, async-executor 1.14.1 and yoke-derive 0.8.4 (#122).
+- quinn-proto 0.11.19 and quinn-udp 0.5.16 in Cargo.lock, for RUSTSEC-2026-0523, -0524 and
+  -0538, three QUIC denial-of-service advisories. Neither crate is built: they sit behind
+  reqwest's optional HTTP/3 support, which nothing here turns on, but audits read the lock
+  file (#118).
 
 ## [2.2.0] - 2026-11-19
 
@@ -1034,7 +1088,8 @@ per-workflow status dot other monitors already show.
   `glab:<host>:token` naming, which has not been checked against a live install.
 - Windows is not targeted.
 
-[Unreleased]: https://github.com/distronode-corporation/bridgewatch/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/distronode-corporation/bridgewatch/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/distronode-corporation/bridgewatch/compare/v1.3.0...v2.0.0

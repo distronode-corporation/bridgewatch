@@ -2,7 +2,7 @@
   "name": "bridgewatch",
   "displayName": "Bridgewatch",
   "description": "Did your push deploy? The bridgewatch verdict for GitLab CI and GitHub Actions in the status bar, through the bridgewatch CLI you already use.",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "publisher": "distronode",
   "icon": "media/icon.png",
   "preview": true,
