@@ -193,7 +193,7 @@
     }
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/vscode": "1.95.0",
     "@vitest/coverage-v8": "5.1.2",
     "esbuild": "0.28.2",
