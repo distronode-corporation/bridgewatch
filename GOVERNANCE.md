@@ -35,8 +35,8 @@ What the repository enforces today:
   an approving review from the code owner, given after the most recent push (a new push
   dismisses an earlier approval); every review thread resolved; and the required checks
   passing on a branch that is up to date with `main`. The required checks are the three
-  `rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor`, `dependency-review` and
-  `review-threads`, and CodeQL must report no error and no security alert of high severity or
+  `rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor`, `dependency-review`,
+  `review-threads` and `dco`, and CodeQL must report no error and no security alert of high severity or
   above. The ruleset refuses force pushes and deletion of `main`, keeps its history linear,
   and allows squash or rebase merges only. One team in the organization, whose only member is
   the maintainer, can bypass it, and GitHub records each bypass in the ruleset's history.

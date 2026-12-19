@@ -227,6 +227,17 @@ right side runs only when a typed value is null (`vitest.svelte-generated.ts`;
 request; lowering one needs a reason stated in review. That is a review rule: no tool
 compares a floor with its previous value.
 
+## Dependencies
+
+Rust dependencies are locked in `Cargo.lock` and the frontend's, the VS Code extension's and the
+npm publisher's in their `package-lock.json` files (CI builds with `--locked` and `npm ci`).
+Dependabot proposes Cargo, npm and GitHub Actions updates weekly, once a release is 7 days old (a
+security update skips that wait once a fixed version exists). On every pull request cargo-deny
+checks advisories, licences and sources against `deny.toml`, and GitHub's dependency review runs;
+`audit.yml` also runs `npm audit`. Choosing, pinning and tracking a dependency follows the
+organization's
+[dependency policy](https://github.com/distronode-corporation/.github/blob/main/GOVERNANCE.md#dependencies).
+
 ## Commits and pull requests
 
 Conventional Commits are not required. What is required is that the message says **why**,
@@ -234,15 +245,37 @@ not just what. The diff already says what. A good message names the thing that w
 wrong, the evidence, and what would have caught it.
 
 Pull requests run `.github/workflows/ci.yml`, and every job of it that runs must be green.
-The `main` ruleset requires ten checks to pass before a merge: nine of those jobs (the three
-`rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor` and `dependency-review`) and
-`review-threads`, from its own workflow. The other `ci.yml` jobs (`coverage`, `repeatable`,
+The `main` ruleset requires eleven checks to pass before a merge: nine of those jobs (the three
+`rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor` and `dependency-review`),
+`review-threads` and `dco`, each from its own workflow. The other `ci.yml` jobs (`coverage`, `repeatable`,
 the three `cli` legs, `npm-rehearsal`, `vscode` and the four `launcher` legs) run on every pull request
 but are not required checks yet, so the reviewer checks them. Docs change in the same pull request as
 the behaviour they describe (see [Docs](#docs)).
 
-By contributing you agree that your contribution is licensed under the Apache License
-2.0, as section 5 of the licence provides. There is no CLA and no sign-off requirement.
+By contributing you agree that your contribution is licensed under the Apache License 2.0, as
+section 5 of the licence provides. There is no CLA.
+
+Every commit carries a [Developer Certificate of Origin](https://developercertificate.org/)
+sign-off: a `Signed-off-by:` line that matches the commit author's name and email exactly,
+apart from letter case. A plain `git commit -s` writes one from your git `user.name` and
+`user.email`, so it matches when those are the author's; when they differ, the `dco` check
+fails. A commit someone else wrote needs their sign-off, not yours. It certifies that you wrote
+the change, or otherwise have the right to submit it under the project's licence. The `dco`
+check fails a pull request with a commit that lacks one; to fix your own commits, set
+`user.name` and `user.email` to yours and run
+`git commit --amend --no-edit --allow-empty -s --reset-author` for the last commit, when it is
+the only one without a sign-off, or, when every commit on the branch is yours and none is a
+merge, fix them all, where `<base>` is the base commit the failed check prints: run
+`git fetch https://github.com/distronode-corporation/bridgewatch.git <base>` (with
+`--unshallow` after `fetch` if your clone is shallow), then
+`git rebase --reapply-cherry-picks --empty=keep --exec 'git commit --amend --no-edit --allow-empty -s --reset-author' <base>`
+(it keeps a commit even when its patch is already upstream, resets the author of every commit
+it replays, and drops merge commits with any change made inside one), then
+`git push --force-with-lease`. Dependabot's commits in its own
+pull requests are exempt, and so is a merge commit that only joins its parents, as GitHub's
+"Update branch" makes. The organization's
+[CONTRIBUTING.md](https://github.com/distronode-corporation/.github/blob/main/CONTRIBUTING.md#sign-off-developer-certificate-of-origin)
+has the details.
 
 How a change is reviewed and accepted, who holds which role, and how a release is made is
 in [GOVERNANCE.md](GOVERNANCE.md).
