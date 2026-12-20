@@ -49,6 +49,7 @@
 //! weights ([`StyleSpan`], from the SGR escapes only). Neither changes a byte
 //! of `lines`.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -344,7 +345,12 @@ fn clean_full(
         let marker = !marks.is_empty();
         let line = SECTION.replace_all(raw, "");
         let line = match line.rfind('\r') {
-            Some(i) => &line[i + 1..],
+            Some(i) => {
+                // The text before the last `\r` is overwritten, but a terminal
+                // still took its escapes: what it set styles what follows.
+                strip_escapes(&line[..i], &mut style);
+                &line[i + 1..]
+            }
             None => &line[..],
         };
         let mut built = strip_escapes(line, &mut style);
@@ -367,10 +373,16 @@ fn clean_full(
                 sections.close(name, out.len());
             }
         }
+        // A GitLab continuation is joined onto the line before, so a section
+        // its header opens starts there; a marker alone opens at the next line.
+        let first = match continues && !built.text.trim().is_empty() {
+            true => out.len().saturating_sub(1),
+            false => out.len(),
+        };
         for (start, name) in &marks {
             if *start {
                 let title = built.text.trim();
-                sections.open(name, if title.is_empty() { name } else { title }, out.len());
+                sections.open(name, if title.is_empty() { name } else { title }, first);
             }
         }
         if let Some(title) = group {
@@ -430,41 +442,63 @@ fn clean_full(
     }
 }
 
-/// Sections as the lines go by: open ones on a stack, closed ones listed.
+/// Sections as the lines go by: open ones on a stack, closed ones listed,
+/// each with the order it was opened in.
 #[derive(Default)]
 struct Sections {
-    open: Vec<(String, String, usize)>,
-    done: Vec<LogSection>,
+    open: Vec<(String, String, usize, usize)>,
+    /// How many sections are open under each marker, so an end with none
+    /// open is answered without searching the stack.
+    named: HashMap<String, usize>,
+    opened: usize,
+    done: Vec<(usize, LogSection)>,
 }
 
 impl Sections {
-    /// A section whose first line is the next one pushed, at `next`.
-    fn open(&mut self, marker: &str, name: &str, next: usize) {
-        self.open.push((marker.to_string(), name.to_string(), next));
+    /// A section whose first line is the one at `first`.
+    fn open(&mut self, marker: &str, name: &str, first: usize) {
+        *self.named.entry(marker.to_string()).or_default() += 1;
+        self.open
+            .push((marker.to_string(), name.to_string(), first, self.opened));
+        self.opened += 1;
     }
 
     /// GitLab's `section_end` for `marker`: it, and any opened inside it and
     /// not yet closed, end at the line before `next`. An end with no open
     /// section (its start was before what was read) closes nothing.
     fn close(&mut self, marker: &str, next: usize) {
-        if let Some(at) = self.open.iter().rposition(|(m, _, _)| m == marker) {
-            while self.open.len() > at {
-                self.close_last(next);
-            }
+        if self.named.get(marker).is_none_or(|n| *n == 0) {
+            return;
+        }
+        // One is open under `marker`, so it is found.
+        let at = self
+            .open
+            .iter()
+            .rposition(|(m, _, _, _)| m == marker)
+            .unwrap_or(self.open.len());
+        while self.open.len() > at {
+            self.close_last(next);
         }
     }
 
     /// GitHub's `##[endgroup]`: the innermost open section ends at the line
     /// before `next`. A section with no line is dropped.
     fn close_last(&mut self, next: usize) {
-        if let Some((_, name, start)) = self.open.pop()
-            && next > start
-        {
-            self.done.push(LogSection {
-                name,
-                start,
-                end: next - 1,
-            });
+        let Some((marker, name, start, order)) = self.open.pop() else {
+            return;
+        };
+        if let Some(n) = self.named.get_mut(&marker) {
+            *n -= 1;
+        }
+        if next > start {
+            self.done.push((
+                order,
+                LogSection {
+                    name,
+                    start,
+                    end: next - 1,
+                },
+            ));
         }
     }
 
@@ -474,17 +508,23 @@ impl Sections {
         while !self.open.is_empty() {
             self.close_last(len);
         }
-        let mut done: Vec<LogSection> = self
+        let mut done: Vec<(usize, LogSection)> = self
             .done
             .into_iter()
-            .filter(|s| s.start < len)
-            .map(|s| LogSection {
-                end: s.end.min(len - 1),
-                ..s
+            .filter(|(_, s)| s.start < len)
+            .map(|(order, s)| {
+                (
+                    order,
+                    LogSection {
+                        end: s.end.min(len - 1),
+                        ..s
+                    },
+                )
             })
             .collect();
-        done.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-        done
+        // Two sections over the same lines keep the one opened first outside.
+        done.sort_by(|(x, a), (y, b)| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(x.cmp(y)));
+        done.into_iter().map(|(_, s)| s).collect()
     }
 }
 

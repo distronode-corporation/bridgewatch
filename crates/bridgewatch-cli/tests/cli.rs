@@ -2208,6 +2208,24 @@ fn cancel_and_retry_failed_refuse_in_order_before_any_token() {
             stderr(&out)
         );
     }
+    // A pipeline's page on the host of two accounts asks which, rather than
+    // saying it is not a job's page.
+    let two = dir.write(
+        "two.toml",
+        "[accounts.gl]\nactions = true\ntoken = { env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }\n\n\
+         [accounts.gl2]\nactions = true\ntoken = { env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }\n\n\
+         [[watches]]\nid = \"w\"\naccount = \"gl\"\nproject = \"acme-corp/monorepo\"\n",
+    );
+    let out = run(bin()
+        .arg("--config")
+        .arg(&two)
+        .args(["cancel", "--yes", gitlab_pipeline]));
+    assert_eq!(code(&out), 64, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("more than one account (gl, gl2); name one with --account"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]

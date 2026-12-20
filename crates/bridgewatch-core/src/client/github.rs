@@ -20,6 +20,7 @@
 //! | `Job.*` | the run's `/jobs`, `filter=latest` |
 //! | `Job.stage` | the caller of a `caller / callee` job name, else none |
 //! | `Job.allow_failure` | always `false`: the API has no such field |
+//! | `Job.steps` | the job's `steps`; GitLab jobs have none |
 //! | `Bridge` | **none.** A run has no trigger jobs |
 //!
 //! ⛔ [`CiClient::pipeline_bridges`] therefore answers with an empty list and

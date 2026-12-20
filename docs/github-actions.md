@@ -202,10 +202,10 @@ entry that `workflow` rules out, and about `expect` with an empty `sources`.
 ## Steps
 
 GitHub reports each job's steps, which GitLab has no twin for. A job's entry in
-`check --json` and `watch --json` carries them as `steps`, a list of `{"number", "name",
-"status", "conclusion", "started_at", "completed_at"}` in GitHub's own words (`status` is
-`queued`, `in_progress` or `completed`; `conclusion` is `success`, `failure`, `skipped`,
-`cancelled` and so on, `null` until it completes). A job that reported no steps, and every
+`check --json` and `watch --json` carries them as `steps`, a list of objects with the keys
+`number`, `name`, `status`, `conclusion`, `started_at` and `completed_at`, in GitHub's own
+words (`status` is `queued`, `in_progress` or `completed`; `conclusion` is `success`,
+`failure`, `skipped`, `cancelled` and so on, `null` until it completes). A job that reported no steps, and every
 GitLab job, has no `steps` key, so their JSON is the same as before. The VS Code extension
 shows them under the job; see [Steps](vscode.md#github-steps).
 

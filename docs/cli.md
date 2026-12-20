@@ -130,9 +130,10 @@ a usage error.
 **`cancel`** and **`retry --failed`** are writes with the same rules. `cancel` takes a
 job's page URL or a pipeline's: `https://<host>/<group>/<project>/-/pipelines/<id>` on
 GitLab, `https://github.com/<owner>/<repo>/actions/runs/<run>` (with or without
-`/attempts/<n>`) on GitHub. GitLab cancels the one job. GitHub cancels workflow runs, not
-jobs, so `cancel` on a GitHub job's page cancels the job's whole run, and its question says
-so. `retry --failed` takes a pipeline's page URL and runs its failed jobs again: GitLab's
+`/attempts/<n>`) on GitHub. On a pipeline's page it cancels that pipeline (a GitHub
+workflow run). On a job's page, GitLab cancels that one job; GitHub cancels workflow runs,
+not jobs, so `cancel` on a GitHub job's page cancels the job's whole run, and its question
+says so. `retry --failed` takes a pipeline's page URL and runs its failed jobs again: GitLab's
 pipeline retry (its failed and canceled jobs), GitHub's re-run of failed jobs (and the jobs
 that need them) as a new attempt. Both act on the pipeline named and nothing else: a child
 pipeline behind one of its bridges is not canceled or retried with it, so act on a child
@@ -141,8 +142,12 @@ a usage error (64).
 
 `log` keeps the last 40 lines of the log's last 256 KiB. `--lines <n>` keeps the last
 `n` instead, reading 2 KiB of the log's end per line asked for (at least 256 KiB, at most
-4 MiB), and `--all` keeps every line of the last 4 MiB. Each log is read from its end only,
-and the one redirect rule for the log's host is the same either way. With `--json` it prints:
+4 MiB), and `--all` keeps every line of the last 4 MiB. These bound what is kept, not what
+is downloaded: GitLab is asked for only the log's end (`Range`), but GitHub's log store
+ignores that, so a GitHub log is downloaded whole and only its end is kept. The one
+redirect rule for the log's host is the same either way. Each line is cut after 500
+characters, so a line longer than that ends early in every view, `--all` and a saved VS
+Code log included. With `--json` it prints:
 
 ```
 {"lines": [...], "truncated": false,

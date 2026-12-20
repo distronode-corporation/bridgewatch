@@ -8,9 +8,10 @@
 //! The setup wizard adds four more, also `GET`: `/user`,
 //! `/personal_access_tokens/self`, `/projects` and `/projects/{project}`.
 //! On demand only, never polled: one job's log (`GET .../jobs/{id}/trace`),
-//! and the two writes, `POST .../jobs/{id}/retry` and `POST .../jobs/{id}/play`,
-//! which are refused before they are sent unless the account has
-//! `actions = true`.
+//! and the five writes, `POST .../jobs/{id}/retry`, `.../jobs/{id}/play` and
+//! `.../jobs/{id}/cancel`, and `POST .../pipelines/{id}/cancel` and
+//! `.../pipelines/{id}/retry`, which are refused before they are sent unless
+//! the account has `actions = true`.
 //! Pagination follows `x-next-page`, which is the only paging header GitLab
 //! guarantees for these collections.
 //!

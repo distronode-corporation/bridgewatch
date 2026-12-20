@@ -244,6 +244,67 @@ fn every_sgr_form_read_and_runs_merged_only_where_the_style_is_the_same() {
 }
 
 #[test]
+fn a_style_set_before_a_carriage_return_overwrite_styles_what_follows_it() {
+    // A progress bar: red and bold set, the line overwritten twice, the reset
+    // only in the last text.
+    let log = styled(
+        "\x1b[31;1mfetch 10%\rfetch 50%\rfetch done\x1b[0m ok\nplain\n",
+        Provider::Gitlab,
+    );
+    assert_eq!(log.lines, ["fetch done ok", "plain"]);
+    let styles = log.styles.expect("styles were asked for");
+    assert_eq!(styles[0], [bold(fg("red", span(0, 10)))]);
+    assert!(styles[1].is_empty());
+
+    // A reset before the `\r` on a later line clears what an earlier one set.
+    let log = styled("\x1b[31mred\n\x1b[0mold\rplain\nnext\n", Provider::Gitlab);
+    assert_eq!(log.lines, ["red", "plain", "next"]);
+    let styles = log.styles.expect("styles were asked for");
+    assert_eq!(styles[0], [fg("red", span(0, 3))]);
+    assert!(styles[1].is_empty() && styles[2].is_empty());
+}
+
+#[test]
+fn a_section_a_continued_header_opens_starts_on_the_line_it_joins() {
+    let body = "2026-09-26T12:00:00.123456Z 01O prefix\n\
+                2026-09-26T12:00:00.123456Z 01O+ section_start:1:s\r\x1b[0KTitle\n\
+                2026-09-26T12:00:00.123456Z 01O body\n\
+                2026-09-26T12:00:00.123456Z 01O section_end:2:s\r\x1b[0K\n";
+    let tail = LogTail::from_view(body, Provider::Gitlab, false, &LogView::all());
+    assert_eq!(tail.lines, ["prefixTitle", "body"]);
+    assert_eq!(tail.sections, [section("Title", 0, 1)]);
+}
+
+#[test]
+fn sections_over_the_same_lines_keep_the_one_opened_first_outside() {
+    let body = "section_start:1:outer\r\x1b[0K\n\
+                section_start:2:inner\r\x1b[0K\n\
+                x\ny\n\
+                section_end:3:outer\r\x1b[0K\n";
+    let tail = LogTail::from_view(body, Provider::Gitlab, false, &LogView::all());
+    assert_eq!(
+        tail.sections,
+        [section("outer", 0, 1), section("inner", 0, 1)]
+    );
+}
+
+#[test]
+fn many_ends_with_no_open_section_are_answered_without_searching_the_stack() {
+    // Each end of a name never opened would otherwise scan every open start.
+    let n = 16_000;
+    let body = format!(
+        "{}x\n{}",
+        "section_start:1:open\r\x1b[0K\n".repeat(n),
+        "section_end:1:gone\r\x1b[0K\n".repeat(n)
+    );
+    let started = std::time::Instant::now();
+    let tail = LogTail::from_view(&body, Provider::Gitlab, false, &LogView::all());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(tail.lines, ["x"]);
+    assert_eq!(tail.sections.len(), n);
+}
+
+#[test]
 fn offsets_are_utf16_and_follow_a_cut_a_group_prefix_and_a_continued_line() {
     let wide = styled("\x1b[31m\u{1f600}a\x1b[0m b\n", Provider::Gitlab);
     assert_eq!(wide.styles.unwrap()[0], vec![fg("red", span(0, 3))]);

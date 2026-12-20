@@ -586,11 +586,33 @@ async fn cancel(config_args: &ConfigArgs, args: JobActionArgs) -> Outcome {
     start_logging(&loaded);
     let config = loaded.config;
     let account = args.account.as_deref();
-    if let Ok(target) = actions::locate_pipeline(&config, &args.url, account) {
-        return send_pipeline_action(&config, target, args.yes, PipelineAction::Cancel).await;
+    let pipeline = match actions::locate_pipeline(&config, &args.url, account) {
+        Ok(target) => {
+            return send_pipeline_action(&config, target, args.yes, PipelineAction::Cancel).await;
+        }
+        Err(e) => e,
+    };
+    match actions::locate(&config, &args.url, account) {
+        Ok(target) => send_job_action(&config, target, args.yes, JobAction::Cancel).await,
+        // Neither: say what is wrong with the kind of page the URL is, so a
+        // pipeline's page on two accounts' host asks for --account rather
+        // than saying it is not a job's page.
+        Err(job) => Err(Failure::new(
+            exit::USAGE,
+            if looks_like_pipeline_page(&args.url) {
+                pipeline
+            } else {
+                job
+            },
+        )),
     }
-    let target = locate_job(&config, &args.url, account)?;
-    send_job_action(&config, target, args.yes, JobAction::Cancel).await
+}
+
+/// Whether a URL's path has the shape of a pipeline's page rather than a
+/// job's: GitLab's `/-/pipelines/`, or GitHub's `/actions/runs/` without a
+/// `/job/` below it. For choosing which error to report only.
+fn looks_like_pipeline_page(url: &str) -> bool {
+    url.contains("/-/pipelines/") || (url.contains("/actions/runs/") && !url.contains("/job/"))
 }
 
 /// `bridgewatch retry --failed <pipeline-url>`.

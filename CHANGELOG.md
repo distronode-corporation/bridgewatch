@@ -13,12 +13,21 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Breaking
+
+- **`bridgewatch-core`'s Rust API**, for anyone building on the library (it is not
+  published to crates.io): `CiClient` gains `job_log` (which takes a `LogView`;
+  `job_log_tail` is now a provided method over it), `cancel_job`, `cancel_pipeline` and
+  `retry_pipeline`; `LogTail` gains the log's sections and styles, and `Job` gains `steps`.
+  The app and the command line are unaffected, and the JSON the CLI prints only gains keys
+  (#208, #212, #213).
+
 ### Added
 
 - **VS Code: every job, by stage, with its own icon.** The Watches view lists every job of
   a pipeline, grouped by stage in run order, each with its own icon (passed, running,
   failed, allowed to fail, manual, skipped, canceled) and how long it ran; a watch with
-  `jobs = "failures"` lists only the failures and gates, as the tray does. **Expand All**
+  `show.jobs = "failures"` lists only the failures and gates, as the tray does. **Expand All**
   opens everything; only the newest pipeline opens by itself (#201, #204).
 - **VS Code: how long a deploy has left.** A pipeline on its way to a deploy shows "about
   4m left" in the view and the status bar, from the watch's own history (#202).
@@ -44,7 +53,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   (and `--all`, up to the log's last 4 MiB) instead of only the last 40 lines, and `--json`
   adds the log's sections (GitLab's collapsible sections, GitHub's groups) and how many
   earlier lines were left out; `--styles` adds each line's colours, bold, italic and
-  underline. In VS Code a log tab reads the last 2000 lines (`bridgewatch.logLines`),
+  underline. Each line is still cut after 500 characters, in the output and in a saved
+  log alike. In VS Code a log tab reads the last 2000 lines (`bridgewatch.logLines`),
   folds its sections and lists them in the outline, shows its colours in the theme's
   terminal palette (`bridgewatch.logColours`), and has Refresh, Scroll to Bottom, Open in
   Browser and Save Log As on its title bar (#208, #211).
@@ -62,14 +72,6 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   steps, and VS Code lists them under the job: a failed job opens on its steps, names the
   failing one in its tooltip, and a click on a step opens the job's log at its section
   (#213).
-
-### Changed
-
-- **`bridgewatch-core`'s Rust API**, for anyone building on the library: `CiClient` gains
-  `job_log` (which takes a `LogView`; `job_log_tail` is now a provided method over it),
-  `cancel_job`, `cancel_pipeline` and `retry_pipeline`, `LogTail` gains the log's sections
-  and styles, and `Job` gains `steps`. The JSON the CLI
-  prints only gains keys (#208, #212, #213).
 
 ### Deprecated
 
