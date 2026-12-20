@@ -35,6 +35,8 @@ import {
   withConfig,
 } from "./cli";
 import {
+  type ConfigCheck,
+  type ConfigProblem,
   type FailedJob,
   type LogTail,
   type Notification,
@@ -43,6 +45,7 @@ import {
   type Snapshot,
   type WaitResult,
   type WatchView,
+  configCheck,
   findJob,
   findPipeline,
   firstFailure,
@@ -169,6 +172,23 @@ async function offer(show: Show, text: string, actions: [string, () => unknown][
 
 const openUrl = (url: string) => () => vscode.env.openExternal(vscode.Uri.parse(url));
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+type Placed = ConfigProblem & { line: number };
+
+/** A `config validate` problem where the CLI placed it: its 1-based line and column, 0-based here. */
+export function diagnostic(p: Placed): vscode.Diagnostic {
+  const line = Math.max(0, p.line - 1);
+  const column = Math.max(0, (p.column ?? 1) - 1);
+  const d = new vscode.Diagnostic(
+    new vscode.Range(line, column, line, column),
+    p.path === "" ? p.message : `${p.path}: ${p.message}`,
+    p.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
+  );
+  d.source = "bridgewatch";
+  return d;
+}
+
 /** Only web pages are opened, never a `file:` or `command:` URI a snapshot might carry. */
 export function isWebUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
@@ -275,6 +295,12 @@ class Controller {
   private disposed = false;
   private readonly timers: Timers;
   private readonly logs: LogDocuments;
+  /** The config file's problems, from **Validate Configuration**, and the file they are on. */
+  private readonly diagnostics: vscode.DiagnosticCollection;
+  private checked: vscode.Uri | null = null;
+  /** A validation is running; and whether another was asked for meanwhile (quiet, or not). */
+  private checking = false;
+  private checkAgain: boolean | null = null;
 
   constructor(
     context: vscode.ExtensionContext,
@@ -314,7 +340,9 @@ class Controller {
       },
     });
     const tree = vscode.window.createTreeView("bridgewatch.watches", { treeDataProvider: this.provider, showCollapseAll: true });
+    this.diagnostics = vscode.languages.createDiagnosticCollection("bridgewatch");
     this.disposables.push(
+      this.diagnostics,
       this.output,
       this.status,
       this.provider,
@@ -337,6 +365,14 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.copyFailure", (node?: Node) => this.copyFailure(node)),
       vscode.commands.registerCommand("bridgewatch.pauseNotifications", () => this.pauseNotifications()),
       vscode.commands.registerCommand("bridgewatch.resumeNotifications", () => this.setPause(0)),
+      vscode.commands.registerCommand("bridgewatch.openConfiguration", () => this.openConfiguration(this.configFor(settings().configPath.trim()))),
+      vscode.commands.registerCommand("bridgewatch.validateConfiguration", () => this.validateConfiguration(false)),
+      // Saving the file checked, or the one the runs read, checks it again, quietly.
+      vscode.workspace.onDidSaveTextDocument((doc) => {
+        const saved = doc.uri.toString();
+        if (doc.uri.scheme !== "file") return;
+        if (saved === this.checked?.toString() || doc.uri.fsPath === this.configFor(settings().configPath.trim())) void this.validateConfiguration(true);
+      }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("bridgewatch.cliPath") || e.affectsConfiguration("bridgewatch.configPath")) void this.restart();
         if (e.affectsConfiguration("bridgewatch.statusBarClick")) {
@@ -673,6 +709,7 @@ class Controller {
       }
       case "config":
         return offer(w.showErrorMessage, `Bridgewatch could not load its configuration. ${p.message}`, [
+          ["Open Configuration", () => this.openConfiguration(config)],
           ["Setup Guide", openUrl(SETUP_URL)],
           ["Show Output", () => this.output.show()],
           ["Restart", () => this.restart()],
@@ -680,6 +717,84 @@ class Controller {
       case "failed":
         return offer(w.showErrorMessage, `Bridgewatch: ${p.message}`, [["Show Output", () => this.output.show()]]);
     }
+  }
+
+  /**
+   * **Open Configuration**: the file the runs read, in an editor. A file that is not there
+   * is not created: the setup guide is offered instead, as `bridgewatch init` writes one.
+   */
+  async openConfiguration(path: string): Promise<void> {
+    let doc: vscode.TextDocument;
+    try {
+      doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    } catch {
+      return offer(vscode.window.showWarningMessage, `Bridgewatch: there is no configuration file at ${path} yet.`, [["Setup Guide", openUrl(SETUP_URL)]]);
+    }
+    await vscode.window.showTextDocument(doc);
+  }
+
+  /**
+   * **Validate Configuration**: `bridgewatch config validate --json`, its problems in the
+   * Problems panel on the file it read (a clean file clears them), and a message unless
+   * `quiet` (a save). One at a time: one asked for meanwhile runs after it.
+   */
+  async validateConfiguration(quiet: boolean): Promise<void> {
+    if (this.checking) {
+      this.checkAgain = (this.checkAgain ?? true) && quiet;
+      return;
+    }
+    this.checking = true;
+    try {
+      await this.validateOnce(quiet);
+    } finally {
+      this.checking = false;
+    }
+    const again = this.checkAgain;
+    this.checkAgain = null;
+    if (again !== null && !this.disposed) await this.validateConfiguration(again);
+  }
+
+  private async validateOnce(quiet: boolean): Promise<void> {
+    const setting = settings().configPath.trim();
+    const file = await this.resolve();
+    if (file === null) return this.onProblem(missing());
+    let result;
+    try {
+      result = await this.run(file, withConfig({ ...settings(), configPath: setting }, ["config", "validate", "--json"])).done;
+    } catch (e) {
+      if (this.disposed) return;
+      return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
+    }
+    if (this.disposed) return;
+    let check: ConfigCheck;
+    try {
+      check = configCheck(JSON.parse(result.stdout));
+    } catch (e) {
+      // A CLI from before `--json` exits 64 and says so on stderr.
+      const why = e instanceof ShapeError ? e.message : "not JSON";
+      const message = result.code === EXIT.OK ? `bridgewatch config validate --json printed something unexpected (${why}).` : classifyExit(result.code, result.stderr).message;
+      this.output.warn(message);
+      if (!quiet) void offer(vscode.window.showErrorMessage, `Bridgewatch: ${message}`, [["Show Output", () => this.output.show()]]);
+      return;
+    }
+    const uri = vscode.Uri.file(check.path);
+    if (this.checked !== null && this.checked.toString() !== uri.toString()) this.diagnostics.delete(this.checked);
+    this.checked = uri;
+    // A problem with no place in the file (no file at all) goes in the message, not the panel.
+    this.diagnostics.set(uri, check.problems.filter((p): p is Placed => p.line !== null).map(diagnostic));
+    this.output.info(`config validate: ${check.path}: ${check.ok ? "ok" : "not usable"}, ${check.problems.length} problem(s)`);
+    if (quiet) return;
+    const unplaced = check.problems.find((p) => p.line === null);
+    if (unplaced !== undefined) return offer(vscode.window.showErrorMessage, `Bridgewatch: ${unplaced.message}`, [["Setup Guide", openUrl(SETUP_URL)]]);
+    const problems: [string, () => unknown][] = [
+      ["Show Problems", () => vscode.commands.executeCommand("workbench.actions.view.problems")],
+      ["Open Configuration", () => this.openConfiguration(check.path)],
+    ];
+    const errors = check.problems.filter((p) => p.severity === "error").length;
+    const warnings = check.problems.length - errors;
+    if (!check.ok) return offer(vscode.window.showErrorMessage, `Bridgewatch: ${check.path} cannot be used: ${plural(errors, "error")}, ${plural(warnings, "warning")}.`, problems);
+    if (warnings > 0) return offer(vscode.window.showWarningMessage, `Bridgewatch: ${check.path} is valid, with ${plural(warnings, "warning")}.`, problems);
+    void vscode.window.showInformationMessage(`Bridgewatch: ${check.path} is valid.`);
   }
 
   /** `bridgewatch auth login` in a terminal the person can see and answer. */

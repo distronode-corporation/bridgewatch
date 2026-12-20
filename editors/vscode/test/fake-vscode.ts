@@ -102,6 +102,17 @@ export class DocumentSymbol {
   }
 }
 
+export const DiagnosticSeverity = { Error: 0, Warning: 1, Information: 2, Hint: 3 } as const;
+
+export class Diagnostic {
+  source?: string;
+  constructor(
+    readonly range: Range,
+    readonly message: string,
+    readonly severity: number,
+  ) {}
+}
+
 /** An open document, as a content provider answers for it. */
 export class FakeDocument {
   constructor(
@@ -207,6 +218,11 @@ function fresh() {
     saveAnswer: undefined as Uri | undefined,
     saveDialogs: [] as { saveLabel?: string; filters?: Record<string, string[]> }[],
     written: [] as { uri: string; text: string }[],
+    /** Files on disk that `openTextDocument` can open, by path. */
+    files: new Map<string, string>(),
+    documentSaved: new EventEmitter<FakeDocument>(),
+    /** Each diagnostic collection's entries, by collection name then URI. */
+    diagnostics: new Map<string, Map<string, Diagnostic[]>>(),
     terminals: [] as { name: string; sent: string[]; shown: boolean }[],
     output: [] as { level: string; text: string }[],
     outputShown: 0,
@@ -400,6 +416,13 @@ export const workspace = {
   },
   /** A content provider's document, its language from the path's extension as VS Code picks one. */
   openTextDocument(arg: Uri) {
+    if (arg.scheme === "file") {
+      const text = fake.state.files.get(arg.fsPath);
+      if (text === undefined) return Promise.reject(new Error(`cannot open ${arg.toString()}: the file does not exist`));
+      const doc = new FakeDocument(arg, arg.path.endsWith(".toml") ? "toml" : "plaintext", text);
+      fake.state.documents.push(doc);
+      return Promise.resolve(doc);
+    }
     const provider = fake.state.providers.get(arg.scheme);
     if (provider === undefined) return Promise.reject(new Error(`no provider for ${arg.scheme}`));
     let doc = fake.state.open.get(arg.toString());
@@ -435,6 +458,9 @@ export const workspace = {
       return Promise.resolve();
     },
   },
+  onDidSaveTextDocument(fn: Listener<FakeDocument>) {
+    return fake.state.documentSaved.event(fn);
+  },
   onDidCloseTextDocument(fn: Listener<FakeDocument>) {
     return fake.state.documentClosed.event(fn);
   },
@@ -444,6 +470,19 @@ export const workspace = {
 };
 
 export const languages = {
+  createDiagnosticCollection(name: string) {
+    if (fake.state.diagnostics.has(name)) throw new Error(`a diagnostic collection ${name} exists`);
+    const entries = new Map<string, Diagnostic[]>();
+    fake.state.diagnostics.set(name, entries);
+    return {
+      set: (uri: Uri, list: Diagnostic[]) => void entries.set(uri.toString(), list),
+      delete: (uri: Uri) => void entries.delete(uri.toString()),
+      dispose: () => {
+        entries.clear();
+        fake.state.diagnostics.delete(name);
+      },
+    };
+  },
   registerFoldingRangeProvider(selector: { scheme: string }, provider: { provideFoldingRanges(doc: FakeDocument): FoldingRange[] }) {
     fake.state.folding.set(selector.scheme, provider);
     return { dispose: () => fake.state.folding.delete(selector.scheme) };
@@ -464,7 +503,7 @@ export const commands = {
     fake.state.executed.push({ id, args });
     const viewFocus = /^(.*)\.focus$/.exec(id);
     if (viewFocus !== null && VIEW_IDS.has(viewFocus[1])) return undefined;
-    if (id === "workbench.action.openSettings") return undefined;
+    if (id === "workbench.action.openSettings" || id === "workbench.actions.view.problems") return undefined;
     if (id === "setContext") {
       fake.state.contexts.set(args[0] as string, args[1]);
       return undefined;

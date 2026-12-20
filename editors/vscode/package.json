@@ -155,6 +155,16 @@
         "category": "Bridgewatch"
       },
       {
+        "command": "bridgewatch.openConfiguration",
+        "title": "Open Configuration",
+        "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.validateConfiguration",
+        "title": "Validate Configuration",
+        "category": "Bridgewatch"
+      },
+      {
         "command": "bridgewatch.refreshLog",
         "title": "Refresh Log",
         "category": "Bridgewatch",
@@ -295,6 +305,14 @@
         },
         {
           "command": "bridgewatch.showOutput",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.openConfiguration",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.validateConfiguration",
           "when": "!isWindows"
         },
         {

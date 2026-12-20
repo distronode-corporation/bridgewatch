@@ -213,7 +213,7 @@ repository.
 |---|---|---|
 | `bridgewatch: CLI not found` | No `bridgewatch` on the `PATH` or at `bridgewatch.cliPath`. | **Install Guide**, **Open Settings** |
 | `bridgewatch: sign in` | An account is not signed in, or its sign-in expired or was revoked. | **Sign In in a Terminal** (runs `bridgewatch auth login --account <name>`; offered when the CLI's message names the account), **How to Sign In** |
-| `bridgewatch: check config` | The CLI could not read its configuration (exit 78). | **Setup Guide**, **Show Output**, **Restart** |
+| `bridgewatch: check config` | The CLI could not read its configuration (exit 78). | **Open Configuration**, **Setup Guide**, **Show Output**, **Restart** |
 | `bridgewatch` with a disconnected icon | The watch stopped for another reason. The extension restarts it, waiting 1, 2, 4 and so on up to 60 seconds between tries. | No message: the status bar tooltip says what happened, and **Bridgewatch: Show Output** has the details |
 
 ![The status bar reading "bridgewatch: sign in" and a message naming the account, with Sign In in a Terminal](images/vscode-sign-in.png)
@@ -223,6 +223,24 @@ the **Bridgewatch** output channel (**Bridgewatch: Show Output**); it holds the 
 lines, with tokens in the known formats removed: GitLab (`glpat-` and its other
 prefixes), GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), and the value
 after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wrote it.
+
+## The configuration file
+
+**Bridgewatch: Open Configuration** opens the file the extension's runs read
+(`bridgewatch.configPath`, else `$BRIDGEWATCH_CONFIG`, else the CLI's default path). When
+there is no file there it creates none and offers the setup guide instead.
+
+**Bridgewatch: Validate Configuration** runs `bridgewatch config validate --json` and puts
+each problem in the Problems panel at its line and column, as an error or a warning, with
+the key it is about. A file with no problems clears the panel. Saving the file checks it
+again, without a message. A problem with no place in the file, such as no file at all, is
+shown in a message instead. A CLI from before `--json` says it does not know the flag, and
+the message says so.
+
+There is no "show the effective configuration" command. `bridgewatch config dump` prints
+the file with its defaults filled in, and the file can hold text a person typed that is a
+secret (the arguments of a `token = { command = [...] }`, or a user and password in a
+`base_url`), so the extension does not open its output in an editor.
 
 ## Settings
 

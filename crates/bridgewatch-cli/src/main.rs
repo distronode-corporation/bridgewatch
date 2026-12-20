@@ -379,7 +379,12 @@ enum ConfigAction {
     Path,
     /// Load it and report every problem with its line and column. Warnings do
     /// not fail it; an unusable file exits 78.
-    Validate,
+    Validate {
+        /// Print `{"path", "ok", "problems"}` on stdout instead, with the same
+        /// exit code.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the JSON Schema for config.toml.
     Schema,
     /// Print the configuration as loaded, with every default filled in.
@@ -1199,7 +1204,8 @@ fn config_command(args: &ConfigArgs, action: ConfigAction) -> Outcome {
             println!("{}", config::resolve_path(args.config.as_deref()).display());
             Ok(exit::OK)
         }
-        ConfigAction::Validate => {
+        ConfigAction::Validate { json: true } => validate_json(args),
+        ConfigAction::Validate { json: false } => {
             let loaded = load(args)?;
             println!(
                 "{}: ok ({} account(s), {} watch(es), {} warning(s))",
@@ -1221,6 +1227,63 @@ fn config_command(args: &ConfigArgs, action: ConfigAction) -> Outcome {
             Ok(exit::OK)
         }
     }
+}
+
+/// `config validate --json`: every problem as data, for an editor to place.
+/// Nothing on stderr; the exit code is the text form's (0, or 78 for a file
+/// that cannot be used).
+fn validate_json(args: &ConfigArgs) -> Outcome {
+    let resolved = config::resolve_path(args.config.as_deref());
+    let problem =
+        |severity: config::Severity, key: &str, message: &str, at: Option<(usize, usize)>| {
+            serde_json::json!({
+                "severity": severity,
+                "path": key,
+                "message": message.trim_end(),
+                "line": at.map(|(line, _)| line),
+                "column": at.map(|(_, column)| column),
+            })
+        };
+    let listed = |raw: &str, list: &[config::Diagnostic]| -> Vec<serde_json::Value> {
+        list.iter()
+            .map(|d| problem(d.severity, &d.path, &d.message, d.line_col(raw)))
+            .collect()
+    };
+    let (path, ok, problems) = match config::load(&resolved) {
+        Ok(loaded) => (loaded.path, true, listed(&loaded.raw, &loaded.warnings)),
+        Err(config::ConfigError::Invalid {
+            path,
+            diagnostics,
+            raw,
+        }) => (path, false, listed(&raw, &diagnostics)),
+        Err(config::ConfigError::Parse {
+            path,
+            message,
+            span,
+            raw,
+        }) => {
+            let at = span.map(|s| config::line_col(&raw, s.start));
+            (
+                path,
+                false,
+                vec![problem(config::Severity::Error, "", &message, at)],
+            )
+        }
+        Err(e) => (
+            resolved,
+            false,
+            vec![problem(config::Severity::Error, "", &e.to_string(), None)],
+        ),
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "path": path.display().to_string(),
+            "ok": ok,
+            "problems": problems,
+        }))?
+    );
+    Ok(if ok { exit::OK } else { exit::CONFIG })
 }
 
 /// Narrow a configuration to the named watches, if any were named.

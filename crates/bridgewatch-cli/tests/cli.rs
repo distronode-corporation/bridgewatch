@@ -625,6 +625,95 @@ fn config_validate_reports_every_error_with_a_position() {
     assert!(err.contains("watches.0.ref"), "{err}");
 }
 
+/// `config validate --json` carries the same verdicts for an editor: every
+/// problem with its severity, key and 1-based position, on stdout, with the
+/// same exit codes. Nothing goes to stderr.
+#[test]
+fn config_validate_json_lists_every_problem_with_its_position() {
+    let dir = TempDir::new("validatejson");
+    let validate = |path: &std::path::Path| {
+        let out = run(bin()
+            .arg("--config")
+            .arg(path)
+            .args(["config", "validate", "--json"]));
+        assert_eq!(stderr(&out), "", "the verdict is the JSON alone");
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("JSON");
+        assert_eq!(v["path"], path.display().to_string());
+        (code(&out), v)
+    };
+
+    // A warning: ok, exit 0, the unknown key at line 3.
+    let warned = dir.write(
+        "warned.toml",
+        &MINIMAL.replacen(
+            "[accounts.gitlab]\n",
+            "[accounts.gitlab]\ncolour = \"red\"\n",
+            1,
+        ),
+    );
+    let (exit, v) = validate(&warned);
+    assert_eq!(exit, 0);
+    assert_eq!(v["ok"], true);
+    let problems = v["problems"].as_array().expect("problems");
+    assert_eq!(problems.len(), 1, "{v}");
+    assert_eq!(problems[0]["severity"], "warning");
+    assert_eq!(problems[0]["line"], 3);
+    assert!(problems[0]["column"].as_u64().expect("column") >= 1);
+    assert!(
+        problems[0]["path"]
+            .as_str()
+            .expect("key")
+            .contains("colour"),
+        "{v}"
+    );
+
+    // Two errors: not ok, exit 78, each located.
+    let invalid = dir.write(
+        "invalid.toml",
+        &MINIMAL
+            .replace(r#"account = "gitlab""#, r#"account = "elsewhere""#)
+            .replace(r#"ref = "main""#, r#"ref = "re:[unclosed""#),
+    );
+    let (exit, v) = validate(&invalid);
+    assert_eq!(exit, 78);
+    assert_eq!(v["ok"], false);
+    let errors: Vec<&serde_json::Value> = v["problems"]
+        .as_array()
+        .expect("problems")
+        .iter()
+        .filter(|p| p["severity"] == "error")
+        .collect();
+    assert!(errors.len() >= 2, "{v}");
+    for key in ["watches.0.account", "watches.0.ref"] {
+        let p = errors
+            .iter()
+            .find(|p| p["path"] == key)
+            .unwrap_or_else(|| panic!("{key}: {v}"));
+        assert!(p["line"].as_u64().expect("line") >= 1, "{v}");
+    }
+
+    // A syntax error: one problem, no key, at line 3.
+    let broken = dir.write(
+        "broken.toml",
+        "[accounts.gl]\ntoken = { env = \"T\" }\nbase_url = \n",
+    );
+    let (exit, v) = validate(&broken);
+    assert_eq!(exit, 78);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["problems"][0]["severity"], "error");
+    assert_eq!(v["problems"][0]["path"], "");
+    assert_eq!(v["problems"][0]["line"], 3);
+
+    // No file at all: not ok, the reason, and no position.
+    let missing = dir.0.join("missing.toml");
+    let (exit, v) = validate(&missing);
+    assert_eq!(exit, 78);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["problems"].as_array().map(Vec::len), Some(1));
+    assert!(v["problems"][0]["line"].is_null(), "{v}");
+    assert!(v["problems"][0]["column"].is_null(), "{v}");
+}
+
 // ---------------------------------------------------------------------------
 // config schema
 // ---------------------------------------------------------------------------

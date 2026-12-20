@@ -142,6 +142,12 @@ export type WaitResult = {
   pipeline: PipelineView | null;
 };
 
+/** One problem of `config validate --json`; `line` and `column` are 1-based, null when it has no place in the file. */
+export type ConfigProblem = { severity: "error" | "warning"; path: string; message: string; line: number | null; column: number | null };
+
+/** `bridgewatch config validate --json`: the file it read, whether it can be used, and every problem. */
+export type ConfigCheck = { path: string; ok: boolean; problems: ConfigProblem[] };
+
 /** Thrown for anything that is not the shape the CLI documents. */
 export class ShapeError extends Error {}
 
@@ -364,6 +370,17 @@ export function logTail(v: unknown): LogTail {
 
 function shape(message: string): never {
   throw new ShapeError(message);
+}
+
+function configProblem(v: unknown, what: string): ConfigProblem {
+  const o = object(v, what);
+  const severity = o.severity === "warning" ? "warning" : o.severity === "error" ? "error" : shape(`${what}.severity is not error or warning`);
+  return { severity, path: string(o, "path", what), message: string(o, "message", what), line: optNumber(o, "line", what), column: optNumber(o, "column", what) };
+}
+
+export function configCheck(v: unknown): ConfigCheck {
+  const o = object(v, "validate");
+  return { path: string(o, "path", "validate"), ok: bool(o, "ok", "validate"), problems: list(o, "problems", "validate", configProblem) };
 }
 
 export function waitResult(v: unknown): WaitResult {

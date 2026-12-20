@@ -84,6 +84,8 @@ program the extension runs.
 - **Bridgewatch: Wait for This Commit** (off in a workspace you have not trusted)
 - **Bridgewatch: Restart the Watch**
 - **Bridgewatch: Expand All**
+- **Bridgewatch: Open Configuration** and **Validate Configuration**: the config file, and
+  its problems in the Problems panel at their line and column (checked again on save)
 - **Bridgewatch: Pause Notifications** and **Resume Notifications**
 - On a log tab: **Refresh Log**, **Scroll to Bottom**, **Open Job in Browser** and
   **Save Log As...**

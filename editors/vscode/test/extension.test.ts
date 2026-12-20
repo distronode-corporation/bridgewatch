@@ -24,6 +24,7 @@ import {
   activate,
   deactivate,
   describeWait,
+  diagnostic,
   effectiveConfig,
   failureText,
   isWebUrl,
@@ -35,7 +36,7 @@ import {
 import { snapshot, waitResult } from "../src/snapshot";
 import type { Node } from "../src/tree";
 import type { Timers } from "../src/watcher";
-import { CONTRIBUTED_COMMANDS, ThemeColor, TreeItem, TreeItemCollapsibleState, Uri, fake, messagesAtLeast, repo } from "./fake-vscode";
+import { CONTRIBUTED_COMMANDS, Diagnostic, DiagnosticSeverity, FakeDocument, Range, ThemeColor, TreeItem, TreeItemCollapsibleState, Uri, fake, messagesAtLeast, repo } from "./fake-vscode";
 import { FAKE_CLI, Rig, fixture, job, manualTimers, recorded, row, until } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -434,6 +435,8 @@ describe("problems", () => {
       ["Setup Guide", () => fake.state.opened.includes(SETUP_URL)],
       ["Show Output", () => fake.state.outputShown === 1],
       ["Restart", () => rig.spawned.length === 2],
+      // No file at the default path: the setup guide is offered, and nothing is created.
+      ["Open Configuration", () => fake.state.messages.some((m) => m.text === `Bridgewatch: there is no configuration file at ${homedir()}/.config/bridgewatch/config.toml yet.`)],
     ] as const) {
       fake.reset();
       fake.state.answers.push(answer);
@@ -1532,7 +1535,178 @@ describe("Wait for This Commit", () => {
   });
 });
 
+describe("Open and Validate Configuration", () => {
+  const PATH = "/cfg/bridgewatch.toml";
+  const uri = `file://${PATH}`;
+  const problem = (over: Record<string, unknown> = {}) => ({ severity: "warning", path: "accounts.gl.colour", message: "unknown field `colour`", line: 3, column: 10, ...over });
+  const verdict = (over: Record<string, unknown> = {}) => ({ stdout: [JSON.stringify({ path: PATH, ok: true, problems: [], ...over })] });
+  const placed = () => fake.state.diagnostics.get("bridgewatch")!.get(uri);
+  const validate = () => fake.state.commands.get("bridgewatch.validateConfiguration")!() as Promise<void>;
+  const save = (path: string, scheme = "file") => fake.state.documentSaved.fire(new FakeDocument(scheme === "file" ? Uri.file(path) : Uri.parse(`${scheme}:${path}`), "toml", ""));
+
+  async function begin(config: Record<string, unknown>): Promise<void> {
+    fake.state.config.set("bridgewatch.configPath", PATH);
+    await start({ watch: { hang: true }, config });
+  }
+
+  it("opens the file the runs read, and offers the setup guide for one that is not there", async () => {
+    await begin(verdict());
+    fake.state.files.set(PATH, "[accounts.gl]\n");
+    await fake.state.commands.get("bridgewatch.openConfiguration")!();
+    expect(fake.state.shown.map((d) => d.uri.toString())).toEqual([uri]);
+    fake.state.files.clear();
+    fake.state.answers.push("Setup Guide");
+    await fake.state.commands.get("bridgewatch.openConfiguration")!();
+    expect(fake.state.messages).toEqual([{ severity: "warning", text: `Bridgewatch: there is no configuration file at ${PATH} yet.`, actions: ["Setup Guide"] }]);
+    expect(fake.state.opened).toEqual([SETUP_URL]);
+    expect(fake.state.written).toEqual([]);
+  });
+
+  it("puts each problem at its line and column, with the run's config, and Show Problems opens the panel", async () => {
+    await begin(verdict({ problems: [problem()] }));
+    fake.state.answers.push("Show Problems");
+    await validate();
+    expect(rig.calls()).toContainEqual(["--config", PATH, "config", "validate", "--json"]);
+    const [d] = placed()!;
+    expect(d).toMatchObject({ range: new Range(2, 9, 2, 9), message: "accounts.gl.colour: unknown field `colour`", severity: DiagnosticSeverity.Warning, source: "bridgewatch" });
+    expect(fake.state.messages).toEqual([{ severity: "warning", text: `Bridgewatch: ${PATH} is valid, with 1 warning.`, actions: ["Show Problems", "Open Configuration"] }]);
+    await until(() => fake.state.executed.some((e) => e.id === "workbench.actions.view.problems"), 3000, "the Problems panel");
+  });
+
+  it("checks again, quietly, when that file is saved, and clears what is fixed", async () => {
+    await begin(verdict({ problems: [problem()] }));
+    await validate();
+    expect(placed()).toHaveLength(1);
+    rig.set({ watch: { hang: true }, config: verdict() });
+    const runs = () => rig.calls().filter((c) => c.includes("validate")).length;
+    save("/elsewhere.toml");
+    save(PATH, "untitled");
+    expect(runs()).toBe(1);
+    save(PATH);
+    await until(() => placed()!.length === 0, 5000, "the cleared problems");
+    expect(runs()).toBe(2);
+    expect(fake.state.messages).toHaveLength(1);
+  });
+
+  it("checks the file it last checked when that is saved, though the setting names another", async () => {
+    await begin(verdict({ path: "/real/bridgewatch.toml", problems: [problem()] }));
+    await validate();
+    expect(fake.state.diagnostics.get("bridgewatch")!.get("file:///real/bridgewatch.toml")).toHaveLength(1);
+    // The CLI now answers for the setting's own file: the old file's problems go.
+    rig.set({ watch: { hang: true }, config: verdict() });
+    save("/real/bridgewatch.toml");
+    await until(() => placed() !== undefined, 5000, "the new file");
+    expect(fake.state.diagnostics.get("bridgewatch")!.has("file:///real/bridgewatch.toml")).toBe(false);
+  });
+
+  it("says a file that cannot be used, with its counts, and opens it; a clean file is just valid", async () => {
+    const both = [problem({ severity: "error", path: "watches.0.account", message: "unknown account", line: 7, column: 11 }), problem()];
+    await begin({ ...verdict({ ok: false, problems: both }), exit: 78 });
+    fake.state.files.set(PATH, "x");
+    fake.state.answers.push("Open Configuration");
+    await validate();
+    expect(fake.state.messages[0]).toEqual({ severity: "error", text: `Bridgewatch: ${PATH} cannot be used: 1 error, 1 warning.`, actions: ["Show Problems", "Open Configuration"] });
+    await until(() => fake.state.shown.length === 1, 3000, "the opened file");
+    expect(placed()!.map((d) => d.severity)).toEqual([DiagnosticSeverity.Error, DiagnosticSeverity.Warning]);
+    rig.set({ watch: { hang: true }, config: verdict() });
+    await validate();
+    expect(fake.state.messages[1]).toEqual({ severity: "info", text: `Bridgewatch: ${PATH} is valid.`, actions: [] });
+    rig.set({ watch: { hang: true }, config: { ...verdict({ ok: false, problems: [both[0]] }), exit: 78 } });
+    await validate();
+    expect(fake.state.messages[2].text).toBe(`Bridgewatch: ${PATH} cannot be used: 1 error, 0 warnings.`);
+  });
+
+  it("says a problem with no place in the file, with the setup guide, and puts nothing in the panel", async () => {
+    await begin({ ...verdict({ ok: false, problems: [problem({ severity: "error", path: "", message: "no configuration file found", line: null, column: null })] }), exit: 78 });
+    fake.state.answers.push("Setup Guide");
+    await validate();
+    expect(fake.state.messages).toEqual([{ severity: "error", text: "Bridgewatch: no configuration file found", actions: ["Setup Guide"] }]);
+    expect(placed()).toEqual([]);
+    await until(() => fake.state.opened.includes(SETUP_URL), 3000, "the setup guide");
+  });
+
+  it("explains a CLI from before --json, and output that is not the documented shape; quietly on a save", async () => {
+    await begin({ stderr: "error: unexpected argument '--json' found\n", exit: 64 });
+    fake.state.answers.push("Show Output");
+    await validate();
+    expect(fake.state.messages).toEqual([{ severity: "error", text: "Bridgewatch: error: unexpected argument '--json' found", actions: ["Show Output"] }]);
+    await until(() => fake.state.outputShown === 1, 3000, "the output");
+    for (const [out, why] of [["{}", "validate.path is not a string"], ["nope", "not JSON"], [JSON.stringify({ path: PATH, ok: true, problems: [problem({ severity: "fatal" })] }), "validate.problems[0].severity is not error or warning"]]) {
+      rig.set({ watch: { hang: true }, config: { stdout: [out] } });
+      await validate();
+      expect(fake.state.messages.at(-1)!.text).toBe(`Bridgewatch: bridgewatch config validate --json printed something unexpected (${why}).`);
+    }
+    const said = fake.state.messages.length;
+    save(PATH);
+    await until(() => fake.state.output.filter((o) => o.text.includes("printed something unexpected")).length === 4, 5000, "the quiet failure");
+    expect(fake.state.messages).toHaveLength(said);
+  });
+
+  it("runs one check at a time and the one asked for meanwhile after it, saying so unless every ask was a save", async () => {
+    await begin({ ...verdict(), delayMs: 200 });
+    const first = validate();
+    save(PATH);
+    await validate();
+    await first;
+    const runs = () => rig.calls().filter((c) => c.includes("validate")).length;
+    expect(runs()).toBe(2);
+    expect(fake.state.messages.map((m) => m.severity)).toEqual(["info", "info"]);
+    // Only saves while it ran: the second check says nothing.
+    const again = validate();
+    save(PATH);
+    save(PATH);
+    await again;
+    expect(runs()).toBe(4);
+    expect(fake.state.messages).toHaveLength(3);
+  });
+
+  it("reports a CLI that is missing or cannot be started, and says nothing once deactivated", async () => {
+    await begin(verdict());
+    fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch");
+    await validate();
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    await deactivate();
+    fake.reset();
+    let code = "EMFILE";
+    const broken: Spawner = (file, args) => {
+      if (!args.includes("validate")) return rig.spawner(file, args);
+      const child = new EventEmitter() as ChildProcess;
+      setTimeout(() => child.emit("error", Object.assign(new Error(`spawn ${code}`), { code })), 5);
+      return child;
+    };
+    await start({ watch: { hang: true } }, { spawner: broken });
+    await validate();
+    expect(fake.state.statusBar!.tooltip).toContain("spawn EMFILE");
+    code = "ENOENT";
+    await validate();
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    // Deactivated while a check (and one queued behind it) ran: nothing is said or placed.
+    await deactivate();
+    fake.reset();
+    await begin({ ...verdict({ problems: [problem()] }), delayMs: 200 });
+    const late = validate();
+    void validate();
+    await until(() => rig.calls().some((c) => c.includes("validate")), 5000, "the check");
+    await deactivate();
+    await late;
+    expect(rig.calls().filter((c) => c.includes("validate"))).toHaveLength(1);
+    expect(fake.state.messages).toEqual([]);
+    code = "EMFILE";
+    fake.reset();
+    await start({ watch: { hang: true } }, { spawner: broken });
+    const failing = validate();
+    await deactivate();
+    await failing;
+    expect(fake.state.messages).toEqual([]);
+  });
+});
+
 describe("pure helpers", () => {
+  it("places a problem 0-based, never before the start, and names its key", () => {
+    const d = diagnostic({ severity: "error", path: "", message: "syntax", line: 0, column: null });
+    expect(d).toEqual(Object.assign(new Diagnostic(new Range(0, 0, 0, 0), "syntax", DiagnosticSeverity.Error), { source: "bridgewatch" }));
+  });
+
   it("opens only http and https", () => {
     expect(isWebUrl("https://x")).toBe(true);
     expect(isWebUrl("HTTP://x")).toBe(true);

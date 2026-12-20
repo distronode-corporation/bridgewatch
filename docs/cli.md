@@ -37,7 +37,7 @@ bridgewatch init --project group/project --glab --deploy-marker deploy:productio
 bridgewatch init --provider github --project octo-org/octo-repo --gh --workflow ci.yml
                                          # the same for a GitHub repository
 bridgewatch config path                  # the config file in effect
-bridgewatch config validate              # every problem, with line and column
+bridgewatch config validate [--json]     # every problem, with line and column
 bridgewatch config schema                # JSON Schema for editor completion
 bridgewatch config dump                  # the config with every default filled in
 
@@ -50,6 +50,13 @@ bridgewatch retry <job-url> [--account <name>] [--yes | -y]
 bridgewatch play <job-url> [--account <name>] [--yes | -y]
                                          # retry a job, or start a manual one (GitLab)
 ```
+
+**`config validate --json`** prints `{"path", "ok", "problems"}` on stdout and nothing on
+stderr, with the same exit codes as the text form (0, or 78 when the file cannot be used).
+Each problem has `severity` (`error` or `warning`), `path` (the key, such as
+`watches.0.ref`, or `""` for a syntax error or a missing file), `message`, and 1-based
+`line` and `column`, which are `null` when the problem has no place in the file. The VS
+Code extension reads it to fill the Problems panel.
 
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
 write the GUI's notification ledger; it keeps its own.
