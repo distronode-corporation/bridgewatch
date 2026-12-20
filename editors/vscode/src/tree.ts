@@ -9,7 +9,7 @@
 // gates. The vscode adapter in view.ts only turns these into TreeItems.
 
 import { canCancel, canPlay, canRetry, failureMarkdown, isPipelinePage } from "./actions";
-import { type BridgeView, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
+import { type BridgeView, type JobStep, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
 import {
   JOB_SEVERITY,
   LOOKS,
@@ -22,6 +22,8 @@ import {
   jobLook,
   jobRan,
   jobSeconds,
+  stepLook,
+  stepSeconds,
   verdictWords,
 } from "./status";
 
@@ -75,6 +77,8 @@ export type Node = {
   job: JobRef | null;
   /** Set on a pipeline or child pipeline node whose account allows writes and that has a pipeline page. */
   pipeline: PipelineRef | null;
+  /** Set on a GitHub step node: its job's name and its own, so Open Log opens the job's log at it. */
+  step?: { job: string; name: string };
   /**
    * Space-separated words the view's menus match: the kind (`watch`, `pipeline`, `stage`,
    * `bridge`, `job`, `error`), then `link` when it opens in the browser, `log` when it has
@@ -127,6 +131,8 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
   const look = busy ? { ...jobLook(j), icon: "sync~spin", color: null } : jobLook(j);
   const secs = jobSeconds(j, ctx.now);
   const ran = secs === null ? "" : formatDuration(secs);
+  const steps = j.steps.map((s) => stepNode(`${parent}/job:${j.id}`, j, s, ctx.now));
+  const failedStep = j.steps.find((s) => stepLook(s).icon === "error");
   const ref: JobRef = {
     name: j.name,
     ran: jobRan(j),
@@ -148,6 +154,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
       j.stage === null ? "" : `stage ${j.stage}`,
       look.words,
       j.failure ?? "",
+      failedStep === undefined ? "" : `failed at step ${failedStep.number}: ${failedStep.name}`,
       j.allow_failure && j.class !== "warning_failure" ? "allowed to fail" : "",
       ran === "" ? "" : `ran ${ran}`,
       busy ? "a retry, play or cancel is on its way" : "",
@@ -155,13 +162,36 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
       .filter((l) => l !== "")
       .join("\n"),
     icon: { id: look.icon, color: look.color },
-    children: [],
-    expanded: false,
+    children: steps,
+    // A failed job opens on its steps, so the failing one shows.
+    expanded: failedStep !== undefined && j.class === "blocking_failure",
     url: j.web_url,
     jobUrl: j.web_url,
     job: ref,
     pipeline: null,
     contextValue: context("job", j.web_url, j.web_url, [ref.retry ? "retryable" : "", ref.play ? "playable" : "", ref.cancel ? "cancellable" : "", ref.markdown === null ? "" : "copyable"]),
+  };
+}
+
+/** A GitHub step: its look and how long it ran; a click opens the job's log at its section. */
+function stepNode(parent: string, j: JobView, s: JobStep, now: number): Node {
+  const look = stepLook(s);
+  const secs = stepSeconds(s, now);
+  const ran = secs === null ? "" : formatDuration(secs);
+  return {
+    id: `${parent}/step:${s.number}`,
+    label: s.name,
+    description: [ran, look.icon === "pass" ? "" : look.words].filter((l) => l !== "").join(" · "),
+    tooltip: [`step ${s.number}: ${s.name}`, look.words, ran === "" ? "" : `ran ${ran}`].filter((l) => l !== "").join("\n"),
+    icon: { id: look.icon, color: look.color },
+    children: [],
+    expanded: false,
+    url: j.web_url,
+    jobUrl: j.web_url,
+    job: null,
+    pipeline: null,
+    step: { job: j.name, name: s.name },
+    contextValue: context("step", j.web_url, j.web_url),
   };
 }
 

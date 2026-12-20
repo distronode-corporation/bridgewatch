@@ -359,6 +359,8 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => {
         // A job that never started has no log: say so rather than ask the provider.
         if (node?.job?.ran === false) return vscode.window.showInformationMessage(`${node.job.name} has not run, so it has no log yet.`);
+        // A GitHub step opens its job's log, at the step's section when the log has one.
+        if (node?.step !== undefined) return this.openLog(node.jobUrl, node.step.job, this.snapshotSetting, node.step.name);
         return this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting);
       }),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
@@ -895,12 +897,13 @@ class Controller {
   }
 
   /** `bridgewatch log <job-url> --json`, opened as a read-only document (nothing is written to disk), followed while the job runs. */
-  async openLog(url: string | null, name: string | null, setting: string): Promise<void> {
+  async openLog(url: string | null, name: string | null, setting: string, step?: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
     const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.readTail(url, setting));
     if (this.disposed) return;
     if (!("lines" in r)) return r.bar ? this.onProblem(r.problem) : void this.announce(r.problem, this.configFor(setting));
     await this.logs.open(url, name ?? "job", setting, r);
+    if (step !== undefined) this.logs.reveal(url, step);
   }
 
   /**

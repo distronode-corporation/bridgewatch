@@ -95,6 +95,17 @@ describe("snapshot", () => {
       expect(() => snapshot(bad({ parent_jobs: [job({ duration })] }))).toThrow("rows[0].parent_jobs[0].duration is not a number of seconds");
     }
     expect(snapshot(bad({ parent_jobs: [job({ duration: 1.5, started_at: "s", finished_at: "f" })] })).watches[0].rows[0].parent_jobs[0]).toMatchObject({ duration: 1.5, started_at: "s", finished_at: "f" });
+    // A GitHub job's steps: absent reads as none; each step is checked like any other field.
+    const steps = (v: unknown) => snapshot(bad({ parent_jobs: [job({ steps: v })] })).watches[0].rows[0].parent_jobs[0].steps;
+    expect(steps(undefined)).toEqual([]);
+    const done = { number: 2, name: "Run tests", status: "completed", conclusion: "failure", started_at: "s", completed_at: "c" };
+    expect(steps([done, { number: 3, name: "Post", status: "queued" }])).toEqual([done, { number: 3, name: "Post", status: "queued", conclusion: null, started_at: null, completed_at: null }]);
+    expect(() => steps("x")).toThrow("rows[0].parent_jobs[0].steps is not a list");
+    expect(() => steps([{ ...done, number: "2" }])).toThrow("rows[0].parent_jobs[0].steps[0].number is not a whole number");
+    expect(() => steps([{ ...done, name: 1 }])).toThrow("steps[0].name is not a string");
+    expect(() => steps([{ ...done, status: null }])).toThrow("steps[0].status is not a string");
+    expect(() => steps([{ ...done, conclusion: 1 }])).toThrow("steps[0].conclusion is not a string");
+    expect(() => steps([7])).toThrow("steps[0] is not an object");
   });
 
   it("reads optional fields as null and a missing nested bridge list as empty", () => {

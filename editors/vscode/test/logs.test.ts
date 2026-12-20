@@ -234,6 +234,25 @@ describe("LogDocuments", () => {
       expect([r.docs.provideFoldingRanges(other as never), r.docs.provideDocumentSymbols(other as never)]).toEqual([[], []]);
     });
 
+    it("scrolls to a GitHub step's section, by its name or as `Run <name>`, and says when the log has none", async () => {
+      const r = rig();
+      r.state.live = false;
+      const log = tail(["setup", "x", "run", "y"], false, {
+        sections: [
+          { name: "Set up job", start: 0, end: 1 },
+          { name: "Run cargo test", start: 2, end: 3 },
+        ],
+      });
+      await r.docs.open(URL1, "test:unit", "", log);
+      const ed = fake.editor(r.uri)!;
+      expect(r.docs.reveal(URL1, "cargo test")).toBe(true);
+      expect(r.docs.reveal(URL1, "Set up job")).toBe(true);
+      // The header and its blank line come first.
+      expect(ed.reveals).toEqual([new Range(4, 0, 4, 0), new Range(2, 0, 2, 0)]);
+      expect([r.docs.reveal(URL1, "Post"), r.docs.reveal("https://gitlab.example/p/-/jobs/404", "Set up job")]).toEqual([false, false]);
+      expect(ed.reveals.length).toBe(2);
+    });
+
     it("says how many earlier lines the line limit left out", async () => {
       const r = rig();
       r.state.live = false;

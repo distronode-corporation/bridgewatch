@@ -6,7 +6,7 @@
 // so the status bar, the tree and the tests all read the same table.
 
 import type { Problem } from "./cli";
-import { type Eta, type IconState, type JobView, type PipelineView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
+import { type Eta, type IconState, type JobStep, type JobView, type PipelineView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
 
 export type Look = {
   /** A codicon id, as `$(id)` takes it. */
@@ -62,6 +62,35 @@ export function jobLook(j: Pick<JobView, "class" | "status">): Look {
     default:
       return look("question", "disabledForeground", words);
   }
+}
+
+/** A GitHub step's look, from its `status` and `conclusion`. */
+export function stepLook(s: Pick<JobStep, "status" | "conclusion">): Look {
+  const look = (icon: string, color: string | null, words: string): Look => ({ icon, color, words, background: null });
+  if (s.status === "in_progress") return look("sync~spin", null, "running");
+  if (s.status !== "completed") return look("clock", "disabledForeground", s.status.replaceAll("_", " "));
+  switch (s.conclusion) {
+    case "success":
+      return look("pass", "testing.iconPassed", "passed");
+    case "failure":
+    case "timed_out":
+    case "startup_failure":
+      return look("error", "testing.iconFailed", s.conclusion === "failure" ? "failed" : s.conclusion.replaceAll("_", " "));
+    case "skipped":
+      return look("debug-step-over", "disabledForeground", "skipped");
+    case "cancelled":
+      return look("circle-slash", "disabledForeground", "canceled");
+    default:
+      return look("question", "disabledForeground", (s.conclusion ?? "finished").replaceAll("_", " "));
+  }
+}
+
+/** How long a step ran, in seconds: to now while it runs, else to its end; null before it starts. */
+export function stepSeconds(s: Pick<JobStep, "status" | "started_at" | "completed_at">, now: number): number | null {
+  const started = s.started_at === null ? Number.NaN : Date.parse(s.started_at);
+  if (Number.isNaN(started)) return null;
+  const end = s.status === "in_progress" ? now : s.completed_at === null ? Number.NaN : Date.parse(s.completed_at);
+  return Number.isNaN(end) ? null : Math.max(0, (end - started) / 1000);
 }
 
 /** Job classes from the most to the least news: a stage takes the look of its first. */

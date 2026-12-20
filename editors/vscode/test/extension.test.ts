@@ -1234,6 +1234,17 @@ describe("Open Log and Open in Browser", () => {
     expect(call("log")).toBeUndefined();
   });
 
+  it("opens a GitHub step's job log, named after the job, at the step's section", async () => {
+    const J = "https://github.com/o/r/actions/runs/5/job/1";
+    const lines = { lines: ["setup", "run", "boom"], truncated: false, sections: [{ name: "Set up job", start: 0, end: 0 }, { name: "Run cargo test", start: 1, end: 2 }] };
+    await start({ watch: { hang: true }, log: { stdout: [JSON.stringify(lines)] } });
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ label: "cargo test", jobUrl: J, url: J, step: { job: "test", name: "cargo test" } }));
+    const doc = fake.state.shown[0];
+    expect(doc.content.split("\n")[0]).toBe(`# test: ${J}`);
+    expect(fake.editor(doc.uri)!.reveals.at(-1)).toEqual(new Range(3, 0, 3, 0));
+    expect(call("log")).toEqual(["log", J, "--json", "--lines", "2000", "--styles"]);
+  });
+
   it("opens only web pages", async () => {
     await start({ watch: { hang: true } });
     await until(() => rig.calls().length === 1, 5000, "the watch");

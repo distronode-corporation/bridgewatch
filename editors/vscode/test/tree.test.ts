@@ -202,6 +202,56 @@ describe("buildTree", () => {
     expect(jobs[0].tooltip).toBe("test\nfailed\nboom\nran 3m 07s");
   });
 
+  it("lists a GitHub job's steps under it, opening a failed job on them and naming the failing step", () => {
+    const url = "https://github.com/o/r/actions/runs/5/job/1";
+    const step = (number: number, name: string, status: string, conclusion: string | null, over: Record<string, unknown> = {}) => ({
+      number,
+      name,
+      status,
+      conclusion,
+      started_at: "2026-12-16T11:00:00Z",
+      completed_at: "2026-12-16T11:00:30Z",
+      ...over,
+    });
+    const tree = (jobs: unknown[]) =>
+      buildTree(
+        snapshot({
+          icon_state: "failed",
+          watches: [{ id: "w", role: "primary", icon_state: "failed", provider: "github", rows: [row({ state: "failed", parent_jobs: jobs })], error: null }],
+          errors: [],
+          last_poll: "x",
+        }),
+        NOW,
+      )[0].children[0].children;
+    const [failed, passing, plain] = tree([
+      job({
+        id: 1,
+        name: "test",
+        class: "blocking_failure",
+        status: "failure",
+        stage: null,
+        web_url: url,
+        steps: [step(1, "Set up job", "completed", "success"), step(2, "Run tests", "completed", "failure"), step(3, "Post", "completed", "skipped", { started_at: null, completed_at: null })],
+      }),
+      job({ id: 2, name: "lint", stage: null, class: "warning_failure", status: "failure", web_url: url, steps: [step(1, "Lint", "completed", "failure")] }),
+      job({ id: 3, name: "docs", stage: null, web_url: url }),
+    ]);
+    expect(failed.expanded).toBe(true);
+    expect(failed.tooltip).toContain("failed at step 2: Run tests");
+    expect(failed.children.map((n) => [n.id, n.label, n.description, n.icon.id, n.contextValue])).toEqual([
+      [`${failed.id}/step:1`, "Set up job", "30s", "pass", "step link log"],
+      [`${failed.id}/step:2`, "Run tests", "30s · failed", "error", "step link log"],
+      [`${failed.id}/step:3`, "Post", "skipped", "debug-step-over", "step link log"],
+    ]);
+    const run = failed.children[1];
+    expect(run.tooltip).toBe("step 2: Run tests\nfailed\nran 30s");
+    expect(failed.children[2].tooltip).toBe("step 3: Post\nskipped");
+    expect([run.url, run.jobUrl, run.job, run.pipeline, run.step, run.children, run.expanded]).toEqual([url, url, null, null, { job: "test", name: "Run tests" }, [], false]);
+    // A failure allowed to fail keeps its steps closed; a job with no steps has no children.
+    expect([passing.expanded, passing.children.length, passing.tooltip]).toEqual([false, 1, expect.stringContaining("failed at step 1: Lint")]);
+    expect([plain.children, plain.expanded, plain.step]).toEqual([[], false, undefined]);
+  });
+
   it("puts the time left on a row with an estimate, ticking between snapshots, and the usual time in its tooltip", () => {
     const s = snapshot({
       icon_state: "running",

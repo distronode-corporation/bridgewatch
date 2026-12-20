@@ -76,6 +76,8 @@ export class Range {
   }
 }
 
+export const TextEditorRevealType = { Default: 0, InCenter: 1, InCenterIfOutsideViewport: 2, AtTop: 3 } as const;
+
 export const FoldingRangeKind = { Comment: 1, Imports: 2, Region: 3 } as const;
 
 export class FoldingRange {

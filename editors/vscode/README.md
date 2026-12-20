@@ -22,7 +22,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
   bridge and child pipeline, with the age, commit, branch and what started it (push,
   schedule, merge request). Each job has its own icon (passed, running, failed, allowed to
   fail, manual, skipped, canceled) and how long it ran; a failed one shows its first
-  failing line. Click a job to read its log, in its colours, with its sections folded and
+  failing line. A GitHub job lists its steps, and clicking one opens the job's log at the
+  step. Click a job to read its log, in its colours, with its sections folded and
   in the outline, and Refresh, Scroll to Bottom, Open in Browser and Save Log As on the
   tab; a running job's log is followed while its tab is visible. The watch's `jobs = "failures"`
   setting lists only the failures and gates, as in the tray. **Expand All** opens

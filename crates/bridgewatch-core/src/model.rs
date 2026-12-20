@@ -134,6 +134,35 @@ pub struct Job {
     /// writes exactly the bytes it wrote before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotation: Option<Annotation>,
+    /// The job's steps, as GitHub reports them; GitLab has none (its log's
+    /// sections play that part). Empty for a job that never ran.
+    ///
+    /// ⚠️ Skipped when empty, so every GitLab recording and every GitHub one
+    /// made without steps writes exactly the bytes it wrote before this field
+    /// existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<JobStep>,
+}
+
+/// One step of a GitHub job: where in the job it is, what it is called, and
+/// how it went, in GitHub's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStep {
+    /// Its position in the job, from 1.
+    pub number: u64,
+    /// The step's name, as written in the workflow or defaulted by its action.
+    pub name: String,
+    /// `queued`, `in_progress` or `completed`.
+    pub status: String,
+    /// `success`, `failure`, `skipped`, `cancelled`, ...; null until completed.
+    #[serde(default)]
+    pub conclusion: Option<String>,
+    /// When the step started (RFC 3339).
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// When the step finished.
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 /// One check-run annotation: where a failing step pointed, and what it said.

@@ -129,6 +129,20 @@ log, with the config of the run that reported the job.
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
 to.
 
+### GitHub steps
+
+A GitHub job lists its steps under it, each with its own icon and how long it ran, in
+GitHub's words (`queued`, `running`, `skipped`, `failed`, `timed out` and so on; a passed
+step shows only its time). A job that failed with a failed step opens on its steps, and its
+tooltip names the step: `failed at step 4: Run cargo test`. Clicking a step opens its
+job's log, in the same tab as the job's, scrolled to the step's section (GitHub's `Run
+...` group for a `run:` step); when the log read has no such section, because the step
+printed nothing or the line limit left it out, the tab opens as it would for the job.
+GitLab has no steps, so its jobs have nothing under them. The steps come from the CLI's
+JSON; see [Steps](github-actions.md#steps).
+
+![A failed GitHub job opened on its steps, the failed step marked, and its log opened at that step's section, in its colours](images/vscode-steps.png)
+
 ## Your commit
 
 The extension follows the commit checked out in each of the workspace's git repositories,
@@ -159,6 +173,8 @@ run, and its question says so. A pipeline's cancel or retry acts on that pipelin
 child pipelines are left as they are (the question says so when it has any), and each child
 is acted on from its own row. These run `bridgewatch cancel <url> --yes` and `bridgewatch
 retry <pipeline-url> --failed --yes`.
+
+![Cancel Pipeline on a running pipeline: the dialog asks "Cancel pipeline #512 on main-push?" over the Watches view, with Cancel and Cancel Pipeline](images/vscode-cancel.png)
 
 Each asks first, in a dialog naming the job or pipeline, where it is and the watch ("Retry
 job test:unit in pipeline #42 on main-push?"), because the extension then runs
@@ -251,6 +267,8 @@ the key it is about. A file with no problems clears the panel. Saving the file c
 again, without a message. A problem with no place in the file, such as no file at all, is
 shown in a message instead. A CLI from before `--json` says it does not know the flag, and
 the message says so.
+
+![Validate Configuration on a config with an unknown account and a base_url ending in a slash: the error and the warning in the Problems panel, each at its line and column, and squiggles in the file](images/vscode-config-problems.png)
 
 There is no "show the effective configuration" command. `bridgewatch config dump` prints
 the file with its defaults filled in, and the file can hold text a person typed that is a

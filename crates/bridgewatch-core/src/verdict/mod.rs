@@ -77,6 +77,10 @@ pub struct JobView {
     /// See [`Job::failure_line`].
     #[serde(default)]
     pub failure: Option<String>,
+    /// A GitHub job's steps; omitted when there are none, so a GitLab job and
+    /// a GitHub job that reported none serialise as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::model::JobStep>,
 }
 
 impl JobView {
@@ -93,6 +97,7 @@ impl JobView {
             finished_at: job.finished_at.clone(),
             duration: job_duration(job),
             failure: job.failure_line(),
+            steps: job.steps.clone(),
         }
     }
 }

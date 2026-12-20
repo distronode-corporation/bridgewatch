@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ICON_STATES, snapshot } from "../src/snapshot";
-import { JOB_SEVERITY, LOOKS, STARTING, age, approxDuration, jobLook, jobRan, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, problemStatusBar, statusBar, verdictWords } from "../src/status";
+import { JOB_SEVERITY, LOOKS, STARTING, age, approxDuration, jobLook, jobRan, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, problemStatusBar, statusBar, stepLook, stepSeconds, verdictWords } from "../src/status";
 import { recorded, row } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -81,6 +81,38 @@ describe("durations", () => {
     expect(jobSeconds({ ...j, started_at: "2026-12-16T11:02:00Z", finished_at: "2026-12-16T11:01:30Z" }, NOW)).toBe(0);
     expect(jobSeconds({ ...j, started_at: "2026-12-16T11:00:00Z" }, NOW)).toBeNull();
     expect(jobSeconds(j, NOW)).toBeNull();
+  });
+});
+
+describe("GitHub steps", () => {
+  it("has a look for every status and conclusion GitHub gives a step", () => {
+    const words = (status: string, conclusion: string | null) => {
+      const l = stepLook({ status, conclusion });
+      return [l.icon, l.color, l.words, l.background];
+    };
+    expect(words("in_progress", null)).toEqual(["sync~spin", null, "running", null]);
+    expect(words("queued", null)).toEqual(["clock", "disabledForeground", "queued", null]);
+    expect(words("waiting_for_runner", null)).toEqual(["clock", "disabledForeground", "waiting for runner", null]);
+    expect(words("completed", "success")).toEqual(["pass", "testing.iconPassed", "passed", null]);
+    expect(words("completed", "failure")).toEqual(["error", "testing.iconFailed", "failed", null]);
+    expect(words("completed", "timed_out")).toEqual(["error", "testing.iconFailed", "timed out", null]);
+    expect(words("completed", "startup_failure")).toEqual(["error", "testing.iconFailed", "startup failure", null]);
+    expect(words("completed", "skipped")).toEqual(["debug-step-over", "disabledForeground", "skipped", null]);
+    expect(words("completed", "cancelled")).toEqual(["circle-slash", "disabledForeground", "canceled", null]);
+    expect(words("completed", "action_required")).toEqual(["question", "disabledForeground", "action required", null]);
+    expect(words("completed", null)).toEqual(["question", "disabledForeground", "finished", null]);
+  });
+
+  it("times a running step to now, a finished one to its end, and not one that never started", () => {
+    const s = { status: "completed", started_at: "2026-12-16T11:00:00Z", completed_at: "2026-12-16T11:00:42Z" };
+    expect(stepSeconds(s, NOW)).toBe(42);
+    expect(stepSeconds({ ...s, status: "in_progress", completed_at: null }, NOW)).toBe(3600);
+    // A clock behind GitHub's reads 0, not a negative time.
+    expect(stepSeconds({ ...s, status: "in_progress", started_at: "2026-12-16T12:00:05Z" }, NOW)).toBe(0);
+    expect(stepSeconds({ ...s, completed_at: null }, NOW)).toBeNull();
+    expect(stepSeconds({ ...s, completed_at: "not a time" }, NOW)).toBeNull();
+    expect(stepSeconds({ ...s, started_at: null }, NOW)).toBeNull();
+    expect(stepSeconds({ ...s, started_at: "not a time" }, NOW)).toBeNull();
   });
 });
 

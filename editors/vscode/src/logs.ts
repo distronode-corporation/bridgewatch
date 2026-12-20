@@ -194,6 +194,23 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.changed.dispose();
   }
 
+  /**
+   * Scroll the log of `url` to the section of a GitHub step: the one named after it, or
+   * `Run <name>`, the title GitHub gives a `run:` step's group. False, and nothing moved,
+   * when the log read has no such section (the step printed none, or the line limit left
+   * it out).
+   */
+  reveal(url: string, step: string): boolean {
+    const key = this.byUrl.get(url);
+    const e = key === undefined ? undefined : this.entries.get(key);
+    if (e === undefined) return false;
+    const found = sections(e.tail).find((s) => s.name === step || s.name === `Run ${step}`);
+    if (found === undefined) return false;
+    const line = offset(e, this.deps.seconds()) + found.start;
+    for (const ed of this.editors(e)) ed.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.AtTop);
+    return true;
+  }
+
   /** The entry a URI names by its key, or the active editor's when none is given. */
   private byUri(uri: vscode.Uri | undefined): Entry | undefined {
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;

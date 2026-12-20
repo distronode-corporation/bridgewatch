@@ -61,6 +61,10 @@ Each problem has `severity` (`error` or `warning`), `path` (the key, such as
 `line` and `column`, which are `null` when the problem has no place in the file. The VS
 Code extension reads it to fill the Problems panel.
 
+A GitHub job in `check --json` and `watch --json` also carries its `steps`, described in
+[GitHub Actions](github-actions.md#steps); no other field changes, and a job without steps
+has no `steps` key.
+
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
 write the GUI's notification ledger; it keeps its own.
 

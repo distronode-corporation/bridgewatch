@@ -39,7 +39,12 @@ export type JobView = {
   duration: number | null;
   /** The first failing line of a failed job, or null. */
   failure: string | null;
+  /** A GitHub job's steps; absent (empty) for GitLab and for a job that reported none. */
+  steps: JobStep[];
 };
+
+/** One step of a GitHub job (`JobStep` in the core), in GitHub's own words. */
+export type JobStep = { number: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null };
 
 export type BridgeView = {
   name: string;
@@ -233,6 +238,19 @@ function job(v: unknown, what: string): JobView {
     finished_at: optString(o, "finished_at", what),
     duration: optSeconds(o, "duration", what),
     failure: optString(o, "failure", what),
+    steps: defaultList(o, "steps", what, step),
+  };
+}
+
+function step(v: unknown, what: string): JobStep {
+  const o = object(v, what);
+  return {
+    number: number(o, "number", what),
+    name: string(o, "name", what),
+    status: string(o, "status", what),
+    conclusion: optString(o, "conclusion", what),
+    started_at: optString(o, "started_at", what),
+    completed_at: optString(o, "completed_at", what),
   };
 }
 
