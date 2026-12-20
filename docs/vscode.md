@@ -94,8 +94,18 @@ a narrow side bar cuts off the end of its failing line rather than the time. Pri
 watches open expanded, secondary ones closed, and within a watch only the newest pipeline
 opens by itself, with any bridge and stage that holds a failure; **Expand All** on the
 view's title bar opens everything, and **Collapse All** closes it again. Clicking a job
-opens the end of its log in an editor tab (a job that has not started says it has no log
-yet), and clicking a bridge with nothing under it opens its pipeline in the browser.
+opens the end of its log in a read-only editor tab named after the job (a job that has not
+started says it has no log yet), and clicking a bridge with nothing under it opens its
+pipeline in the browser.
+
+The log of a job still running is followed: read again every 5 seconds
+(`bridgewatch.followLogSeconds`) while its tab is visible, until the job finishes, then
+once more. The header says it is following; a tab scrolled to the end stays at the end as
+lines arrive, and one scrolled up stays where it is. A tab in the background is not read
+until it is shown again, and a closed one is not read at all. A read that fails is retried
+after 5, 10, 20, 40, then every 60 seconds, and the header says why; it is never a
+notification. Each read is the same `bridgewatch log <job-url> --json`, one at a time per
+log, with the config of the run that reported the job.
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
 to.
 
@@ -208,6 +218,7 @@ after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wro
 | `bridgewatch.configPath` | empty | A `config.toml` to pass to the CLI as `--config`. Empty uses the CLI's own lookup: `$BRIDGEWATCH_CONFIG`, then the platform config directory (`bridgewatch config path`). |
 | `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` opens Pipeline Actions, `view` the Watches view. |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` or `off` (see [Notifications](#notifications)). |
+| `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
 `cliPath` and `configPath` are machine-scoped: VS Code reads them from user or remote

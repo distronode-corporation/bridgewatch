@@ -360,6 +360,16 @@ export function firstFailure(p: PipelineView): FailedJob | undefined {
   return found.find((f) => f.job.failure !== null) ?? found[0];
 }
 
+/** The job at this web URL anywhere in the snapshot: the parent's jobs and every bridge's, depth first. */
+export function findJob(s: Snapshot, url: string): JobView | undefined {
+  const visit = (jobs: JobView[], bridges: BridgeView[]): JobView | undefined => jobs.find((j) => j.web_url === url) ?? bridges.map((b) => visit(b.jobs, b.bridges)).find((j) => j !== undefined);
+  for (const w of s.watches) for (const r of w.rows) {
+    const j = visit(r.parent_jobs, r.bridges);
+    if (j !== undefined) return j;
+  }
+  return undefined;
+}
+
 export function findPipeline(s: Snapshot, watchId: string, pipelineId: number): PipelineView | undefined {
   return s.watches.find((w) => w.id === watchId)?.rows.find((r) => r.id === pipelineId);
 }

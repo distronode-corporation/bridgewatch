@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ShapeError,
+  findJob,
   findPipeline,
   firstFailure,
   iconState,
@@ -176,6 +177,27 @@ describe("helpers", () => {
     expect(findPipeline(s, "a", 3)?.state).toBe("running");
     expect(findPipeline(s, "a", 99)).toBeUndefined();
     expect(findPipeline(s, "nope", 3)).toBeUndefined();
+  });
+
+  it("finds a job by its URL in a parent's jobs or any bridge, however deep", () => {
+    const jobUrl = (id: number) => `https://gitlab.example/p/-/jobs/${id}`;
+    const bridge = (name: string, jobs: Record<string, unknown>[], bridges: Record<string, unknown>[] = []) => ({ name, status: "running", verdict: "running", verdict_jobs: [], jobs, bridges });
+    const deep = snapshot({
+      icon_state: "running",
+      watches: [
+        { id: "a", role: "primary", icon_state: "running", rows: [row({ id: 1 })], error: null },
+        {
+          id: "b",
+          role: "secondary",
+          icon_state: null,
+          rows: [row({ id: 2, parent_jobs: [job({ id: 3, web_url: jobUrl(3) })], bridges: [bridge("x", [], [bridge("y", [job({ id: 5, class: "live", web_url: jobUrl(5) })])])] })],
+          error: null,
+        },
+      ],
+      errors: [],
+      last_poll: "2026-12-16T10:00:00Z",
+    });
+    expect([findJob(deep, jobUrl(3))?.id, findJob(deep, jobUrl(5))?.class, findJob(deep, jobUrl(9))]).toEqual([3, "live", undefined]);
   });
 
   it("offers watches to wait on only when the CLI would not choose", () => {

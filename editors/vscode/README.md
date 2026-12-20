@@ -21,7 +21,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
   bridge and child pipeline, with the age, commit, branch and what started it (push,
   schedule, merge request). Each job has its own icon (passed, running, failed, allowed to
   fail, manual, skipped, canceled) and how long it ran; a failed one shows its first
-  failing line. Click a job to read the end of its log. The watch's `jobs = "failures"`
+  failing line. Click a job to read the end of its log; a running job's log is followed
+  while its tab is visible. The watch's `jobs = "failures"`
   setting lists only the failures and gates, as in the tray. **Expand All** opens
   everything.
 - **Notifications.** When a primary watch fails, a notification names the first failing
@@ -67,6 +68,7 @@ guide, or `bridgewatch auth login` in a terminal.
 | `bridgewatch.configPath` | empty | A `config.toml` to use instead of the CLI's own lookup, passed as `--config`. |
 | `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` (Pipeline Actions) or `view` (the Watches view). |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` (deploys, recoveries and manual gates too) or `off`. Token and sign-in warnings always show. |
+| `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
 `cliPath` and `configPath` are machine settings: they can be set in your user or remote

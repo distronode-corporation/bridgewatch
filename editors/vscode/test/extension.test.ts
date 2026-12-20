@@ -35,7 +35,7 @@ import { snapshot, waitResult } from "../src/snapshot";
 import type { Node } from "../src/tree";
 import type { Timers } from "../src/watcher";
 import { CONTRIBUTED_COMMANDS, ThemeColor, TreeItem, TreeItemCollapsibleState, Uri, fake, messagesAtLeast, repo } from "./fake-vscode";
-import { FAKE_CLI, Rig, fixture, job, recorded, row, until } from "./helpers";
+import { FAKE_CLI, Rig, fixture, job, manualTimers, recorded, row, until } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 const fixtureManifest = (): string => readFileSync(new URL("../package.json", import.meta.url), "utf8");
@@ -45,31 +45,6 @@ const SHA = "ca41ab285c888b276fb4fc798de9fd39f84ace41";
 
 /** Timers that never fire: a failed run is not retried during a test. */
 const idleTimers: Timers = { set: () => 0, clear: () => undefined };
-
-/** Timers a test fires by hand, by their delay. */
-function manualTimers() {
-  const pending = new Map<number, { fn: () => void; ms: number }>();
-  let next = 0;
-  const timers: Timers = {
-    set: (fn, ms) => {
-      next += 1;
-      pending.set(next, { fn, ms });
-      return next;
-    },
-    clear: (h) => void pending.delete(h as number),
-  };
-  return {
-    timers,
-    pending: (ms: number) => [...pending.values()].filter((t) => t.ms === ms).length,
-    fire(ms: number): void {
-      for (const [h, t] of [...pending]) {
-        if (t.ms !== ms) continue;
-        pending.delete(h);
-        t.fn();
-      }
-    },
-  };
-}
 
 /** A snapshot with one primary watch whose newest pipeline failed in a bridge, with a failure line. */
 function failedSnapshot(extra: Record<string, unknown>[] = []): Record<string, unknown> {
@@ -491,10 +466,12 @@ describe("failure notifications", () => {
     expect(m).toEqual({ severity: "error", text: "main-push abcdef0 failed: test:unit: src/a.test.ts:12: expected 1 to be 2", actions: ["Open Log", "Open in Browser"] });
     await until(() => fake.state.shown.length === 1, 5000, "the log");
     expect(call("log")).toEqual(["log", "https://gitlab.example/p/-/jobs/7", "--json"]);
-    expect(fake.state.shown[0]).toEqual({
+    expect(fake.state.shown[0]).toMatchObject({
       language: "log",
       content: "# test:unit: https://gitlab.example/p/-/jobs/7\n# The log is long; this is its end.\n\n$ npm test\nexpected 1 to be 2\n",
     });
+    // Read-only, under a key: the URI names neither the job's URL nor a config.
+    expect(fake.state.shown[0].uri.toString()).toBe("bridgewatch-log:/1/test-unit.log");
     expect(fake.state.progress[0]).toMatchObject({ title: "Bridgewatch: reading the log", cancellable: false });
   });
 
@@ -1181,6 +1158,42 @@ describe("Open Log and Open in Browser", () => {
       ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json"],
       ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json"],
     ]);
+  });
+
+  it("follows a running job's log through the CLI, with the run's config, and says in the header when a read fails", async () => {
+    const J9 = "https://gitlab.example/p/-/jobs/9";
+    const live = {
+      icon_state: "running",
+      watches: [{ id: "main-push", role: "primary", icon_state: "running", rows: [row({ id: 42, state: "running", deploy: "in_progress", parent_jobs: [job({ id: 9, name: "build", class: "live", status: "running", web_url: J9 })] })], error: null }],
+      errors: [],
+      last_poll: "2026-12-16T11:59:00Z",
+    };
+    fake.state.config.set("bridgewatch.configPath", "/home/u/a.toml");
+    const t = manualTimers();
+    await start(
+      {
+        watch: { stdout: [`${JSON.stringify(live)}\n`], hang: true },
+        log: { runs: [{ stdout: ['{"lines": ["a"], "truncated": false}'] }, { stderr: "error: GitLab refused: 502\n", exit: 70 }, { stdout: ['{"lines": ["a", "b"], "truncated": false}'] }] },
+      },
+      { timers: t.timers },
+    );
+    await until(() => roots().length === 1, 5000, "the view");
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: J9, label: "build" }));
+    const doc = fake.state.shown[0];
+    expect(doc.content).toBe(`# build: ${J9}\n# Following the running job: read again every 5s while this tab is visible.\n\na\n`);
+    t.fire(5000);
+    await until(() => doc.content.includes("failed"), 5000, "the failed read");
+    expect(doc.content).toContain("The last read failed (error: GitLab refused: 502); trying again in 5s.");
+    t.fire(5000);
+    await until(() => doc.content.endsWith("a\nb\n"), 5000, "the next read");
+    expect(rig.calls().filter((c) => c.includes("log"))).toEqual(Array(3).fill(["--config", "/home/u/a.toml", "log", J9, "--json"]));
+    // A CLI gone since is a failed read like any other: the header, not the status bar or a notification.
+    fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch");
+    const bar = fake.state.statusBar!.text;
+    t.fire(5000);
+    await until(() => doc.content.includes("not found"), 5000, "the missing CLI");
+    expect(doc.content).toContain("The last read failed (bridgewatch CLI not found); trying again in 5s.");
+    expect([fake.state.statusBar!.text, fake.state.messages]).toEqual([bar, []]);
   });
 
   it("opens nothing for a log the extension was deactivated while reading", async () => {

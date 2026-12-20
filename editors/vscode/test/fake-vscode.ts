@@ -60,6 +60,53 @@ export class ThemeIcon {
   ) {}
 }
 
+export class Position {
+  constructor(
+    readonly line: number,
+    readonly character: number,
+  ) {}
+}
+
+export class Range {
+  readonly start: Position;
+  readonly end: Position;
+  constructor(startLine: number, startCharacter: number, endLine: number, endCharacter: number) {
+    this.start = new Position(startLine, startCharacter);
+    this.end = new Position(endLine, endCharacter);
+  }
+}
+
+/** An open document, as a content provider answers for it. */
+export class FakeDocument {
+  constructor(
+    readonly uri: Uri,
+    public language: string,
+    public content: string,
+  ) {}
+  getText(): string {
+    return this.content;
+  }
+  /** As the real one counts: a final newline starts one more, empty, line. */
+  get lineCount(): number {
+    return this.content.split("\n").length;
+  }
+}
+
+/** A visible editor. Every line shows until a test scrolls it by setting `visibleRanges`. */
+export class FakeEditor {
+  visibleRanges: Range[];
+  readonly reveals: Range[] = [];
+  constructor(readonly document: FakeDocument) {
+    const last = document.lineCount - 1;
+    this.visibleRanges = [new Range(0, 0, last, 0)];
+  }
+  revealRange(range: Range): void {
+    this.reveals.push(range);
+  }
+}
+
+type ContentProvider = { provideTextDocumentContent(uri: Uri): string; onDidChange?: (fn: Listener<Uri>) => Disposable };
+
 export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } as const;
 
 export class TreeItem {
@@ -118,8 +165,15 @@ function fresh() {
     cancelAfterMs: null as number | null,
     opened: [] as string[],
     clipboard: "",
-    documents: [] as { language: string; content: string }[],
-    shown: [] as { language: string; content: string }[],
+    documents: [] as FakeDocument[],
+    shown: [] as FakeDocument[],
+    /** Content providers by scheme, and the documents they answer for that are open, by URI. */
+    providers: new Map<string, ContentProvider>(),
+    open: new Map<string, FakeDocument>(),
+    editors: [] as FakeEditor[],
+    editorsChanged: new EventEmitter<readonly FakeEditor[]>(),
+    documentClosed: new EventEmitter<FakeDocument>(),
+    documentChanged: new EventEmitter<{ document: FakeDocument }>(),
     terminals: [] as { name: string; sent: string[]; shown: boolean }[],
     output: [] as { level: string; text: string }[],
     outputShown: 0,
@@ -150,9 +204,28 @@ function fresh() {
   };
 }
 
-export const fake = { state: fresh(), reset(): void {
-  fake.state = fresh();
-} };
+export const fake = {
+  state: fresh(),
+  reset(): void {
+    fake.state = fresh();
+  },
+  /** The person switches away from every tab showing `uri` (or back, with `show`). */
+  hide(uri: Uri): void {
+    fake.state.editors = fake.state.editors.filter((e) => e.document.uri.toString() !== uri.toString());
+    fake.state.editorsChanged.fire(fake.state.editors);
+  },
+  /** The person closes `uri`'s tab, and VS Code lets the document go. */
+  close(uri: Uri): void {
+    const doc = fake.state.open.get(uri.toString());
+    fake.hide(uri);
+    if (doc === undefined) return;
+    fake.state.open.delete(uri.toString());
+    fake.state.documentClosed.fire(doc);
+  },
+  editor(uri: Uri): FakeEditor | undefined {
+    return fake.state.editors.find((e) => e.document.uri.toString() === uri.toString());
+  },
+};
 
 /** Resolves once `n` messages have been shown (or rejects after a while). */
 export async function messagesAtLeast(n: number, timeoutMs = 4000): Promise<Message[]> {
@@ -246,9 +319,21 @@ export const window = {
     const uri = fake.state.activeFile;
     return uri === null ? undefined : { document: { uri } };
   },
-  showTextDocument(doc: { language: string; content: string }) {
+  showTextDocument(doc: FakeDocument, _options?: { preview?: boolean }) {
     fake.state.shown.push(doc);
-    return Promise.resolve({});
+    let ed = fake.state.editors.find((e) => e.document === doc);
+    if (ed === undefined) {
+      ed = new FakeEditor(doc);
+      fake.state.editors.push(ed);
+      fake.state.editorsChanged.fire(fake.state.editors);
+    }
+    return Promise.resolve(ed);
+  },
+  get visibleTextEditors(): readonly FakeEditor[] {
+    return fake.state.editors;
+  },
+  onDidChangeVisibleTextEditors(fn: Listener<readonly FakeEditor[]>) {
+    return fake.state.editorsChanged.event(fn);
   },
 };
 
@@ -276,9 +361,42 @@ export const workspace = {
   getWorkspaceFolder(uri: Uri) {
     return fake.state.folders.find((f) => uri.path.startsWith(`${f.uri.path}/`));
   },
-  openTextDocument(options: { language: string; content: string }) {
-    fake.state.documents.push(options);
-    return Promise.resolve(options);
+  /** A content provider's document, its language from the path's extension as VS Code picks one. */
+  openTextDocument(arg: Uri) {
+    const provider = fake.state.providers.get(arg.scheme);
+    if (provider === undefined) return Promise.reject(new Error(`no provider for ${arg.scheme}`));
+    let doc = fake.state.open.get(arg.toString());
+    if (doc === undefined) {
+      doc = new FakeDocument(arg, arg.path.endsWith(".log") ? "log" : "plaintext", provider.provideTextDocumentContent(arg));
+      fake.state.open.set(arg.toString(), doc);
+      fake.state.documents.push(doc);
+    }
+    return Promise.resolve(doc);
+  },
+  registerTextDocumentContentProvider(scheme: string, provider: ContentProvider) {
+    if (fake.state.providers.has(scheme)) throw new Error(`a provider for ${scheme} is registered`);
+    fake.state.providers.set(scheme, provider);
+    // An open document asks its provider again when the provider says it changed, and reports the change only if the text did.
+    const sub = provider.onDidChange?.((uri) => {
+      const doc = fake.state.open.get(uri.toString());
+      if (doc === undefined) return;
+      const text = provider.provideTextDocumentContent(uri);
+      if (text === doc.content) return;
+      doc.content = text;
+      fake.state.documentChanged.fire({ document: doc });
+    });
+    return {
+      dispose: () => {
+        sub?.dispose();
+        fake.state.providers.delete(scheme);
+      },
+    };
+  },
+  onDidCloseTextDocument(fn: Listener<FakeDocument>) {
+    return fake.state.documentClosed.event(fn);
+  },
+  onDidChangeTextDocument(fn: Listener<{ document: FakeDocument }>) {
+    return fake.state.documentChanged.event(fn);
   },
 };
 

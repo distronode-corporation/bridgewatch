@@ -36,12 +36,14 @@ import {
 } from "./cli";
 import {
   type FailedJob,
+  type LogTail,
   type Notification,
   type PipelineView,
   ShapeError,
   type Snapshot,
   type WaitResult,
   type WatchView,
+  findJob,
   findPipeline,
   firstFailure,
   logTail,
@@ -50,6 +52,7 @@ import {
   waitCandidates,
   waitResult,
 } from "./snapshot";
+import { LogDocuments, followSeconds } from "./logs";
 import { LOOKS, STARTING, type StatusBarView, problemStatusBar, rowWhere, statusBar } from "./status";
 import { type Node, buildTree, ticks } from "./tree";
 import { WatchesProvider } from "./view";
@@ -263,6 +266,7 @@ class Controller {
   private readonly runs = new Set<ChildProcess>();
   private disposed = false;
   private readonly timers: Timers;
+  private readonly logs: LogDocuments;
 
   constructor(
     context: vscode.ExtensionContext,
@@ -275,6 +279,15 @@ class Controller {
     this.status.command = statusClick().command;
     this.show(STARTING);
     this.status.show();
+    this.logs = new LogDocuments({
+      read: async (url, setting) => {
+        const r = await this.readTail(url, setting);
+        return "lines" in r ? { ok: true, tail: r } : { ok: false, message: r.problem.kind === "missing" ? "bridgewatch CLI not found" : r.problem.message };
+      },
+      live: (url) => (this.snapshot === null ? undefined : findJob(this.snapshot, url))?.class === "live",
+      seconds: () => followSeconds(vscode.workspace.getConfiguration("bridgewatch").get<unknown>("followLogSeconds", 5)),
+      timers: this.timers,
+    });
     this.watcher = new Watcher({
       spawner: deps.spawner,
       resolve: () => this.resolve(),
@@ -297,6 +310,7 @@ class Controller {
       this.output,
       this.status,
       this.provider,
+      this.logs,
       tree,
       vscode.commands.registerCommand("bridgewatch.showWatches", () => vscode.commands.executeCommand("bridgewatch.watches.focus")),
       vscode.commands.registerCommand("bridgewatch.restart", () => this.restart()),
@@ -713,35 +727,39 @@ class Controller {
     await vscode.env.openExternal(vscode.Uri.parse(url));
   }
 
-  /** `bridgewatch log <job-url> --json`, opened in a new untitled editor (nothing is written to disk). */
+  /** `bridgewatch log <job-url> --json`, opened as a read-only document (nothing is written to disk), followed while the job runs. */
   async openLog(url: string | null, name: string | null, setting: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
+    const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.readTail(url, setting));
+    if (this.disposed) return;
+    if (!("lines" in r)) return r.bar ? this.onProblem(r.problem) : void this.announce(r.problem, this.configFor(setting));
+    await this.logs.open(url, name ?? "job", setting, r);
+  }
+
+  /**
+   * One `bridgewatch log --json`. A problem with the CLI itself (none found, one that
+   * would not start) is `bar`: it is the status bar's to show, as the watcher's are.
+   */
+  private async readTail(url: string, setting: string): Promise<LogTail | { problem: Problem; bar: boolean }> {
     const file = await this.resolve();
-    if (file === null) return this.onProblem(missing());
-    const config = this.configFor(setting);
+    if (file === null) return { problem: missing(), bar: true };
     let result;
     try {
-      result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json"])).done);
+      result = await this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json"])).done;
     } catch (e) {
-      if (this.disposed) return;
-      return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
+      return { problem: isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message }, bar: true };
     }
-    if (this.disposed) return;
     if (result.code !== EXIT.OK) {
       const p = classifyExit(result.code, result.stderr);
       this.output.warn(p.message);
-      return void this.announce(p, config);
+      return { problem: p, bar: false };
     }
-    let tail;
     try {
-      tail = logTail(JSON.parse(result.stdout));
+      return logTail(JSON.parse(result.stdout));
     } catch (e) {
       const why = e instanceof ShapeError ? e.message : "not JSON";
-      return void this.announce({ kind: "failed", code: EXIT.OK, message: `bridgewatch log --json printed something unexpected (${why}).` }, config);
+      return { problem: { kind: "failed", code: EXIT.OK, message: `bridgewatch log --json printed something unexpected (${why}).` }, bar: false };
     }
-    const header = [`# ${name ?? "job"}: ${url}`, ...(tail.truncated ? ["# The log is long; this is its end."] : []), ...(tail.lines.length === 0 ? ["# The log is empty."] : []), ""];
-    const doc = await vscode.workspace.openTextDocument({ language: "log", content: [...header, ...tail.lines].join("\n") + "\n" });
-    await vscode.window.showTextDocument(doc, { preview: true });
   }
 
   /** The commit to wait for: HEAD of the folder in front, from the git extension or git. */

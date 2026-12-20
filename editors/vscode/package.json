@@ -325,6 +325,13 @@
           ],
           "default": "actions",
           "markdownDescription": "What a click on the Bridgewatch status bar item does."
+        },
+        "bridgewatch.followLogSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 300,
+          "markdownDescription": "How often, in seconds, an open log of a running job is read again while its tab is visible, until the job finishes. `0` reads a log once and never follows it."
         }
       }
     }
