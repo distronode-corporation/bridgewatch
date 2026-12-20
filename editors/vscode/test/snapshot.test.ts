@@ -83,6 +83,13 @@ describe("snapshot", () => {
     const mode = (jobs: unknown) => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: null, jobs }] }).watches[0].jobs;
     expect([mode(undefined), mode("all"), mode("failures"), mode("newer")]).toEqual(["all", "all", "failures", "all"]);
     expect(() => mode(3)).toThrow("snapshot.watches[0].jobs is not a string");
+    const w = (over: Record<string, unknown>) => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: null, ...over }] }).watches[0];
+    expect([w({}).actions, w({}).provider, w({ actions: true }).actions, w({ provider: "github" }).provider]).toEqual([false, "gitlab", true, "github"]);
+    expect(() => w({ actions: "yes" })).toThrow("snapshot.watches[0].actions is not a boolean");
+    expect(() => w({ provider: 1 })).toThrow("snapshot.watches[0].provider is not a string");
+    const b = (child_id: unknown) => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [], child_id }] })).watches[0].rows[0].bridges[0].child_id;
+    expect([b(undefined), b(null), b(9)]).toEqual([null, null, 9]);
+    expect(() => b("9")).toThrow("bridges[0].child_id is not a whole number");
     for (const duration of ["12", -1, Number.POSITIVE_INFINITY]) {
       expect(() => snapshot(bad({ parent_jobs: [job({ duration })] }))).toThrow("rows[0].parent_jobs[0].duration is not a number of seconds");
     }

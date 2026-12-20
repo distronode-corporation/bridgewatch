@@ -47,6 +47,8 @@ export type BridgeView = {
   /** `passed`, `failed`, `dead`, `awaiting_gate`, `running`, ... */
   verdict: string;
   verdict_jobs: string[];
+  /** The child pipeline's id, when one was created. */
+  child_id: number | null;
   child_url: string | null;
   web_url: string | null;
   jobs: JobView[];
@@ -87,6 +89,10 @@ export type WatchView = {
   error: string | null;
   /** Which jobs to draw (`show.jobs`, else `ui.jobs`, resolved by the core): every one, or only the verdict's. */
   jobs: JobsMode;
+  /** The account's provider, `gitlab` (omitted by the core) or `github`. Play is GitLab's alone. */
+  provider: string;
+  /** The account has `actions = true`, so retry and play may be offered (omitted when false). The CLI refuses a write regardless. */
+  actions: boolean;
 };
 
 /** `JobsMode` in the core. Every job is in the rows either way; this says which to draw. */
@@ -216,6 +222,7 @@ function bridge(v: unknown, what: string): BridgeView {
     status: string(o, "status", what),
     verdict: string(o, "verdict", what),
     verdict_jobs: list(o, "verdict_jobs", what, str),
+    child_id: optNumber(o, "child_id", what),
     child_url: optString(o, "child_url", what),
     web_url: optString(o, "web_url", what),
     jobs: list(o, "jobs", what, job),
@@ -273,6 +280,8 @@ function watch(v: unknown, what: string): WatchView {
     rows: list(o, "rows", what, pipeline),
     error: optString(o, "error", what),
     jobs: jobsMode(o, what),
+    provider: o.provider === undefined ? "gitlab" : string(o, "provider", what),
+    actions: o.actions === undefined ? false : bool(o, "actions", what),
   };
 }
 

@@ -22,6 +22,8 @@ actions = true
 - **GitHub has no manual jobs**, so there is no play there. Retry is GitHub's re-run of
   one job, which runs again under the same id as a new attempt of its run.
 - **The CLI:** `bridgewatch retry <job-url>` and `bridgewatch play <job-url>`, see [CLI](cli.md).
+- **VS Code:** the extension offers the same two on a job row for the same accounts, asks in
+  a dialog, then runs the CLI with `--yes`; see [Retry and play in VS Code](vscode.md#retry-and-play).
 
 What the token needs:
 

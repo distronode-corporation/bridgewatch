@@ -13,7 +13,9 @@ import { isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
+import { type JobAction, confirmText } from "./actions";
 import {
+  ACTIONS_URL,
   EXIT,
   INSTALL_URL,
   type Problem,
@@ -216,6 +218,8 @@ class Controller {
   /** Notifications other than token warnings are dropped until this time (ms); Infinity until resumed. */
   private pausedUntil = 0;
   private pauseTimer: unknown = null;
+  /** Job URLs with a retry or play in flight: one request per job however often it is clicked. */
+  private readonly busy = new Set<string>();
   /** What the status bar shows, without the pause line, so pausing can redraw it. */
   private bar: StatusBarView = STARTING;
   /**
@@ -280,6 +284,9 @@ class Controller {
         return this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting);
       }),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
+      vscode.commands.registerCommand("bridgewatch.retryJob", (node?: Node) => this.jobAction("retry", node)),
+      vscode.commands.registerCommand("bridgewatch.playJob", (node?: Node) => this.jobAction("play", node)),
+      vscode.commands.registerCommand("bridgewatch.copyFailure", (node?: Node) => this.copyFailure(node)),
       vscode.commands.registerCommand("bridgewatch.pauseNotifications", () => this.pauseNotifications()),
       vscode.commands.registerCommand("bridgewatch.resumeNotifications", () => this.setPause(0)),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -369,7 +376,7 @@ class Controller {
     // Only the current run's snapshots reach here, and the next run's setting is taken
     // only once this one has closed.
     this.snapshotSetting = this.watchSetting;
-    this.provider.set(buildTree(s, this.received, this.received));
+    this.drawTree(this.received);
     this.stopTicking();
     if (ticks(s)) this.startTicking();
     // A watch that cannot sign in still produces a snapshot: its error says so.
@@ -389,12 +396,69 @@ class Controller {
    */
   private startTicking(): void {
     this.tick = this.timers.set(() => {
-      const s = this.snapshot as Snapshot;
       const now = this.deps.now();
-      this.provider.set(buildTree(s, now, this.received));
-      if (this.barFromSnapshot) this.show(statusBar(s, now, this.received));
+      this.drawTree(now);
+      if (this.barFromSnapshot) this.show(statusBar(this.snapshot as Snapshot, now, this.received));
       this.startTicking();
     }, TICK_MS);
+  }
+
+  /** The view from the last snapshot, the clock and the writes in flight. Only called once a snapshot has arrived. */
+  private drawTree(now: number = this.deps.now()): void {
+    this.provider.set(buildTree(this.snapshot as Snapshot, now, { received: this.received, busy: this.busy }));
+  }
+
+  /**
+   * Retry or Play: asked first in a modal naming the job, where it is and the watch, then
+   * `bridgewatch retry|play <job-url> --yes`, with the config of the run that reported the
+   * job. `--yes` skips the CLI's own question, which is why this one is asked; the CLI's
+   * `actions = true` check stays the safety net. The extension sends nothing itself.
+   */
+  async jobAction(action: JobAction, node?: Node): Promise<void> {
+    const job = node?.job ?? null;
+    const url = node?.jobUrl ?? null;
+    if (job === null || url === null || !(action === "retry" ? job.retry : job.play) || this.busy.has(url)) return;
+    const setting = this.snapshotSetting;
+    const verb = action === "retry" ? "Retry" : "Play";
+    const pick = await vscode.window.showWarningMessage(confirmText(action, job.name, job.where, job.watch), { modal: true }, verb);
+    // Another click may have sent it while this one was asking.
+    if (pick !== verb || this.disposed || this.busy.has(url)) return;
+    this.busy.add(url);
+    this.drawTree();
+    let result;
+    try {
+      const file = await this.resolve();
+      if (file === null) return this.onProblem(missing());
+      this.output.info(`${action}: ${url}`);
+      result = await this.run(file, withConfig({ ...settings(), configPath: setting }, [action, url, "--yes"])).done;
+    } catch (e) {
+      if (this.disposed) return;
+      return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
+    } finally {
+      this.busy.delete(url);
+      if (!this.disposed) this.drawTree();
+    }
+    if (this.disposed) return;
+    if (result.code === EXIT.OK) {
+      // The next snapshot shows the new state; the watch is not restarted.
+      const said = result.stdout.trim().split("\n")[0];
+      void vscode.window.showInformationMessage(`Bridgewatch: ${said === "" ? `${action === "retry" ? "retried" : "started"} ${job.name}` : said}.`);
+      return;
+    }
+    const p = classifyExit(result.code, result.stderr);
+    this.output.warn(p.message);
+    if (result.code === EXIT.CONFIG && /running jobs is switched off/.test(result.stderr)) {
+      return offer(vscode.window.showWarningMessage, `Bridgewatch: the account of ${job.watch} does not allow retry and play. Set actions = true on it to allow them.`, [["Setup Guide", openUrl(ACTIONS_URL)]]);
+    }
+    return this.announce(p, this.configFor(setting));
+  }
+
+  /** The tray's "Copy failure as Markdown", onto the clipboard. */
+  async copyFailure(node?: Node): Promise<void> {
+    const job = node?.job ?? null;
+    if (job === null || job.markdown === null) return;
+    await vscode.env.clipboard.writeText(job.markdown);
+    void vscode.window.showInformationMessage(`Copied the failure of ${job.name} as Markdown.`);
   }
 
   private stopTicking(): void {

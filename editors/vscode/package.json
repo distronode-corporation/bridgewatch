@@ -117,6 +117,24 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "bridgewatch.retryJob",
+        "title": "Retry Job",
+        "category": "Bridgewatch",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "bridgewatch.playJob",
+        "title": "Play Job",
+        "category": "Bridgewatch",
+        "icon": "$(play)"
+      },
+      {
+        "command": "bridgewatch.copyFailure",
+        "title": "Copy Failure as Markdown",
+        "category": "Bridgewatch",
+        "icon": "$(copy)"
+      },
+      {
         "command": "bridgewatch.pauseNotifications",
         "title": "Pause Notifications",
         "category": "Bridgewatch"
@@ -160,6 +178,41 @@
           "command": "bridgewatch.openInBrowser",
           "when": "view == bridgewatch.watches && viewItem =~ /\\blink\\b/",
           "group": "inline@2"
+        },
+        {
+          "command": "bridgewatch.retryJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bretryable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.playJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bplayable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.retryJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bretryable\\b/",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "bridgewatch.playJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bplayable\\b/",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "bridgewatch.openLog",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\blog\\b/",
+          "group": "2_open@1"
+        },
+        {
+          "command": "bridgewatch.openInBrowser",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\blink\\b/",
+          "group": "2_open@2"
+        },
+        {
+          "command": "bridgewatch.copyFailure",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bcopyable\\b/",
+          "group": "3_copy@1"
         }
       ],
       "commandPalette": [
@@ -185,6 +238,18 @@
         },
         {
           "command": "bridgewatch.openInBrowser",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.retryJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.playJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.copyFailure",
           "when": "false"
         },
         {

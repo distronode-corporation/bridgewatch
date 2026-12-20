@@ -51,9 +51,19 @@ describe("buildTree", () => {
     expect(android.expanded).toBe(true);
     expect(find(p.children, "trigger:ios").expanded).toBe(false);
     const failed = find(android.children, "verify:android");
-    expect(failed.contextValue).toBe("job link log");
     expect(failed.jobUrl).toBe(failed.url);
-    expect(failed.job).toEqual({ name: "verify:android", ran: true });
+    // No `actions` on this watch's account: copy, but no retry or play.
+    expect(failed.job).toEqual({
+      name: "verify:android",
+      ran: true,
+      watch: "main-push",
+      where: "child pipeline #2857465094 of trigger:android",
+      retry: false,
+      play: false,
+      markdown:
+        "`verify:android` failed in acme-corp/monorepo, child pipeline #2857465094 of trigger:android.\n\n```\nscript failure\n```\n\nhttps://gitlab.com/acme-corp/monorepo/-/jobs/16558670141\n",
+    });
+    expect(failed.contextValue).toBe("job link log copyable");
     expect(failed.description).toBe("13m 08s · script failure");
     // Every job, grouped by stage; the stage holding the failure opens, failure first.
     const verify = android.children[0];
@@ -66,7 +76,7 @@ describe("buildTree", () => {
     ]);
     expect(failed.id).toBe(`${verify.id}/job:16558670141`);
     expect(verify.id).toBe(`${android.id}/stage:verify`);
-    expect(find(verify.children, "publish:android_bundle").job).toEqual({ name: "publish:android_bundle", ran: false });
+    expect(find(verify.children, "publish:android_bundle").job).toMatchObject({ name: "publish:android_bundle", ran: false, play: false, markdown: null });
     // The parent's own jobs come first, stages in pipeline order, then the bridges.
     expect(p.children.map((n) => n.label)).toEqual([".pre", "test", "scan-verify", "trigger:ios", "trigger:android", "trigger:voice_agent", "trigger:website"]);
     expect(find(p.children, "trigger:voice_agent").children.map((n) => [n.label, n.icon.id])).toEqual([
@@ -200,7 +210,7 @@ describe("buildTree", () => {
     const [p] = buildTree(s, NOW)[0].children;
     expect(p.description).toBe("5m ago · about 4m left · push");
     expect(p.tooltip.split("\n")[1]).toBe("usually deploys in ~9m: about 4m left");
-    expect(buildTree(s, NOW + 300_000, NOW)[0].children[0].description).toBe("10m ago · 1m over · push");
+    expect(buildTree(s, NOW + 300_000, { received: NOW })[0].children[0].description).toBe("10m ago · 1m over · push");
   });
 
   it("ticks only for an estimate or a running job that has started", () => {
@@ -309,6 +319,65 @@ describe("buildTree", () => {
       const moved = tree("all", { parent_jobs: JOBS.map((j) => (j.class === "ignored" ? j : { ...j, class: "passed", status: "success" })) });
       // The same ids (only the order moves, once nothing has failed): the view keeps what is open.
       expect(ids(moved).sort()).toEqual(ids(tree("all")).sort());
+    });
+  });
+
+  describe("retry, play and copy", () => {
+    const snap = (watch: Record<string, unknown>) =>
+      snapshot({
+        icon_state: "failed",
+        watches: [
+          {
+            id: "w",
+            role: "primary",
+            icon_state: "failed",
+            rows: [
+              row({
+                state: "failed",
+                parent_jobs: [
+                  job({ id: 1, name: "unit", class: "blocking_failure", status: "failed", web_url: "https://gitlab.example/p/-/jobs/1" }),
+                  job({ id: 2, name: "deploy", class: "gate", status: "manual", web_url: "https://gitlab.example/p/-/jobs/2" }),
+                  job({ id: 3, name: "smoke", class: "not_built", status: "canceled", web_url: "https://gitlab.example/p/-/jobs/3" }),
+                  job({ id: 4, name: "build", web_url: "https://gitlab.example/p/-/jobs/4" }),
+                ],
+                bridges: [
+                  { name: "trigger:web", status: "failed", verdict: "failed", verdict_jobs: [], child_url: null, web_url: null, jobs: [job({ id: 5, name: "e2e", class: "blocking_failure", status: "failed", web_url: null })], bridges: [] },
+                ],
+              }),
+            ],
+            error: null,
+            ...watch,
+          },
+        ],
+        errors: [],
+        last_poll: "x",
+      });
+    const jobsOf = (nodes: Node[]): Node[] => nodes.flatMap((n) => (n.job === null ? jobsOf(n.children) : [n]));
+
+    it("offers Retry and Play only where the account allows them, and Play only on GitLab", () => {
+      const words = (w: Record<string, unknown>) => jobsOf(buildTree(snap(w), NOW)).map((n) => [n.label, n.contextValue]);
+      expect(words({ actions: true })).toEqual([
+        ["unit", "job link log retryable copyable"],
+        ["deploy", "job link log playable"],
+        ["smoke", "job link log retryable"],
+        ["build", "job link log"],
+        // No page: nothing to send a retry to, but the failure still copies.
+        ["e2e", "job copyable"],
+      ]);
+      expect(words({}).map(([, c]) => c)).toEqual(["job link log copyable", "job link log", "job link log", "job link log", "job copyable"]);
+      expect(words({ actions: true, provider: "github" })[1]).toEqual(["deploy", "job link log"]);
+    });
+
+    it("words where a job is for the confirm and the copy, by provider and child", () => {
+      const where = (w: Record<string, unknown>) => jobsOf(buildTree(snap(w), NOW)).map((n) => n.job?.where);
+      expect(where({})).toEqual(["pipeline #3", "pipeline #3", "pipeline #3", "pipeline #3", "child pipeline of trigger:web"]);
+      expect(where({ provider: "github" })).toEqual(["workflow run #3", "workflow run #3", "workflow run #3", "workflow run #3", "workflow run trigger:web"]);
+    });
+
+    it("spins a job with a write in flight and offers it nothing more until it lands", () => {
+      const [unit] = jobsOf(buildTree(snap({ actions: true }), NOW, { busy: new Set(["https://gitlab.example/p/-/jobs/1"]) }));
+      expect([unit.icon.id, unit.contextValue, unit.job?.retry]).toEqual(["sync~spin", "job link log copyable", false]);
+      expect(unit.tooltip.endsWith("a retry or play is on its way")).toBe(true);
     });
   });
 

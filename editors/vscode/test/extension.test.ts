@@ -9,13 +9,13 @@
 import { execFileSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { INSTALL_URL, SETUP_URL, SIGN_IN_URL, type Spawner } from "../src/cli";
+import { ACTIONS_URL, INSTALL_URL, SETUP_URL, SIGN_IN_URL, type Spawner } from "../src/cli";
 import {
   type Deps,
   PAUSE_MS,
@@ -38,6 +38,7 @@ import { CONTRIBUTED_COMMANDS, ThemeColor, TreeItem, TreeItemCollapsibleState, U
 import { FAKE_CLI, Rig, fixture, job, recorded, row, until } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
+const fixtureManifest = (): string => readFileSync(new URL("../package.json", import.meta.url), "utf8");
 const DWF_LINE = fixture("watch-deployed-with-failure.jsonl").trimEnd();
 const NOT_SIGNED_IN_LINE = fixture("watch-not-signed-in.jsonl").trimEnd();
 const SHA = "ca41ab285c888b276fb4fc798de9fd39f84ace41";
@@ -706,6 +707,188 @@ describe("every kind of notification, and a pause", () => {
   });
 });
 
+describe("Retry, Play and Copy Failure", () => {
+  const RETRY_URL = "https://gitlab.example/p/-/jobs/7";
+  const PLAY_URL = "https://gitlab.example/p/-/jobs/8";
+  /** failedSnapshot, with `actions` on its watch and a manual job in its child. */
+  function actionable(actions: boolean): string {
+    const s = failedSnapshot() as { watches: Record<string, unknown>[] };
+    const w = s.watches[0] as { rows: { bridges: { jobs: unknown[] }[] }[] };
+    w.rows[0].bridges[0].jobs.push(job({ id: 8, name: "deploy", class: "gate", status: "manual", web_url: PLAY_URL }));
+    return JSON.stringify({ ...s, watches: [{ ...s.watches[0], actions }] });
+  }
+  const jobNamed = (name: string): Node => {
+    const walk = (ns: Node[]): Node[] => ns.flatMap((n) => [n, ...walk(n.children)]);
+    return walk(roots()).find((n) => n.label === name && n.job !== null) as Node;
+  };
+  const begin = async (scenario: Record<string, unknown>, actions = true, configPath = "") => {
+    if (configPath !== "") fake.state.config.set("bridgewatch.configPath", configPath);
+    await start({ watch: { stdout: [`${actionable(actions)}\n`], hang: true }, ...scenario });
+    await until(() => roots().length === 1, 5000, "the view");
+  };
+
+  it("offers no Retry or Play for a watch whose account lacks actions, and the menus key on the words", async () => {
+    await begin({}, false);
+    expect(jobNamed("test:unit").contextValue).toBe("job link log copyable");
+    expect(jobNamed("deploy").contextValue).toBe("job link log");
+    // The command does nothing for a node that does not offer it, even if called anyway.
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    await fake.state.commands.get("bridgewatch.playJob")!(jobNamed("test:unit"));
+    await fake.state.commands.get("bridgewatch.retryJob")!();
+    await fake.state.commands.get("bridgewatch.copyFailure")!(jobNamed("deploy"));
+    await fake.state.commands.get("bridgewatch.copyFailure")!();
+    expect([fake.state.messages, fake.state.clipboard, call("retry"), call("play")]).toEqual([[], "", undefined, undefined]);
+    const manifest = JSON.parse(fixtureManifest()) as { contributes: { menus: Record<string, { command: string; when: string }[]> } };
+    const when = (cmd: string) => manifest.contributes.menus["view/item/context"].filter((m) => m.command === cmd).map((m) => m.when);
+    expect(when("bridgewatch.retryJob").every((w) => w.includes("\\bretryable\\b"))).toBe(true);
+    expect(when("bridgewatch.playJob").every((w) => w.includes("\\bplayable\\b"))).toBe(true);
+    expect(when("bridgewatch.copyFailure").every((w) => w.includes("\\bcopyable\\b"))).toBe(true);
+    expect(manifest.contributes.menus.commandPalette.filter((m) => ["bridgewatch.retryJob", "bridgewatch.playJob", "bridgewatch.copyFailure"].includes(m.command)).map((m) => m.when)).toEqual(["false", "false", "false"]);
+  });
+
+  it("sends nothing when the confirm is cancelled", async () => {
+    await begin({ retry: { stdout: ["retried job 7\n"] } });
+    fake.state.answers.push(undefined);
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.messages).toEqual([{ severity: "warning", text: "Retry job test:unit in child pipeline of trigger:web on main-push?", actions: ["Retry"], modal: true }]);
+    expect(call("retry")).toBeUndefined();
+  });
+
+  it("runs exactly one retry with --yes and the run's config, spins meanwhile, ignores a second click, and says it went", async () => {
+    await begin({ retry: { stdout: ["retried job 7: https://gitlab.example/p/-/jobs/70\n"], delayMs: 300 } }, true, "/home/u/bw.toml");
+    fake.state.answers.push("Retry");
+    const sent = fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit")) as Promise<void>;
+    await until(() => jobNamed("test:unit").icon.id === "sync~spin", 5000, "the spinner");
+    // In flight: a second click asks nothing and sends nothing.
+    await fake.state.commands.get("bridgewatch.retryJob")!({ ...jobNamed("test:unit"), job: { ...jobNamed("test:unit").job!, retry: true } });
+    await sent;
+    expect(rig.calls().filter((c) => c.includes("retry"))).toEqual([["--config", "/home/u/bw.toml", "retry", RETRY_URL, "--yes"]]);
+    expect(fake.state.messages.map((m) => [m.severity, m.text])).toEqual([
+      ["warning", "Retry job test:unit in child pipeline of trigger:web on main-push?"],
+      ["info", "Bridgewatch: retried job 7: https://gitlab.example/p/-/jobs/70."],
+    ]);
+    expect(jobNamed("test:unit").icon.id).toBe("error");
+    // The watch was not restarted.
+    expect(rig.calls().filter((c) => c.includes("watch"))).toHaveLength(1);
+  });
+
+  it("starts a manual job with Play, and words a quiet success itself", async () => {
+    await begin({ play: { stdout: [] } });
+    fake.state.answers.push("Play");
+    await fake.state.commands.get("bridgewatch.playJob")!(jobNamed("deploy"));
+    expect(call("play")).toEqual(["play", PLAY_URL, "--yes"]);
+    expect(fake.state.messages.map((m) => m.text)).toEqual(["Start manual job deploy in child pipeline of trigger:web on main-push?", "Bridgewatch: started deploy."]);
+    fake.state.answers.push("Retry");
+    rig.set({ watch: { hang: true }, retry: { stdout: [] } });
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.messages.at(-1)?.text).toBe("Bridgewatch: retried test:unit.");
+  });
+
+  it("explains an account without actions, with the setup guide", async () => {
+    await begin({ retry: { exit: 78, stderr: 'error: account "gitlab": running jobs is switched off for this account: set actions = true under its [accounts.<name>] table (Settings, Accounts) to allow retry and play\n' } });
+    fake.state.answers.push("Retry", "Setup Guide");
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.messages[1]).toEqual({
+      severity: "warning",
+      text: "Bridgewatch: the account of main-push does not allow retry and play. Set actions = true on it to allow them.",
+      actions: ["Setup Guide"],
+    });
+    expect(fake.state.opened).toEqual([ACTIONS_URL]);
+  });
+
+  it("reports any other refusal through the usual problems, without touching the status bar", async () => {
+    await begin({ retry: { runs: [{ exit: 70, stderr: "error: this token cannot run jobs: it needs the api scope\n" }, { exit: 78, stderr: "error: config.toml: expected a table\n" }] } });
+    const bar = fake.state.statusBar!.text;
+    fake.state.answers.push("Retry", undefined, "Retry", undefined);
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.messages.filter((m) => !m.modal).map((m) => [m.severity, m.text])).toEqual([
+      ["error", "Bridgewatch: error: this token cannot run jobs: it needs the api scope"],
+      ["error", "Bridgewatch could not load its configuration. error: config.toml: expected a table"],
+    ]);
+    expect(fake.state.statusBar!.text).toBe(bar);
+  });
+
+  it("reports a CLI that is missing or cannot be started, and says nothing once deactivated", async () => {
+    await begin({});
+    fake.state.answers.push("Retry");
+    fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch");
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    expect(jobNamed("test:unit").icon.id).toBe("error");
+    await deactivate();
+    fake.reset();
+    let code = "EMFILE";
+    let spawned = 0;
+    let delay = 5;
+    const broken: Spawner = (file, args) => {
+      if (args.includes("retry")) {
+        spawned += 1;
+        const child = new EventEmitter() as ChildProcess;
+        setTimeout(() => child.emit("error", Object.assign(new Error(`spawn ${code}`), { code })), delay);
+        return child;
+      }
+      return rig.spawner(file, args);
+    };
+    await start({ watch: { stdout: [`${actionable(true)}\n`], hang: true } }, { spawner: broken });
+    await until(() => roots().length === 1, 5000, "the view");
+    fake.state.answers.push("Retry", "Retry");
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.statusBar!.text).toBe("$(debug-disconnect) bridgewatch");
+    expect(fake.state.statusBar!.tooltip).toContain("spawn EMFILE");
+    code = "ENOENT";
+    await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
+    expect(fake.state.statusBar!.text).toBe("$(warning) bridgewatch: CLI not found");
+    // A start that fails only after the extension has gone: nothing is said.
+    const before = fake.state.messages.length;
+    delay = 150;
+    fake.state.answers.push("Retry");
+    const late = fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit")) as Promise<void>;
+    await until(() => spawned === 3, 5000, "the third start");
+    await deactivate();
+    await late;
+    expect(fake.state.messages).toHaveLength(before + 1);
+  });
+
+  it("sends nothing when deactivated while the confirm was open, and says nothing when deactivated mid-send", async () => {
+    await begin({ retry: { stdout: ["retried job 7\n"], delayMs: 200 } });
+    let answer: (v: string | undefined) => void = () => undefined;
+    fake.state.answers.push(new Promise((r) => (answer = r)));
+    const pending = fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit")) as Promise<void>;
+    await deactivate();
+    answer("Retry");
+    await pending;
+    expect(call("retry")).toBeUndefined();
+    fake.reset();
+    await begin({ retry: { stdout: ["retried job 7\n"], delayMs: 300, hang: true } });
+    fake.state.answers.push("Retry");
+    const sent = fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit")) as Promise<void>;
+    await until(() => call("retry") !== undefined, 5000, "the retry");
+    await deactivate();
+    await sent;
+    expect(fake.state.messages).toHaveLength(1);
+  });
+
+  it("does not send twice when two confirms were open at once", async () => {
+    await begin({ retry: { stdout: ["retried job 7\n"], delayMs: 200 } });
+    let first: (v: string | undefined) => void = () => undefined;
+    fake.state.answers.push(new Promise((r) => (first = r)), "Retry");
+    const a = fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit")) as Promise<void>;
+    const b = fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit")) as Promise<void>;
+    await until(() => call("retry") !== undefined, 5000, "the first retry");
+    first("Retry");
+    await Promise.all([a, b]);
+    expect(rig.calls().filter((c) => c.includes("retry"))).toHaveLength(1);
+  });
+
+  it("copies a failure as the tray's Markdown and says so", async () => {
+    await begin({});
+    await fake.state.commands.get("bridgewatch.copyFailure")!(jobNamed("test:unit"));
+    expect(fake.state.clipboard).toBe("`test:unit` failed in p, child pipeline of trigger:web.\n\n```\nsrc/a.test.ts:12: expected 1 to be 2\n```\n\nhttps://gitlab.example/p/-/jobs/7\n");
+    expect(fake.state.messages).toEqual([{ severity: "info", text: "Copied the failure of test:unit as Markdown.", actions: [] }]);
+  });
+});
+
 describe("Open Log and Open in Browser", () => {
   const node = (over: Partial<Node>): Node => ({
     id: "n",
@@ -724,7 +907,7 @@ describe("Open Log and Open in Browser", () => {
 
   it("says a job that never ran has no log, and runs nothing", async () => {
     await start({ watch: { hang: true } });
-    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/5", job: { name: "deploy", ran: false } }));
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/5", job: { name: "deploy", ran: false, watch: "w", where: "pipeline #1", retry: false, play: false, markdown: null } }));
     expect(fake.state.messages).toEqual([{ severity: "info", text: "deploy has not run, so it has no log yet.", actions: [] }]);
     expect(call("log")).toBeUndefined();
   });

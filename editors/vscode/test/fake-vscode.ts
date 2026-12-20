@@ -81,7 +81,7 @@ export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15
 // ---- the state a test inspects and drives ----
 
 type Command = (...args: unknown[]) => unknown;
-type Message = { severity: "info" | "warning" | "error"; text: string; actions: string[] };
+type Message = { severity: "info" | "warning" | "error"; text: string; actions: string[]; modal?: true };
 type Progress = { title: string; location: number; cancellable: boolean; reports: string[]; cancel(): void };
 type Folder = { uri: Uri; name: string; index: number };
 type Repo = { state: { HEAD?: { commit?: string } } };
@@ -109,6 +109,7 @@ function fresh() {
     /** When set, every cancellable progress is cancelled this many ms after it starts. */
     cancelAfterMs: null as number | null,
     opened: [] as string[],
+    clipboard: "",
     documents: [] as { language: string; content: string }[],
     shown: [] as { language: string; content: string }[],
     terminals: [] as { name: string; sent: string[]; shown: boolean }[],
@@ -147,8 +148,11 @@ export async function messagesAtLeast(n: number, timeoutMs = 4000): Promise<Mess
 }
 
 function message(severity: Message["severity"]) {
-  return (text: string, ...actions: string[]): Promise<string | undefined> => {
-    fake.state.messages.push({ severity, text, actions });
+  // The real API takes an options object before the actions: `{ modal: true }` makes it a dialog.
+  return (text: string, ...rest: (string | { modal?: boolean })[]): Promise<string | undefined> => {
+    const modal = typeof rest[0] === "object" && rest[0].modal === true;
+    const actions = rest.filter((a): a is string => typeof a === "string");
+    fake.state.messages.push(modal ? { severity, text, actions, modal } : { severity, text, actions });
     return Promise.resolve(fake.state.answers.shift());
   };
 }
@@ -281,6 +285,12 @@ export const env = {
   openExternal(uri: Uri) {
     fake.state.opened.push(uri.toString());
     return Promise.resolve(true);
+  },
+  clipboard: {
+    writeText(text: string) {
+      fake.state.clipboard = text;
+      return Promise.resolve();
+    },
   },
 };
 

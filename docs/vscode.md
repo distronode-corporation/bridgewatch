@@ -85,6 +85,30 @@ yet), and clicking a bridge with nothing under it opens its pipeline in the brow
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
 to.
 
+## Retry and play
+
+On an account with `actions = true` ([Retry and play](retry-and-play.md)), a job row offers
+**Retry Job** on a failed or canceled job and **Play Job** on a GitLab manual job, as an
+icon on the row and in its context menu. A watch whose account does not have `actions`
+shows neither, and GitHub has no manual jobs, so no Play there.
+
+Each asks first, in a dialog naming the job, the pipeline it is in and the watch ("Retry
+job test:unit in pipeline #42 on main-push?"), because the extension then runs
+`bridgewatch retry <job-url> --yes` (or `play`), and `--yes` skips the CLI's own question.
+Cancel sends nothing. The run uses the config of the watch run that reported the job, like
+Open Log. While it runs, the job's icon spins and another click on it does nothing; then a
+message says what the CLI answered, and the next snapshot shows the job's new state (the
+watch is not restarted). If the account does not allow actions after all, the message says
+so, with **Setup Guide**; any other refusal (a token that cannot run jobs, a sign-in that
+expired) is reported as for any other run.
+
+The extension never sends a write itself: the CLI holds the sign-in, and its
+`actions = true` check refuses the write before any token is read, whatever asks for it.
+
+**Copy Failure as Markdown**, in a failed job's context menu, puts the same Markdown on the
+clipboard as the tray's copy button: the job, the project and pipeline it ran in, its first
+failing line in a code block, and its link. It needs nothing from the account.
+
 ## Notifications
 
 ![A failure notification naming the failing job and its first failing line, with Open Log and Open in Browser](images/vscode-failure.png)

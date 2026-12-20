@@ -8,6 +8,7 @@
 // job (grouped by stage when the provider has stages) or only the verdict's failures and
 // gates. The vscode adapter in view.ts only turns these into TreeItems.
 
+import { canPlay, canRetry, failureMarkdown } from "./actions";
 import { type BridgeView, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
 import {
   JOB_SEVERITY,
@@ -29,6 +30,14 @@ export type JobRef = {
   name: string;
   /** False for a job that never started, whose Open Log says so instead of reading. */
   ran: boolean;
+  /** The watch it is listed under, and where in the pipeline it is ("pipeline #42"), for the confirm text. */
+  watch: string;
+  where: string;
+  /** Retry and Play are offered (the account allows them, the job's status fits, nothing in flight). */
+  retry: boolean;
+  play: boolean;
+  /** Copy Failure's Markdown, for a failed job. */
+  markdown: string | null;
 };
 
 export type Node = {
@@ -49,17 +58,25 @@ export type Node = {
   job: JobRef | null;
   /**
    * Space-separated words the view's menus match: the kind (`watch`, `pipeline`, `stage`,
-   * `bridge`, `job`, `error`), then `link` when it opens in the browser and `log` when it
-   * has a log.
+   * `bridge`, `job`, `error`), then `link` when it opens in the browser, `log` when it has
+   * a log, and on a job `retryable`, `playable` and `copyable` for what it offers.
    */
   contextValue: string;
 };
 
-/** What every node of one watch is drawn with. */
-type Ctx = { now: number; mode: JobsMode };
+/** What the tree is drawn with besides the snapshot. */
+export type TreeOptions = {
+  /** When the snapshot arrived, so an estimate ticks between snapshots (default: now). */
+  received?: number;
+  /** Job URLs with a retry or play in flight: a spinner, and nothing more offered. */
+  busy?: ReadonlySet<string>;
+};
 
-function context(kind: string, url: string | null, jobUrl: string | null): string {
-  return [kind, url === null ? "" : "link", jobUrl === null ? "" : "log"].filter((w) => w !== "").join(" ");
+/** What every node of one watch is drawn with; `where` is the pipeline the jobs at hand are in. */
+type Ctx = { now: number; mode: JobsMode; watch: WatchView; busy: ReadonlySet<string>; where: string };
+
+function context(kind: string, url: string | null, jobUrl: string | null, more: string[] = []): string {
+  return [kind, url === null ? "" : "link", jobUrl === null ? "" : "log", ...more].filter((w) => w !== "").join(" ");
 }
 
 /** The job classes a "failures" view keeps, as the tray's: failures, tolerated failures and gates. */
@@ -84,9 +101,19 @@ function bridgeShown(b: BridgeView, mode: JobsMode): boolean {
 }
 
 function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
-  const look = jobLook(j);
+  const busy = j.web_url !== null && ctx.busy.has(j.web_url);
+  const look = busy ? { ...jobLook(j), icon: "sync~spin", color: null } : jobLook(j);
   const secs = jobSeconds(j, ctx.now);
   const ran = secs === null ? "" : formatDuration(secs);
+  const ref: JobRef = {
+    name: j.name,
+    ran: jobRan(j),
+    watch: ctx.watch.id,
+    where: ctx.where,
+    retry: !busy && canRetry(j, ctx.watch.actions),
+    play: !busy && canPlay(j, ctx.watch.actions, ctx.watch.provider),
+    markdown: j.status === "failed" ? failureMarkdown(j, ctx.where) : null,
+  };
   return {
     id: `${parent}/job:${j.id}`,
     label: j.name,
@@ -99,6 +126,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
       j.failure ?? "",
       j.allow_failure && j.class !== "warning_failure" ? "allowed to fail" : "",
       ran === "" ? "" : `ran ${ran}`,
+      busy ? "a retry or play is on its way" : "",
     ]
       .filter((l) => l !== "")
       .join("\n"),
@@ -107,8 +135,8 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
     expanded: false,
     url: j.web_url,
     jobUrl: j.web_url,
-    job: { name: j.name, ran: jobRan(j) },
-    contextValue: context("job", j.web_url, j.web_url),
+    job: ref,
+    contextValue: context("job", j.web_url, j.web_url, [ref.retry ? "retryable" : "", ref.play ? "playable" : "", ref.markdown === null ? "" : "copyable"]),
   };
 }
 
@@ -174,7 +202,9 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
   const id = `${parent}/bridge:${index}:${b.name}`;
   const look = LOOKS[bridgeState(b.verdict)];
   const named = b.verdict_jobs.length === 0 ? "" : `: ${b.verdict_jobs.join(", ")}`;
-  const children = [...bridgeNodes(id, b.bridges, ctx), ...jobNodes(id, b.jobs, ctx)];
+  // Where the child's jobs are, in the tray's words for the confirm text and the copy.
+  const where = ctx.watch.provider === "github" ? `workflow run ${b.name}` : b.child_id === null ? `child pipeline of ${b.name}` : `child pipeline #${b.child_id} of ${b.name}`;
+  const children = [...bridgeNodes(id, b.bridges, ctx), ...jobNodes(id, b.jobs, { ...ctx, where })];
   const url = b.child_url ?? b.web_url;
   return {
     id,
@@ -192,25 +222,24 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
 }
 
 /** How a pipeline row is drawn within its watch. */
-export type RowOptions = {
+type RowOptions = {
   /** The watch's newest pipeline: the one row that opens by itself. */
   newest: boolean;
   /** False when every row of the watch is on the same branch, which the watch's tooltip names instead. */
   showRef: boolean;
   /** When the snapshot arrived, so an estimate ticks between snapshots. */
   received: number;
-  /** The watch's jobs mode. */
-  mode: JobsMode;
+  busy: ReadonlySet<string>;
 };
 
-export function pipelineNode(watchId: string, p: PipelineView, now: number, opts: RowOptions = { newest: false, showRef: true, received: now, mode: "all" }): Node {
-  const id = `watch:${watchId}/pipeline:${p.id}`;
+function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptions): Node {
+  const id = `watch:${w.id}/pipeline:${p.id}`;
   const look = LOOKS[p.state];
   const when = age(p.created_at, now);
   const left = p.eta === null ? null : etaWords(etaRemaining(p.eta, now - opts.received));
-  const ctx = { now, mode: opts.mode };
-  const children = [...jobNodes(id, p.parent_jobs, ctx), ...bridgeNodes(id, p.bridges, ctx)];
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
+  const ctx: Ctx = { now, mode: w.jobs, watch: w, busy: opts.busy, where: `${w.provider === "github" ? "workflow run" : "pipeline"} ${number}` };
+  const children = [...jobNodes(id, p.parent_jobs, ctx), ...bridgeNodes(id, p.bridges, ctx)];
   return {
     id,
     label: `${number} ${p.sha7}${p.title === null ? "" : ` ${p.title}`}`,
@@ -254,13 +283,13 @@ function errorNode(id: string, error: string): Node {
   };
 }
 
-export function watchNode(w: WatchView, now: number, received: number = now): Node {
+function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySet<string>): Node {
   const state = rowState(w) ?? "unknown";
   const look = LOOKS[state];
   const refs = new Set(w.rows.map((r) => r.ref));
   const oneRef = refs.size === 1 ? [...refs][0] : null;
   const sorted = [...w.rows].sort((a, b) => b.id - a.id);
-  const rows = sorted.map((r, i) => pipelineNode(w.id, r, now, { newest: i === 0, showRef: oneRef === null, received, mode: w.jobs }));
+  const rows = sorted.map((r, i) => pipelineNode(w, r, now, { newest: i === 0, showRef: oneRef === null, received, busy }));
   const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
@@ -277,9 +306,10 @@ export function watchNode(w: WatchView, now: number, received: number = now): No
   };
 }
 
-/** The snapshot's own errors (not tied to one watch) first, then every watch. `received` is when the snapshot arrived. */
-export function buildTree(s: Snapshot, now: number, received: number = now): Node[] {
-  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, received))];
+/** The snapshot's own errors (not tied to one watch) first, then every watch. */
+export function buildTree(s: Snapshot, now: number, opts: TreeOptions = {}): Node[] {
+  const busy = opts.busy ?? new Set<string>();
+  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, opts.received ?? now, busy))];
 }
 
 /** Whether anything drawn from this snapshot changes with the clock alone: an estimate, or a running job's time. */
