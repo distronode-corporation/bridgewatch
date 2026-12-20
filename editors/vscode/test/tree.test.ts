@@ -529,6 +529,8 @@ describe("buildTree", () => {
                 ] }),
                 // Waiting on a schedule is not live, but a cancel stops it.
                 row({ id: 2, iid: 2, live: false, status: "scheduled", state: "pending", web_url: `${PIPE}/2` }),
+                // Still canceling: its failures are not retried while it stops.
+                row({ id: 1, iid: 1, live: true, status: "canceling", state: "running", web_url: `${PIPE}/1`, failures: ["unit"] }),
               ],
             },
           ],
@@ -537,7 +539,7 @@ describe("buildTree", () => {
         }),
         NOW,
       )[0];
-      const [parent, waiting] = tree.children;
+      const [parent, waiting, canceling] = tree.children;
       const ref = (n: Node | undefined) => [n?.pipeline?.cancel, n?.pipeline?.retry];
       const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
       expect(ref(parent)).toEqual([false, false]);
@@ -547,6 +549,31 @@ describe("buildTree", () => {
         [false, false],
       ]);
       expect(ref(waiting)).toEqual([true, false]);
+      expect(ref(canceling)).toEqual([true, false]);
+    });
+
+    it("on GitHub, spins a run's jobs and offers them nothing while a write on the run is in flight", () => {
+      const RUN = "https://github.com/o/r/actions/runs/4";
+      const s = snapshot({
+        icon_state: "failed",
+        watches: [
+          {
+            id: "w",
+            role: "primary",
+            icon_state: "failed",
+            provider: "github",
+            actions: true,
+            jobs: "all",
+            error: null,
+            rows: [row({ id: 4, iid: 4, status: "failed", state: "failed", web_url: RUN, failures: ["unit"], parent_jobs: [job({ id: 8, name: "unit", class: "blocking_failure", status: "failed", web_url: `${RUN}/job/8` })] })],
+          },
+        ],
+        errors: [],
+        last_poll: "x",
+      });
+      const unit = (busy: Set<string>) => jobsOf(buildTree(s, NOW, { busy }))[0];
+      expect([unit(new Set()).job?.retry, unit(new Set()).icon.id]).toEqual([true, "error"]);
+      expect([unit(new Set([RUN])).job?.retry, unit(new Set([RUN])).icon.id]).toEqual([false, "sync~spin"]);
     });
 
     it("spins a job with a write in flight and offers it nothing more until it lands", () => {

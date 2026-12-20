@@ -274,6 +274,8 @@ class Controller {
   private pauseTimer: unknown = null;
   /** Job and pipeline URLs with a write in flight: one request per target however often it is clicked. */
   private readonly busy = new Set<string>();
+  /** Logs whose first read is on its way, by job page: a second open waits for it. */
+  private readonly opening = new Map<string, Promise<boolean>>();
   /** The commits checked out in the workspace's repositories, each with its folder's name when there are several. */
   private heads = new Map<string, string | null>();
   /** The git extension's API once following it, and the listener on each repository's state. */
@@ -928,16 +930,35 @@ class Controller {
   /** `bridgewatch log <job-url> --json`, opened as a read-only document (nothing is written to disk), followed while the job runs. */
   async openLog(url: string | null, name: string | null, setting: string, step?: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
-    // A read of this log is already on its way: it brings the tab up to date, so no second one.
+    // The first read of this log is on its way: it opens the tab, so no second one.
+    const first = this.opening.get(url);
+    if (first !== undefined) {
+      if ((await first) && step !== undefined) this.logs.reveal(url, step);
+      return;
+    }
+    // A follow read is on its way: it brings the tab up to date, and the step is
+    // revealed again once it is shown.
     if (await this.logs.showReading(url)) {
       if (step !== undefined) this.logs.reveal(url, step);
       return;
     }
+    const opened = this.openFirst(url, name, setting);
+    this.opening.set(url, opened);
+    const shown = await opened.finally(() => this.opening.delete(url));
+    if (shown && step !== undefined) this.logs.reveal(url, step);
+  }
+
+  /** The read that opens a log's tab; true once the tab shows it. */
+  private async openFirst(url: string, name: string | null, setting: string): Promise<boolean> {
     const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.readTail(url, setting));
-    if (this.disposed) return;
-    if (!("lines" in r)) return r.bar ? this.onProblem(r.problem) : void this.announce(r.problem, this.configFor(setting));
+    if (this.disposed) return false;
+    if (!("lines" in r)) {
+      if (r.bar) this.onProblem(r.problem);
+      else void this.announce(r.problem, this.configFor(setting));
+      return false;
+    }
     await this.logs.open(url, name ?? "job", setting, r);
-    if (step !== undefined) this.logs.reveal(url, step);
+    return true;
   }
 
   /**

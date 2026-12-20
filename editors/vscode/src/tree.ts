@@ -127,7 +127,8 @@ function bridgeShown(b: BridgeView, mode: JobsMode): boolean {
 }
 
 function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
-  const busy = j.web_url !== null && ctx.busy.has(j.web_url);
+  // On GitHub a write on the job's run (its cancel) is one on the job too.
+  const busy = j.web_url !== null && (ctx.busy.has(j.web_url) || (ctx.watch.provider === "github" && ctx.busy.has(writeKey(j.web_url))));
   const look = busy ? { ...jobLook(j), icon: "sync~spin", color: null } : jobLook(j);
   const secs = jobSeconds(j, ctx.now);
   const ran = secs === null ? "" : formatDuration(secs);
@@ -141,8 +142,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
     provider: ctx.watch.provider,
     retry: !busy && canRetry(j, ctx.watch.actions),
     play: !busy && canPlay(j, ctx.watch.actions, ctx.watch.provider),
-    // On GitHub a job's cancel is its run's, so a cancel of the run in flight takes it away too.
-    cancel: !busy && !(ctx.watch.provider === "github" && j.web_url !== null && ctx.busy.has(writeKey(j.web_url))) && canCancel(j, ctx.watch.actions),
+    cancel: !busy && canCancel(j, ctx.watch.actions),
     markdown: j.status === "failed" ? failureMarkdown(j, ctx.where) : null,
   };
   return {
@@ -286,7 +286,7 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
 }
 
 /** The statuses (the core's words, for either provider) of a pipeline a cancel can stop. */
-const RUNNING = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled", "waiting_for_callback"]);
+const RUNNING = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "canceling", "scheduled", "waiting_for_callback"]);
 /** The statuses of a pipeline, or a job, whose failed jobs a retry runs again. */
 const FAILED = new Set(["failed", "canceled"]);
 

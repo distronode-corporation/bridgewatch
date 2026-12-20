@@ -1329,6 +1329,27 @@ describe("Open Log and Open in Browser", () => {
     expect(call("log")).toEqual(["log", J, "--json", "--lines", "2000", "--styles"]);
   });
 
+  it("reads a log once for opens that come while its first read is on its way, and reveals a step asked for meanwhile", async () => {
+    const J = "https://github.com/o/r/actions/runs/5/job/1";
+    const lines = { lines: ["setup", "run", "boom"], truncated: false, sections: [{ name: "Set up job", start: 0, end: 0 }, { name: "Run cargo test", start: 1, end: 2 }] };
+    await start({ watch: { hang: true }, log: { runs: [{ stdout: [JSON.stringify(lines)], delayMs: 200 }, { stderr: "error: GitHub refused: 502\n", exit: 70, delayMs: 200 }] } });
+    const open = fake.state.commands.get("bridgewatch.openLog")!;
+    const first = open(node({ label: "test", jobUrl: J, url: J }));
+    await until(() => call("log") !== undefined, 5000, "the first read");
+    const again = open(node({ label: "test", jobUrl: J, url: J }));
+    const step = open(node({ label: "cargo test", jobUrl: J, url: J, step: { job: "test", name: "cargo test" } }));
+    await Promise.all([first, again, step]);
+    expect(rig.calls().filter((c) => c[0] === "log")).toHaveLength(1);
+    expect(fake.state.shown).toHaveLength(1);
+    expect(fake.editor(fake.state.shown[0].uri)!.reveals.at(-1)).toEqual(new Range(3, 0, 3, 0));
+    // A first read that fails opens nothing, for the open that waited on it either.
+    const K = "https://github.com/o/r/actions/runs/5/job/2";
+    const failing = open(node({ label: "lint", jobUrl: K, url: K }));
+    await until(() => rig.calls().filter((c) => c[0] === "log").length === 2, 5000, "the second log's read");
+    await Promise.all([failing, open(node({ label: "x", jobUrl: K, url: K, step: { job: "lint", name: "x" } }))]);
+    expect([rig.calls().filter((c) => c[0] === "log").length, fake.state.shown.length]).toEqual([2, 1]);
+  });
+
   it("opens only web pages", async () => {
     await start({ watch: { hang: true } });
     await until(() => rig.calls().length === 1, 5000, "the watch");

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LOG_SCHEME, type LogRead, LogDocuments, MAX_LOOKS, backoffSeconds, followSeconds, look } from "../src/logs";
 import type { LogTail, StyleSpan } from "../src/snapshot";
 import { DocumentSymbol, FakeDocument, FoldingRange, Range, ThemeColor, Uri, fake, window } from "./fake-vscode";
-import { manualTimers } from "./helpers";
+import { manualTimers, until } from "./helpers";
 
 const URL1 = "https://gitlab.example/p/-/jobs/1";
 const tail = (lines: string[], truncated = false, extra: Partial<LogTail> = {}): LogTail => ({ lines, truncated, sections: [], omitted: 0, styles: null, ...extra });
@@ -189,6 +189,27 @@ describe("LogDocuments", () => {
     await r.step({ ok: false, message: "GitLab refused: 502\n  Bad Gateway\n" });
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following the running job. The last read failed (GitLab refused: 502 Bad Gateway); trying again in 5s.\n\na\n`);
     expect(fake.editor(r.uri)!.decorations.get(fake.state.decorationTypes[0])).toEqual([new Range(3, 0, 3, 1)]);
+  });
+
+  it("reveals a step asked for during a follow read once that read is shown, changed or not", async () => {
+    const r = rig();
+    const step = (start: number) => tail(["a", "b", "c"], false, { sections: [{ name: "Run make", start, end: 2 }] });
+    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    const ed = fake.editor(r.uri)!;
+    r.t.fire(5000);
+    // Not in the log as read so far, so nothing moves yet.
+    expect(r.docs.reveal(URL1, "make")).toBe(false);
+    const before = ed.reveals.length;
+    r.state.reads.at(-1)!.answer({ ok: true, tail: step(1) });
+    await until(() => ed.reveals.length > before, 5000, "the reveal");
+    expect(ed.reveals.at(-1)).toEqual(new Range(4, 0, 4, 0));
+    // The same text read again: no document change, and the step is still revealed.
+    r.t.fire(5000);
+    expect(r.docs.reveal(URL1, "make")).toBe(true);
+    const count = ed.reveals.length;
+    r.state.reads.at(-1)!.answer({ ok: true, tail: step(1) });
+    await until(() => ed.reveals.length > count, 5000, "the second reveal");
+    expect(ed.reveals.at(-1)).toEqual(new Range(4, 0, 4, 0));
   });
 
   it("drops a follow read that an open overtook, and an open meanwhile shows the tab without a second read", async () => {

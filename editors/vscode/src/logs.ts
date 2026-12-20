@@ -76,6 +76,8 @@ type Entry = {
   generation: number;
   /** Scrolled to the end before the last read, so the next change scrolls there again. */
   stick: boolean;
+  /** A step asked for while a read was on its way, revealed once that read is shown. */
+  reveal: string | null;
 };
 
 const CLOSED = "# This log is closed. Open it again from the Bridgewatch view.\n";
@@ -177,7 +179,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
       this.next += 1;
       const key = String(this.next);
       const file = name.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "job";
-      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false };
+      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false, reveal: null };
       this.entries.set(key, e);
       this.byUrl.set(url, key);
     }
@@ -195,6 +197,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     const doc = await vscode.workspace.openTextDocument(e.uri);
     await vscode.window.showTextDocument(doc, { preview: true });
     this.paint(e);
+    this.revealAsked(e);
     this.schedule(e);
   }
 
@@ -241,6 +244,22 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     const key = this.byUrl.get(url);
     const e = key === undefined ? undefined : this.entries.get(key);
     if (e === undefined) return false;
+    // A read on its way may bring the step's section: try again once it is shown.
+    if (e.reading) e.reveal = step;
+    return this.revealIn(e, step);
+  }
+
+  /** The step asked for during the last read, now that its text is shown. */
+  private revealAsked(e: Entry): void {
+    if (e.reveal === null) return;
+    const step = e.reveal;
+    e.reveal = null;
+    // The step was asked for, so it wins over staying at the end.
+    e.stick = false;
+    this.revealIn(e, step);
+  }
+
+  private revealIn(e: Entry, step: string): boolean {
     const found = sections(e.tail).find((s) => s.name === step || s.name === `Run ${step}`);
     if (found === undefined) return false;
     const line = offset(e, this.deps.seconds()) + found.start;
@@ -335,7 +354,10 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.changed.fire(e.uri);
     // The same text with other colours (a line redrawn after a carriage return) changes no
     // document, so nothing else would paint it.
-    if (render(e, this.deps.seconds(), this.deps.live(e.url)) === before) this.paint(e);
+    if (render(e, this.deps.seconds(), this.deps.live(e.url)) === before) {
+      this.paint(e);
+      this.revealAsked(e);
+    }
     this.schedule(e);
   }
 
@@ -395,6 +417,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     const e = [...this.entries.values()].find((x) => x.uri.toString() === doc.uri.toString());
     if (e === undefined) return;
     this.paint(e);
+    this.revealAsked(e);
     if (!e.stick) return;
     e.stick = false;
     const last = doc.lineCount - 1;
