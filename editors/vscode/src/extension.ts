@@ -54,6 +54,26 @@ export const WINDOWS_MESSAGE = "Bridgewatch for VS Code is not supported on Wind
 /** How often the view and the status bar are redrawn between snapshots while a time in them ticks. */
 export const TICK_MS = 15_000;
 
+/** How long **Pause Notifications** "for 1 hour" lasts. */
+export const PAUSE_MS = 60 * 60 * 1000;
+
+export type NotificationMode = "failures" | "all" | "off";
+
+/**
+ * `bridgewatch.notifications`, with the 2.3 boolean `notifyOnFailure: false` still read as
+ * "off" while the new setting is left at its default (for one release).
+ */
+export function notificationMode(mode: unknown, notifyOnFailure: unknown): NotificationMode {
+  if (mode === "all" || mode === "off") return mode;
+  return notifyOnFailure === false ? "off" : "failures";
+}
+
+/** A notification's words: its title, then the first line of its body when there is one. */
+export function notifyText(n: Notification): string {
+  const first = n.body.split("\n").map((l) => l.trim()).find((l) => l !== "");
+  return first === undefined ? n.title : `${n.title}: ${first}`;
+}
+
 /** The seams a test replaces: the process spawner, the clock, the timers, the platform. */
 export type Deps = {
   spawner: Spawner;
@@ -193,6 +213,11 @@ class Controller {
   /** The status bar shows the snapshot (not a problem or "starting"), so a tick may redraw it. */
   private barFromSnapshot = false;
   private tick: unknown = null;
+  /** Notifications other than token warnings are dropped until this time (ms); Infinity until resumed. */
+  private pausedUntil = 0;
+  private pauseTimer: unknown = null;
+  /** What the status bar shows, without the pause line, so pausing can redraw it. */
+  private bar: StatusBarView = STARTING;
   /**
    * `bridgewatch.configPath` as the current watch was started with it, and the file that
    * names (see {@link configFor}); then as the run that printed the snapshot on show
@@ -251,6 +276,8 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null)),
       vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting)),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
+      vscode.commands.registerCommand("bridgewatch.pauseNotifications", () => this.pauseNotifications()),
+      vscode.commands.registerCommand("bridgewatch.resumeNotifications", () => this.setPause(0)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("bridgewatch.cliPath") || e.affectsConfiguration("bridgewatch.configPath")) void this.restart();
       }),
@@ -272,6 +299,7 @@ class Controller {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.stopTicking();
+    if (this.pauseTimer !== null) this.timers.clear(this.pauseTimer);
     await Promise.all([this.watcher.stop(), ...[...this.runs].map((c) => terminate(c, this.timers))]);
     for (const d of this.disposables.splice(0)) d.dispose();
   }
@@ -302,9 +330,33 @@ class Controller {
   }
 
   private show(v: StatusBarView): void {
+    this.bar = v;
     this.status.text = v.text;
-    this.status.tooltip = v.tooltip;
+    const until = this.pausedUntil;
+    const paused = !this.paused() ? "" : until === Number.POSITIVE_INFINITY ? "until you resume them" : `until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    this.status.tooltip = paused === "" ? v.tooltip : `${v.tooltip}\n\nNotifications are paused ${paused}.`;
     this.status.backgroundColor = v.background === null ? undefined : new vscode.ThemeColor(`statusBarItem.${v.background}Background`);
+  }
+
+  private paused(): boolean {
+    return this.deps.now() < this.pausedUntil;
+  }
+
+  /** Pause until `until` (ms; Infinity until resumed, 0 to resume), like the tray's pause. */
+  private setPause(until: number): void {
+    if (this.pauseTimer !== null) this.timers.clear(this.pauseTimer);
+    this.pauseTimer = null;
+    this.pausedUntil = until;
+    if (Number.isFinite(until) && until > 0) this.pauseTimer = this.timers.set(() => this.setPause(0), until - this.deps.now());
+    void vscode.commands.executeCommand("setContext", "bridgewatch.notificationsPaused", until > 0);
+    this.show(this.bar);
+  }
+
+  private async pauseNotifications(): Promise<void> {
+    const hour = "For 1 hour";
+    const pick = await vscode.window.showQuickPick([hour, "Until I resume them"], { placeHolder: "Pause Bridgewatch notifications (token warnings still show)" });
+    if (pick === undefined) return;
+    this.setPause(pick === hour ? this.deps.now() + PAUSE_MS : Number.POSITIVE_INFINITY);
   }
 
   private onSnapshot(s: Snapshot): void {
@@ -404,14 +456,28 @@ class Controller {
     // A replaced watch's last notification can arrive as the extension is deactivated.
     if (this.disposed) return;
     this.output.info(`notification: ${n.kind} ${n.watch} #${n.pipeline_id}`);
-    // A token or sign-in about to stop working is always said: notifyOnFailure is about failures.
+    // A token or sign-in about to stop working is always said, paused or not.
     if (n.kind === "token") {
       return offer(vscode.window.showWarningMessage, `${n.title}: ${n.body.split("\n")[0]}`, [["How to Sign In", openUrl(SIGN_IN_URL)]]);
     }
-    if (!vscode.workspace.getConfiguration("bridgewatch").get<boolean>("notifyOnFailure", true)) return;
+    const c = vscode.workspace.getConfiguration("bridgewatch");
+    const mode = notificationMode(c.get<string>("notifications", "failures"), c.get<boolean>("notifyOnFailure", true));
+    // Paused: dropped, not saved up for later.
+    if (mode === "off" || this.paused()) return;
     const state = context === null ? undefined : findPipeline(context, n.watch, n.pipeline_id)?.state;
     const failing = n.kind === "blocking_failure" || (n.kind === "batch" && (state === "failed" || state === "deployed_with_failure"));
-    if (!failing) return;
+    if (failing) return this.showFailure(n, context);
+    // What is news is the CLI's decision; "failures" shows only the failures of it.
+    if (mode === "failures") return;
+    const page = n.url;
+    const browser: [string, () => unknown][] = page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)]];
+    if (n.kind === "gate_opened") {
+      return offer(vscode.window.showWarningMessage, notifyText(n), [...browser, ["Show Watches", () => vscode.commands.executeCommand("bridgewatch.showWatches")]]);
+    }
+    return offer(vscode.window.showInformationMessage, notifyText(n), browser);
+  }
+
+  private async showFailure(n: Notification, context: Snapshot | null): Promise<void> {
     const f = failureText(n, context);
     // The run that printed this is still the current one, or the one just stopped: the
     // next takes its setting only after this one has closed.

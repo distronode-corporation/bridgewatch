@@ -19,9 +19,10 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 - **The Watches view.** Watches, then their pipelines, then each bridge and child pipeline,
   with the branch, age, commit and what started it (push, schedule, merge request). Failed
   jobs show their first failing line; click one to read the end of its log.
-- **A notification on failure.** When a primary watch fails, a notification names the first
-  failing line, with **Open Log** and **Open in Browser**. Turn it off with
-  `bridgewatch.notifyOnFailure`.
+- **Notifications.** When a primary watch fails, a notification names the first failing
+  line, with **Open Log** and **Open in Browser**. Set `bridgewatch.notifications` to `all`
+  for deploys, recoveries and manual gates too, or `off`; **Bridgewatch: Pause
+  Notifications** silences them for an hour or until resumed.
 - **Bridgewatch: Wait for This Commit.** Takes the commit checked out in your workspace and
   waits for its pipeline to reach a verdict, in a notification you can cancel.
 
@@ -54,7 +55,8 @@ guide, or `bridgewatch auth login` in a terminal.
 |---|---|---|
 | `bridgewatch.cliPath` | empty | The `bridgewatch` CLI to run, as an absolute path. Empty finds it on your `PATH`, then in the usual install directories. |
 | `bridgewatch.configPath` | empty | A `config.toml` to use instead of the CLI's own lookup, passed as `--config`. |
-| `bridgewatch.notifyOnFailure` | `true` | Show a notification when a primary watch fails. |
+| `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` (deploys, recoveries and manual gates too) or `off`. Token and sign-in warnings always show. |
+| `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
 `cliPath` and `configPath` are machine settings: they can be set in your user or remote
 settings, never in a repository's workspace settings, so a repository cannot choose the
@@ -65,6 +67,8 @@ program the extension runs.
 - **Bridgewatch: Show Watches**
 - **Bridgewatch: Wait for This Commit** (off in a workspace you have not trusted)
 - **Bridgewatch: Restart the Watch**
+- **Bridgewatch: Expand All**
+- **Bridgewatch: Pause Notifications** and **Resume Notifications**
 - **Bridgewatch: Show Output**: the CLI's own log lines, with tokens in the known GitLab and
   GitHub formats (and `Bearer`, `PRIVATE-TOKEN` and `token=` values) removed.
 

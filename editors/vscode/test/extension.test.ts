@@ -16,7 +16,21 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { INSTALL_URL, SETUP_URL, SIGN_IN_URL, type Spawner } from "../src/cli";
-import { type Deps, TICK_MS, WINDOWS_MESSAGE, activate, deactivate, describeWait, effectiveConfig, failureText, isWebUrl, shellQuote } from "../src/extension";
+import {
+  type Deps,
+  PAUSE_MS,
+  TICK_MS,
+  WINDOWS_MESSAGE,
+  activate,
+  deactivate,
+  describeWait,
+  effectiveConfig,
+  failureText,
+  isWebUrl,
+  notificationMode,
+  notifyText,
+  shellQuote,
+} from "../src/extension";
 import { snapshot, waitResult } from "../src/snapshot";
 import type { Node } from "../src/tree";
 import type { Timers } from "../src/watcher";
@@ -555,6 +569,139 @@ describe("failure notifications", () => {
     await start({ watch: { stdout: [`${notifyLine({ kind: "token", title: "Token expired", body: "gone" })}\n`], hang: true } });
     const [m] = await messagesAtLeast(1);
     expect([m.severity, m.text]).toEqual(["warning", "Token expired: gone"]);
+  });
+});
+
+describe("every kind of notification, and a pause", () => {
+  const lines = (...over: Record<string, unknown>[]) => ({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`, ...over.map((o) => `${notifyLine(o)}\n`)], hang: true } });
+  const logged = (n: number) => until(() => fake.state.output.filter((o) => o.text.startsWith("notification:")).length >= n, 5000, `${n} notifications`);
+
+  it("with \"all\", shows a deploy as information with Open in Browser; with \"failures\", does not", async () => {
+    fake.state.config.set("bridgewatch.notifications", "all");
+    fake.state.answers.push("Open in Browser");
+    await start(lines({ kind: "deployed", title: "main-push abcdef0 deployed", body: "\n deployed in 9m \nmore" }));
+    const [m] = await messagesAtLeast(1);
+    expect(m).toEqual({ severity: "info", text: "main-push abcdef0 deployed: deployed in 9m", actions: ["Open in Browser"] });
+    await until(() => fake.state.opened.length === 1, 2000, "the browser");
+    expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/42"]);
+    await deactivate();
+    fake.reset();
+    fake.state.config.set("bridgewatch.notifications", "failures");
+    await start(lines({ kind: "deployed" }));
+    await logged(1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.state.messages).toEqual([]);
+  });
+
+  it("with \"all\", words each kind with its severity, a gate with Show Watches, and leaves out a link it lacks", async () => {
+    fake.state.config.set("bridgewatch.notifications", "all");
+    fake.state.answers.push(undefined, undefined, undefined, undefined, undefined, "Show Watches");
+    await start(
+      lines(
+        { kind: "recovered", title: "fixed", body: "" },
+        { kind: "started", title: "started", body: "a", url: null },
+        { kind: "finished", title: "finished", body: "b" },
+        { kind: "batch", watch: "other", title: "2 updates", body: "c" },
+        { kind: "a_kind_from_a_newer_cli", title: "new", body: "d" },
+        { kind: "gate_opened", title: "gate", body: "deploy:prod waits" },
+        { kind: "blocking_failure" },
+      ),
+    );
+    const ms = await messagesAtLeast(7);
+    expect(ms.map((m) => [m.severity, m.text, m.actions])).toEqual([
+      ["info", "fixed", ["Open in Browser"]],
+      ["info", "started: a", []],
+      ["info", "finished: b", ["Open in Browser"]],
+      ["info", "2 updates: c", ["Open in Browser"]],
+      ["info", "new: d", ["Open in Browser"]],
+      ["warning", "gate: deploy:prod waits", ["Open in Browser", "Show Watches"]],
+      ["error", "main-push abcdef0 failed: test:unit: src/a.test.ts:12: expected 1 to be 2", ["Open Log", "Open in Browser"]],
+    ]);
+    await until(() => fake.state.executed.some((e) => e.id === "bridgewatch.watches.focus"), 2000, "the view");
+  });
+
+  it("is silent when off, and an old notifyOnFailure: false still reads as off until the new setting is changed", async () => {
+    expect([notificationMode(undefined, true), notificationMode("failures", false), notificationMode("all", false), notificationMode("off", true), notificationMode("loud", true)]).toEqual([
+      "failures",
+      "off",
+      "all",
+      "off",
+      "failures",
+    ]);
+    fake.state.config.set("bridgewatch.notifications", "off");
+    await start(lines({ kind: "deployed" }, { kind: "blocking_failure" }, { kind: "token", title: "Token expired", body: "gone" }));
+    const [m] = await messagesAtLeast(1);
+    expect([m.severity, m.text]).toEqual(["warning", "Token expired: gone"]);
+    await logged(3);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.state.messages).toHaveLength(1);
+  });
+
+  it("pauses everything but token warnings for an hour, says so in the status bar, and resumes by itself", async () => {
+    fake.state.config.set("bridgewatch.notifications", "all");
+    const t = manualTimers();
+    let clock = NOW;
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`], hang: true } }, { timers: t.timers, now: () => clock });
+    const bar = fake.state.statusBar!;
+    await until(() => bar.text.includes("main-push"), 5000, "the status bar");
+    fake.state.quickPickAnswers.push("For 1 hour");
+    await fake.state.commands.get("bridgewatch.pauseNotifications")!();
+    expect(fake.state.quickPicks[0].items).toEqual(["For 1 hour", "Until I resume them"]);
+    expect(fake.state.contexts.get("bridgewatch.notificationsPaused")).toBe(true);
+    const at = new Date(NOW + PAUSE_MS).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    expect(bar.tooltip.endsWith(`\n\nNotifications are paused until ${at}.`)).toBe(true);
+    // The failure and the deploy are dropped; the token warning is not.
+    rig.set({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`, `${notifyLine()}\n`, `${notifyLine({ kind: "deployed" })}\n`, `${notifyLine({ kind: "token", title: "Token expired", body: "gone" })}\n`], hang: true } });
+    await fake.state.commands.get("bridgewatch.restart")!();
+    const [m] = await messagesAtLeast(1);
+    expect(m.text).toBe("Token expired: gone");
+    await logged(3);
+    expect(fake.state.messages).toHaveLength(1);
+    // An hour on, the pause ends by itself, and the tooltip says nothing about it.
+    clock += PAUSE_MS;
+    t.fire(PAUSE_MS);
+    expect(fake.state.contexts.get("bridgewatch.notificationsPaused")).toBe(false);
+    expect(bar.tooltip).not.toContain("paused");
+    rig.set({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`, `${notifyLine({ kind: "deployed", title: "deployed", body: "" })}\n`], hang: true } });
+    await fake.state.commands.get("bridgewatch.restart")!();
+    const after = await messagesAtLeast(2);
+    expect(after[1].text).toBe("deployed");
+  });
+
+  it("pauses until resumed, replaces one pause with another, and does nothing when the pick is dismissed", async () => {
+    const t = manualTimers();
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`], hang: true } }, { timers: t.timers });
+    const bar = fake.state.statusBar!;
+    await until(() => bar.text.includes("main-push"), 5000, "the status bar");
+    await fake.state.commands.get("bridgewatch.pauseNotifications")!();
+    expect(fake.state.contexts.has("bridgewatch.notificationsPaused")).toBe(false);
+    fake.state.quickPickAnswers.push("For 1 hour", "Until I resume them");
+    await fake.state.commands.get("bridgewatch.pauseNotifications")!();
+    expect(t.pending(PAUSE_MS)).toBe(1);
+    await fake.state.commands.get("bridgewatch.pauseNotifications")!();
+    // The hour's timer is gone: this pause has no end.
+    expect(t.pending(PAUSE_MS)).toBe(0);
+    expect(bar.tooltip.endsWith("Notifications are paused until you resume them.")).toBe(true);
+    rig.set({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`, `${notifyLine()}\n`], hang: true } });
+    await fake.state.commands.get("bridgewatch.restart")!();
+    await logged(1);
+    expect(fake.state.messages).toEqual([]);
+    await fake.state.commands.get("bridgewatch.resumeNotifications")!();
+    expect(fake.state.contexts.get("bridgewatch.notificationsPaused")).toBe(false);
+    expect(bar.tooltip).not.toContain("paused");
+    await fake.state.commands.get("bridgewatch.restart")!();
+    const [m] = await messagesAtLeast(1);
+    expect(m.severity).toBe("error");
+    // A pause with an end still pending when the extension stops is cleared with it.
+    fake.state.quickPickAnswers.push("For 1 hour");
+    await fake.state.commands.get("bridgewatch.pauseNotifications")!();
+    await deactivate();
+    expect(t.pending(PAUSE_MS)).toBe(0);
+  });
+
+  it("words a notification by its title and the first line of its body", () => {
+    const n = { watch: "w", kind: "deployed", pipeline_id: 1, title: "T", url: null };
+    expect([notifyText({ ...n, body: "" }), notifyText({ ...n, body: " \n x \n y" })]).toEqual(["T", "T: x"]);
   });
 });
 

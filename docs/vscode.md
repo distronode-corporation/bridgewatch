@@ -71,11 +71,27 @@ of the rows they apply to.
 When the CLI reports a blocking failure (secondary watches never notify), a notification names the job and
 its first failing line, with **Open Log** and **Open in Browser**. The CLI decides what
 notifies and when, as it does for the tray app ([Notifications and noise](notifications.md)),
-so the same rules about noise apply. Set `bridgewatch.notifyOnFailure` to `false` to keep
-the status bar and the view without the failure notifications.
+so the same rules about noise apply.
+
+`bridgewatch.notifications` chooses how much of that reaches VS Code:
+
+| Value | What shows |
+|---|---|
+| `failures` (default) | Failures only, as above. |
+| `all` | Every notification the CLI emits under the config's `notify` and `[watches.notify]` rules: failures as errors; deploys, recoveries, started and finished pipelines and batches as information; a pipeline parked at a manual gate as a warning. Each offers **Open in Browser** when it has a link, and a gate also **Show Watches**. |
+| `off` | None. The status bar and the view still show everything. |
+
+The 2.3 setting `bridgewatch.notifyOnFailure` is deprecated: until the next release,
+`false` there still reads as `off` while `bridgewatch.notifications` is left at `failures`.
+
+**Bridgewatch: Pause Notifications** silences every notification for an hour or until
+**Bridgewatch: Resume Notifications**, like the tray's pause. While paused, the status bar
+tooltip says until when. Nothing is saved up for later: what arrives while paused is only
+written to the output channel.
 
 When an account's token or sign-in is about to expire, has expired or was revoked, a
-warning says so, with **How to Sign In**, whatever `bridgewatch.notifyOnFailure` says.
+warning says so, with **How to Sign In**, whatever `bridgewatch.notifications` says and
+even while paused.
 
 ## Wait for This Commit
 
@@ -116,7 +132,8 @@ after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wro
 |---|---|---|
 | `bridgewatch.cliPath` | empty | The CLI to run, as an absolute path (`~` is expanded). Empty searches as above. |
 | `bridgewatch.configPath` | empty | A `config.toml` to pass to the CLI as `--config`. Empty uses the CLI's own lookup: `$BRIDGEWATCH_CONFIG`, then the platform config directory (`bridgewatch config path`). |
-| `bridgewatch.notifyOnFailure` | `true` | Notify when a primary watch fails. |
+| `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` or `off` (see [Notifications](#notifications)). |
+| `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
 `cliPath` and `configPath` are machine-scoped: VS Code reads them from user or remote
 settings and ignores them in a workspace's `.vscode/settings.json`, so opening a repository

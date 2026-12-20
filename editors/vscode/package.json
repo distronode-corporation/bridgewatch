@@ -117,6 +117,16 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "bridgewatch.pauseNotifications",
+        "title": "Pause Notifications",
+        "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.resumeNotifications",
+        "title": "Resume Notifications",
+        "category": "Bridgewatch"
+      },
+      {
         "command": "bridgewatch.showOutput",
         "title": "Show Output",
         "category": "Bridgewatch"
@@ -178,6 +188,14 @@
           "when": "false"
         },
         {
+          "command": "bridgewatch.pauseNotifications",
+          "when": "!isWindows && !bridgewatch.notificationsPaused"
+        },
+        {
+          "command": "bridgewatch.resumeNotifications",
+          "when": "!isWindows && bridgewatch.notificationsPaused"
+        },
+        {
           "command": "bridgewatch.showOutput",
           "when": "!isWindows"
         }
@@ -198,11 +216,28 @@
           "scope": "machine",
           "markdownDescription": "A `config.toml` to use instead of the one `bridgewatch config path` prints, passed to the CLI as `--config`. Empty uses the CLI's own lookup (`$BRIDGEWATCH_CONFIG`, then the platform config directory)."
         },
+        "bridgewatch.notifications": {
+          "type": "string",
+          "enum": [
+            "failures",
+            "all",
+            "off"
+          ],
+          "enumDescriptions": [
+            "A notification when a primary watch fails, naming the first failing line, with **Open Log**.",
+            "Every notification the CLI decides is news under the config's `notify` rules: failures as errors, deploys, recoveries and other updates as information, a manual gate as a warning.",
+            "None. The status bar and the view still show everything."
+          ],
+          "default": "failures",
+          "scope": "machine",
+          "markdownDescription": "Which of the CLI's notifications to show. Warnings about a token or sign-in show whatever this says. **Bridgewatch: Pause Notifications** silences the rest for an hour or until resumed."
+        },
         "bridgewatch.notifyOnFailure": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Show a notification when a primary watch fails, naming the first failing line, with **Open Log**."
+          "markdownDescription": "Show a notification when a primary watch fails, naming the first failing line, with **Open Log**.",
+          "markdownDeprecationMessage": "Use `bridgewatch.notifications`. Until the next release, `false` here still reads as `\"off\"` while `bridgewatch.notifications` is left at `\"failures\"`."
         }
       }
     }

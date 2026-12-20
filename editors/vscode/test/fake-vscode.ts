@@ -95,6 +95,8 @@ function fresh() {
   return {
     commands: new Map<string, Command>(),
     executed: [] as { id: string; args: unknown[] }[],
+    /** Context keys set through `setContext`. */
+    contexts: new Map<string, unknown>(),
     config: new Map<string, unknown>(),
     configEvents: new EventEmitter<{ affectsConfiguration(section: string): boolean }>(),
     messages: [] as Message[],
@@ -265,6 +267,10 @@ export const commands = {
     const viewFocus = /^(.*)\.focus$/.exec(id);
     if (viewFocus !== null && VIEW_IDS.has(viewFocus[1])) return undefined;
     if (id === "workbench.action.openSettings") return undefined;
+    if (id === "setContext") {
+      fake.state.contexts.set(args[0] as string, args[1]);
+      return undefined;
+    }
     const fn = fake.state.commands.get(id);
     if (fn === undefined) throw new Error(`command '${id}' not found`);
     return fn(...args);
