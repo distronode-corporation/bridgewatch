@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The extension stores no token and talks to no provider itself: every read and every
-// write (retry, play) is a run of the bridgewatch CLI, which holds the sign-in. These pin
+// write (retry, play, cancel, a pipeline's retry) is a run of the bridgewatch CLI, which holds the sign-in. These pin
 // that by reading the source, so a later change that reaches for the network, a secret
 // store or a second way to start a process fails here, not in review.
 
@@ -57,5 +57,18 @@ describe("the extension holds no token and sends nothing itself", () => {
     // The confirm comes first, and is a modal.
     expect(c.indexOf("{ modal: true }")).toBeGreaterThan(-1);
     expect(c.indexOf("{ modal: true }")).toBeLessThan(c.indexOf('[action, url, "--yes"]'));
+  });
+
+  it("sends a pipeline's cancel or retry only as the CLI's own subcommands, every write through the one confirmed path", () => {
+    const c = code("extension.ts");
+    expect(c).toMatch(/\["cancel", p\.url, "--yes"\]/);
+    expect(c).toMatch(/\["retry", p\.url, "--failed", "--yes"\]/);
+    // `--yes` is written only in those argument lists, and they are handed to `write`, which
+    // asks in a modal before it runs anything.
+    expect(c.match(/"--yes"/g)).toHaveLength(3);
+    const write = c.indexOf("private async write(");
+    expect(write).toBeGreaterThan(-1);
+    expect(c.indexOf("{ modal: true }", write)).toBeLessThan(c.indexOf("this.run(file", write));
+    expect(c.match(/this\.write\(/g)).toHaveLength(2);
   });
 });

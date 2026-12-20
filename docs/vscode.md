@@ -49,7 +49,7 @@ several:
 
 - when the newest pipeline failed, **Open Log** of its first failure (first in the list,
   with the failing line underneath) and, on an account with `actions = true`, **Retry**
-  it, through the same confirm as the view's [Retry](#retry-and-play);
+  it, through the same confirm as the view's [Retry](#retry-play-and-cancel);
 - **Open Pipeline** in the browser, with its commit, branch, source and age underneath;
 - **Wait for This Commit** (not in a workspace you have not trusted), **Show Watches**
   and **Restart the Watch**.
@@ -144,19 +144,28 @@ The watches stay the config's: nothing is added for a branch you check out, and 
 that no watch lists changes nothing and makes no request. It is off in a workspace you
 have not trusted, as Wait for This Commit is.
 
-## Retry and play
+## Retry, play and cancel
 
 On an account with `actions = true` ([Retry and play](retry-and-play.md)), a job row offers
-**Retry Job** on a failed or canceled job and **Play Job** on a GitLab manual job, as an
-icon on the row and in its context menu. A watch whose account does not have `actions`
-shows neither, and GitHub has no manual jobs, so no Play there.
+**Retry Job** on a failed or canceled job, **Play Job** on a GitLab manual job and **Cancel
+Job** on a running one, as an icon on the row and in its context menu. A pipeline row, and
+a child pipeline's bridge row, offers **Cancel Pipeline** while it runs and **Retry Failed
+Jobs** once it has failed or was canceled; **Pipeline Actions** in the status bar offers
+both for the newest pipeline. A watch whose account does not have `actions` shows none of
+them, and GitHub has no manual jobs, so no Play there.
 
-Each asks first, in a dialog naming the job, the pipeline it is in and the watch ("Retry
+GitHub cancels workflow runs, not jobs, so **Cancel Job** on a GitHub job cancels its whole
+run, and its question says so. A pipeline's cancel or retry acts on that pipeline only: its
+child pipelines are left as they are (the question says so when it has any), and each child
+is acted on from its own row. These run `bridgewatch cancel <url> --yes` and `bridgewatch
+retry <pipeline-url> --failed --yes`.
+
+Each asks first, in a dialog naming the job or pipeline, where it is and the watch ("Retry
 job test:unit in pipeline #42 on main-push?"), because the extension then runs
 `bridgewatch retry <job-url> --yes` (or `play`), and `--yes` skips the CLI's own question.
 Cancel sends nothing. The run uses the config of the watch run that reported the job, like
-Open Log. While it runs, the job's icon spins and another click on it does nothing; then a
-message says what the CLI answered, and the next snapshot shows the job's new state (the
+Open Log. While it runs, the row's icon spins and another click on it does nothing; then a
+message says what the CLI answered, and the next snapshot shows the new state (the
 watch is not restarted). If the account does not allow actions after all, the message says
 so, with **Setup Guide**; any other refusal (a token that cannot run jobs, a sign-in that
 expired) is reported as for any other run.

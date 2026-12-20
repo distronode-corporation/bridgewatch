@@ -13,7 +13,7 @@ import { basename, isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
-import { type JobAction, type PipelineAction, confirmText, pipelineActions } from "./actions";
+import { type JobAction, type PipelineAction, type PipelineWrite, confirmText, pipelineActions, pipelineConfirmText } from "./actions";
 import {
   ACTIONS_URL,
   EXIT,
@@ -272,7 +272,7 @@ class Controller {
   /** Notifications other than token warnings are dropped until this time (ms); Infinity until resumed. */
   private pausedUntil = 0;
   private pauseTimer: unknown = null;
-  /** Job URLs with a retry or play in flight: one request per job however often it is clicked. */
+  /** Job and pipeline URLs with a write in flight: one request per target however often it is clicked. */
   private readonly busy = new Set<string>();
   /** The commits checked out in the workspace's repositories, each with its folder's name when there are several. */
   private heads = new Map<string, string | null>();
@@ -365,6 +365,9 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.pipelineActions", () => this.pipelineActions()),
       vscode.commands.registerCommand("bridgewatch.retryJob", (node?: Node) => this.jobAction("retry", node)),
       vscode.commands.registerCommand("bridgewatch.playJob", (node?: Node) => this.jobAction("play", node)),
+      vscode.commands.registerCommand("bridgewatch.cancelJob", (node?: Node) => this.jobAction("cancel", node)),
+      vscode.commands.registerCommand("bridgewatch.cancelPipeline", (node?: Node) => this.pipelineWrite("cancel", node)),
+      vscode.commands.registerCommand("bridgewatch.retryFailedJobs", (node?: Node) => this.pipelineWrite("retry", node)),
       vscode.commands.registerCommand("bridgewatch.copyFailure", (node?: Node) => this.copyFailure(node)),
       vscode.commands.registerCommand("bridgewatch.pauseNotifications", () => this.pauseNotifications()),
       vscode.commands.registerCommand("bridgewatch.resumeNotifications", () => this.setPause(0)),
@@ -558,48 +561,78 @@ class Controller {
   }
 
   /**
-   * Retry or Play: asked first in a modal naming the job, where it is and the watch, then
-   * `bridgewatch retry|play <job-url> --yes`, with the config of the run that reported the
-   * job. `--yes` skips the CLI's own question, which is why this one is asked; the CLI's
-   * `actions = true` check stays the safety net. The extension sends nothing itself.
+   * Every write: asked first in a modal naming what it acts on, then the CLI's own
+   * subcommand with `--yes`, with the config of the run that reported the target. `--yes`
+   * skips the CLI's own question, which is why this one is asked; the CLI's
+   * `actions = true` check stays the safety net. The extension sends nothing itself. One
+   * write per target (`key`, its page) at a time, with a spinner on its node meanwhile.
    */
-  async jobAction(action: JobAction, node?: Node): Promise<void> {
-    const job = node?.job ?? null;
-    const url = node?.jobUrl ?? null;
-    if (job === null || url === null || !(action === "retry" ? job.retry : job.play) || this.busy.has(url)) return;
+  private async write(key: string, question: string, verb: string, args: string[], quiet: string, watch: string): Promise<void> {
+    if (this.busy.has(key)) return;
     const setting = this.snapshotSetting;
-    const verb = action === "retry" ? "Retry" : "Play";
-    const pick = await vscode.window.showWarningMessage(confirmText(action, job.name, job.where, job.watch), { modal: true }, verb);
+    const pick = await vscode.window.showWarningMessage(question, { modal: true }, verb);
     // Another click may have sent it while this one was asking.
-    if (pick !== verb || this.disposed || this.busy.has(url)) return;
-    this.busy.add(url);
+    if (pick !== verb || this.disposed || this.busy.has(key)) return;
+    this.busy.add(key);
     this.drawTree();
     let result;
     try {
       const file = await this.resolve();
       if (file === null) return this.onProblem(missing());
-      this.output.info(`${action}: ${url}`);
-      result = await this.run(file, withConfig({ ...settings(), configPath: setting }, [action, url, "--yes"])).done;
+      this.output.info(`${args[0]}: ${args.slice(1, -1).join(" ")}`);
+      result = await this.run(file, withConfig({ ...settings(), configPath: setting }, args)).done;
     } catch (e) {
       if (this.disposed) return;
       return this.onProblem(isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message });
     } finally {
-      this.busy.delete(url);
+      this.busy.delete(key);
       if (!this.disposed) this.drawTree();
     }
     if (this.disposed) return;
     if (result.code === EXIT.OK) {
       // The next snapshot shows the new state; the watch is not restarted.
       const said = result.stdout.trim().split("\n")[0];
-      void vscode.window.showInformationMessage(`Bridgewatch: ${said === "" ? `${action === "retry" ? "retried" : "started"} ${job.name}` : said}.`);
+      void vscode.window.showInformationMessage(`Bridgewatch: ${said === "" ? quiet : said}.`);
       return;
     }
     const p = classifyExit(result.code, result.stderr);
     this.output.warn(p.message);
     if (result.code === EXIT.CONFIG && /running jobs is switched off/.test(result.stderr)) {
-      return offer(vscode.window.showWarningMessage, `Bridgewatch: the account of ${job.watch} does not allow retry and play. Set actions = true on it to allow them.`, [["Setup Guide", openUrl(ACTIONS_URL)]]);
+      return offer(vscode.window.showWarningMessage, `Bridgewatch: the account of ${watch} does not allow retry, play or cancel. Set actions = true on it to allow them.`, [["Setup Guide", openUrl(ACTIONS_URL)]]);
     }
     return this.announce(p, this.configFor(setting));
+  }
+
+  /** Retry, Play or Cancel a job: `bridgewatch retry|play|cancel <job-url> --yes`, after {@link write}'s modal. */
+  async jobAction(action: JobAction, node?: Node): Promise<void> {
+    const job = node?.job ?? null;
+    const url = node?.jobUrl ?? null;
+    if (job === null || url === null || !job[action]) return;
+    const verb = { retry: "Retry", play: "Play", cancel: "Cancel Job" }[action];
+    const done = { retry: "retried", play: "started", cancel: "canceled" }[action];
+    return this.write(url, confirmText(action, job.name, job.where, job.watch, job.provider), verb, [action, url, "--yes"], `${done} ${job.name}`, job.watch);
+  }
+
+  /**
+   * Cancel a pipeline, or retry its failed jobs: `bridgewatch cancel <pipeline-url> --yes`
+   * or `bridgewatch retry <pipeline-url> --failed --yes`, after {@link write}'s modal.
+   * That pipeline only: a child pipeline is its own node.
+   */
+  async pipelineWrite(action: PipelineWrite, node?: Node): Promise<void> {
+    const p = node?.pipeline ?? null;
+    if (p === null || !p[action]) return;
+    const cancel = action === "cancel";
+    const args = cancel ? ["cancel", p.url, "--yes"] : ["retry", p.url, "--failed", "--yes"];
+    const quiet = cancel ? `canceled ${p.label}` : `retrying the failed jobs of ${p.label}`;
+    return this.write(p.url, pipelineConfirmText(action, p.label, p.watch, p.children), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch);
+  }
+
+  /** The node a watch's subtree draws for its pipeline `id`, which carries what its writes need. */
+  private pipelineNodeFor(watchId: string, id: number): Node | undefined {
+    return this.provider
+      .getChildren()
+      .find((n) => n.id === `watch:${watchId}`)
+      ?.children.find((n) => n.id === `watch:${watchId}/pipeline:${id}`);
   }
 
   /** The job node a watch's subtree draws for a job page, which carries what Retry needs. */
@@ -636,23 +669,31 @@ class Controller {
     const failed = row !== undefined && (row.state === "failed" || row.state === "deployed_with_failure") ? firstFailure(row) : undefined;
     const url = failed?.job.web_url ?? null;
     const node = url === null ? undefined : this.jobNodeFor((w as WatchView).id, url);
+    const rowNode = row === undefined ? undefined : this.pipelineNodeFor((w as WatchView).id, row.id);
     const items = pipelineActions({
-      row: row === undefined ? null : { number: `#${row.iid ?? row.id}`, url: row.web_url, detail: rowWhere(row, this.deps.now()) },
+      row:
+        row === undefined
+          ? null
+          : { number: `#${row.iid ?? row.id}`, url: row.web_url, detail: rowWhere(row, this.deps.now()), cancel: rowNode?.pipeline?.cancel === true, retryFailed: rowNode?.pipeline?.retry === true },
       failure: failed === undefined ? null : { name: failed.job.name, line: failed.job.failure, url, retry: node?.job?.retry === true },
       trusted: vscode.workspace.isTrusted,
     });
     const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${w.id}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
     // Each item is offered only when what it needs is there: a failure for the log and the
     // retry, a row with a page for the browser.
-    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node);
+    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode);
   }
 
-  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined): Promise<unknown> {
+  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined, rowNode: Node | undefined): Promise<unknown> {
     switch (pick.action) {
       case "log":
         return this.openLog(failed.job.web_url, failed.job.name, this.snapshotSetting);
       case "retry":
         return this.jobAction("retry", node);
+      case "cancelPipeline":
+        return this.pipelineWrite("cancel", rowNode);
+      case "retryFailed":
+        return this.pipelineWrite("retry", rowNode);
       case "open":
         return this.openInBrowser(row.web_url);
       case "wait":

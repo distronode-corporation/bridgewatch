@@ -772,7 +772,7 @@ describe("Retry, Play and Copy Failure", () => {
     await fake.state.commands.get("bridgewatch.retryJob")!(jobNamed("test:unit"));
     expect(fake.state.messages[1]).toEqual({
       severity: "warning",
-      text: "Bridgewatch: the account of main-push does not allow retry and play. Set actions = true on it to allow them.",
+      text: "Bridgewatch: the account of main-push does not allow retry, play or cancel. Set actions = true on it to allow them.",
       actions: ["Setup Guide"],
     });
     expect(fake.state.opened).toEqual([ACTIONS_URL]);
@@ -868,6 +868,132 @@ describe("Retry, Play and Copy Failure", () => {
     await fake.state.commands.get("bridgewatch.copyFailure")!(jobNamed("test:unit"));
     expect(fake.state.clipboard).toBe("`test:unit` failed in p, child pipeline of trigger:web.\n\n```\nsrc/a.test.ts:12: expected 1 to be 2\n```\n\nhttps://gitlab.example/p/-/jobs/7\n");
     expect(fake.state.messages).toEqual([{ severity: "info", text: "Copied the failure of test:unit as Markdown.", actions: [] }]);
+  });
+});
+
+describe("Cancel and Retry Failed Jobs", () => {
+  const PIPE = "https://gitlab.example/p/-/pipelines";
+  const all = (ns: Node[]): Node[] => ns.flatMap((n) => [n, ...all(n.children)]);
+  const named = (label: string): Node => all(roots()).find((n) => n.label === label || n.label.startsWith(`${label} `)) as Node;
+  /** One watch whose newest pipeline runs, with a running job and a failed child pipeline. */
+  function running(over: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      icon_state: "running",
+      watches: [
+        {
+          id: "main-push",
+          role: "primary",
+          icon_state: "running",
+          actions: true,
+          rows: [
+            row({
+              id: 3,
+              iid: 3,
+              live: true,
+              status: "running",
+              state: "running",
+              web_url: `${PIPE}/3`,
+              parent_jobs: [job({ id: 7, name: "test:unit", class: "live", status: "running", web_url: "https://gitlab.example/p/-/jobs/7" })],
+              bridges: [{ name: "trigger:web", status: "failed", verdict: "failed", verdict_jobs: [], child_id: 8, child_url: `${PIPE}/8`, web_url: null, jobs: [], bridges: [] }],
+            }),
+          ],
+          error: null,
+          jobs: "all",
+          ...over,
+        },
+      ],
+      errors: [],
+      last_poll: "x",
+    });
+  }
+  const begin = async (scenario: Record<string, unknown>, over: Record<string, unknown> = {}) => {
+    await start({ watch: { stdout: [`${running(over)}\n`], hang: true }, ...scenario });
+    await until(() => roots().length === 1, 5000, "the view");
+  };
+  const run = (id: string, node?: Node) => fake.state.commands.get(id)!(node) as Promise<void>;
+
+  it("cancels a running job through the confirm, and the menus key on the words", async () => {
+    await begin({ cancel: { stdout: ["canceled job 7: https://gitlab.example/p/-/jobs/7\n"] } });
+    expect([named("test:unit").contextValue, named("#3").contextValue, named("trigger:web").contextValue]).toEqual(["job link log cancellable", "pipeline link stoppable", "bridge link rerunnable"]);
+    fake.state.answers.push(undefined, "Cancel Job");
+    await run("bridgewatch.cancelJob", named("test:unit"));
+    expect(call("cancel")).toBeUndefined();
+    await run("bridgewatch.cancelJob", named("test:unit"));
+    expect(call("cancel")).toEqual(["cancel", "https://gitlab.example/p/-/jobs/7", "--yes"]);
+    expect(fake.state.messages.map((m) => [m.text, m.actions, m.modal])).toEqual([
+      ["Cancel job test:unit in pipeline #3 on main-push?", ["Cancel Job"], true],
+      ["Cancel job test:unit in pipeline #3 on main-push?", ["Cancel Job"], true],
+      ["Bridgewatch: canceled job 7: https://gitlab.example/p/-/jobs/7.", [], undefined],
+    ]);
+    const manifest = JSON.parse(fixtureManifest()) as { contributes: { menus: Record<string, { command: string; when: string }[]> } };
+    const when = (cmd: string) => manifest.contributes.menus["view/item/context"].filter((m) => m.command === cmd).map((m) => m.when);
+    for (const [cmd, word] of [["bridgewatch.cancelJob", "cancellable"], ["bridgewatch.cancelPipeline", "stoppable"], ["bridgewatch.retryFailedJobs", "rerunnable"]]) {
+      expect(when(cmd).length, cmd).toBe(2);
+      expect(when(cmd).every((w) => w.includes(`\\b${word}\\b`)), cmd).toBe(true);
+    }
+    const hidden = ["bridgewatch.cancelJob", "bridgewatch.cancelPipeline", "bridgewatch.retryFailedJobs"];
+    expect(manifest.contributes.menus.commandPalette.filter((m) => hidden.includes(m.command)).map((m) => m.when)).toEqual(["false", "false", "false"]);
+  });
+
+  it("says on GitHub that a job's cancel stops its whole run", async () => {
+    await begin({}, { provider: "github" });
+    fake.state.answers.push(undefined);
+    await run("bridgewatch.cancelJob", named("test:unit"));
+    expect(fake.state.messages[0].text).toBe("Cancel the whole workflow run #3 on main-push? GitHub cancels workflow runs, not jobs, so every job in it stops, not only test:unit.");
+  });
+
+  it("cancels the pipeline alone, saying its children are left, and words a quiet success itself", async () => {
+    await begin({ cancel: { stdout: [], delayMs: 200 } }, {}, );
+    fake.state.answers.push("Cancel Pipeline");
+    const sent = run("bridgewatch.cancelPipeline", named("#3"));
+    await until(() => named("#3").icon.id === "sync~spin", 5000, "the spinner");
+    // In flight: a second click asks nothing.
+    await run("bridgewatch.cancelPipeline", { ...named("#3"), pipeline: { url: `${PIPE}/3`, label: "pipeline #3", watch: "main-push", children: true, cancel: true, retry: false } });
+    await sent;
+    expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", `${PIPE}/3`, "--yes"]]);
+    expect(fake.state.messages.map((m) => m.text)).toEqual([
+      "Cancel pipeline #3 on main-push? Its child pipelines are left as they are: act on each from its own row.",
+      "Bridgewatch: canceled pipeline #3.",
+    ]);
+    // Nothing offered, nothing sent: a node without the write, or none at all.
+    await run("bridgewatch.retryFailedJobs", named("#3"));
+    await run("bridgewatch.cancelPipeline");
+    await run("bridgewatch.retryFailedJobs", named("test:unit"));
+    expect(fake.state.messages).toHaveLength(2);
+  });
+
+  it("retries the failed jobs of a child pipeline with --failed, and explains an account without actions", async () => {
+    await begin({ retry: { runs: [{ stdout: ["retrying the failed jobs of pipeline 8\n"] }, { stderr: "error: account \"gl\": running jobs is switched off for this account\n", exit: 78 }] } });
+    fake.state.answers.push("Retry Failed Jobs");
+    await run("bridgewatch.retryFailedJobs", named("trigger:web"));
+    expect(call("retry")).toEqual(["retry", `${PIPE}/8`, "--failed", "--yes"]);
+    expect(fake.state.messages.map((m) => m.text)).toEqual(["Retry the failed jobs of child pipeline #8 of trigger:web on main-push?", "Bridgewatch: retrying the failed jobs of pipeline 8."]);
+    expect(fake.state.output).toContainEqual({ level: "info", text: `retry: ${PIPE}/8 --failed` });
+    fake.state.answers.push("Retry Failed Jobs");
+    await run("bridgewatch.retryFailedJobs", named("trigger:web"));
+    await until(() => fake.state.messages.length === 4, 5000, "the refusal");
+    expect(fake.state.messages[3].text).toBe("Bridgewatch: the account of main-push does not allow retry, play or cancel. Set actions = true on it to allow them.");
+  });
+
+  it("offers Cancel or Retry Failed Jobs of the newest pipeline in Pipeline Actions", async () => {
+    await begin({ cancel: { stdout: ["canceled pipeline 3\n"] } });
+    fake.state.quickPickAnswers.push("$(debug-stop) Cancel Pipeline #3");
+    fake.state.answers.push("Cancel Pipeline");
+    await fake.state.commands.get("bridgewatch.pipelineActions")!();
+    expect(fake.state.quickPicks[0].items.slice(0, 2)).toEqual(["$(debug-stop) Cancel Pipeline #3", "$(link-external) Open Pipeline #3 in Browser"]);
+    expect(call("cancel")).toEqual(["cancel", `${PIPE}/3`, "--yes"]);
+    await deactivate();
+    fake.reset();
+    const failed = { live: false, status: "failed", state: "failed", failures: ["test:unit"], parent_jobs: [], bridges: [] };
+    const s = JSON.parse(running()) as { watches: { rows: Record<string, unknown>[] }[] };
+    s.watches[0].rows[0] = { ...s.watches[0].rows[0], ...failed };
+    await start({ watch: { stdout: [`${JSON.stringify(s)}\n`], hang: true }, retry: { stdout: [] } });
+    await until(() => roots().length === 1, 5000, "the view");
+    fake.state.quickPickAnswers.push("$(debug-restart) Retry Failed Jobs of Pipeline #3");
+    fake.state.answers.push("Retry Failed Jobs");
+    await fake.state.commands.get("bridgewatch.pipelineActions")!();
+    expect(call("retry")).toEqual(["retry", `${PIPE}/3`, "--failed", "--yes"]);
+    expect(fake.state.messages.at(-1)!.text).toBe("Bridgewatch: retrying the failed jobs of pipeline #3.");
   });
 });
 
@@ -1096,13 +1222,14 @@ describe("Open Log and Open in Browser", () => {
     url: null,
     jobUrl: null,
     job: null,
+    pipeline: null,
     contextValue: "job",
     ...over,
   });
 
   it("says a job that never ran has no log, and runs nothing", async () => {
     await start({ watch: { hang: true } });
-    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/5", job: { name: "deploy", ran: false, watch: "w", where: "pipeline #1", retry: false, play: false, markdown: null } }));
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/5", job: { name: "deploy", ran: false, watch: "w", where: "pipeline #1", provider: "gitlab", retry: false, play: false, cancel: false, markdown: null } }));
     expect(fake.state.messages).toEqual([{ severity: "info", text: "deploy has not run, so it has no log yet.", actions: [] }]);
     expect(call("log")).toBeUndefined();
   });

@@ -8,7 +8,7 @@
 // job (grouped by stage when the provider has stages) or only the verdict's failures and
 // gates. The vscode adapter in view.ts only turns these into TreeItems.
 
-import { canPlay, canRetry, failureMarkdown } from "./actions";
+import { canCancel, canPlay, canRetry, failureMarkdown, isPipelinePage } from "./actions";
 import { type BridgeView, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
 import {
   JOB_SEVERITY,
@@ -33,11 +33,28 @@ export type JobRef = {
   /** The watch it is listed under, and where in the pipeline it is ("pipeline #42"), for the confirm text. */
   watch: string;
   where: string;
-  /** Retry and Play are offered (the account allows them, the job's status fits, nothing in flight). */
+  /** The watch's provider, for the words of a cancel (GitHub cancels the whole run). */
+  provider: string;
+  /** Retry, Play and Cancel are offered (the account allows them, the job's status fits, nothing in flight). */
   retry: boolean;
   play: boolean;
+  cancel: boolean;
   /** Copy Failure's Markdown, for a failed job. */
   markdown: string | null;
+};
+
+/** What a pipeline or child pipeline node's Cancel and Retry Failed Jobs need. */
+export type PipelineRef = {
+  /** Its page, which the CLI is given. */
+  url: string;
+  /** "pipeline #42", "child pipeline #8 of trigger:web", "workflow run ci": for the confirm text. */
+  label: string;
+  watch: string;
+  /** It has child pipelines, which a write to it leaves alone. */
+  children: boolean;
+  /** Cancel is offered: it is running. Retry Failed Jobs: it has failed or was canceled. */
+  cancel: boolean;
+  retry: boolean;
 };
 
 export type Node = {
@@ -56,10 +73,13 @@ export type Node = {
   jobUrl: string | null;
   /** Set on a job node only. */
   job: JobRef | null;
+  /** Set on a pipeline or child pipeline node whose account allows writes and that has a pipeline page. */
+  pipeline: PipelineRef | null;
   /**
    * Space-separated words the view's menus match: the kind (`watch`, `pipeline`, `stage`,
    * `bridge`, `job`, `error`), then `link` when it opens in the browser, `log` when it has
-   * a log, and on a job `retryable`, `playable` and `copyable` for what it offers.
+   * a log, on a job `retryable`, `playable`, `cancellable` and `copyable` for what it
+   * offers, and on a pipeline or bridge `stoppable` and `rerunnable`.
    */
   contextValue: string;
 };
@@ -68,7 +88,7 @@ export type Node = {
 export type TreeOptions = {
   /** When the snapshot arrived, so an estimate ticks between snapshots (default: now). */
   received?: number;
-  /** Job URLs with a retry or play in flight: a spinner, and nothing more offered. */
+  /** Job and pipeline URLs with a write in flight: a spinner, and nothing more offered. */
   busy?: ReadonlySet<string>;
   /** The commits checked out in the workspace, each with its folder's name when there are several folders. */
   heads?: ReadonlyMap<string, string | null>;
@@ -112,8 +132,10 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
     ran: jobRan(j),
     watch: ctx.watch.id,
     where: ctx.where,
+    provider: ctx.watch.provider,
     retry: !busy && canRetry(j, ctx.watch.actions),
     play: !busy && canPlay(j, ctx.watch.actions, ctx.watch.provider),
+    cancel: !busy && canCancel(j, ctx.watch.actions),
     markdown: j.status === "failed" ? failureMarkdown(j, ctx.where) : null,
   };
   return {
@@ -128,7 +150,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
       j.failure ?? "",
       j.allow_failure && j.class !== "warning_failure" ? "allowed to fail" : "",
       ran === "" ? "" : `ran ${ran}`,
-      busy ? "a retry or play is on its way" : "",
+      busy ? "a retry, play or cancel is on its way" : "",
     ]
       .filter((l) => l !== "")
       .join("\n"),
@@ -138,7 +160,8 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
     url: j.web_url,
     jobUrl: j.web_url,
     job: ref,
-    contextValue: context("job", j.web_url, j.web_url, [ref.retry ? "retryable" : "", ref.play ? "playable" : "", ref.markdown === null ? "" : "copyable"]),
+    pipeline: null,
+    contextValue: context("job", j.web_url, j.web_url, [ref.retry ? "retryable" : "", ref.play ? "playable" : "", ref.cancel ? "cancellable" : "", ref.markdown === null ? "" : "copyable"]),
   };
 }
 
@@ -168,6 +191,7 @@ function stageNode(parent: string, name: string, jobs: JobView[], ctx: Ctx): Nod
     url: null,
     jobUrl: null,
     job: null,
+    pipeline: null,
     contextValue: "stage",
   };
 }
@@ -208,19 +232,35 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
   const where = ctx.watch.provider === "github" ? `workflow run ${b.name}` : b.child_id === null ? `child pipeline of ${b.name}` : `child pipeline #${b.child_id} of ${b.name}`;
   const children = [...bridgeNodes(id, b.bridges, ctx), ...jobNodes(id, b.jobs, { ...ctx, where })];
   const url = b.child_url ?? b.web_url;
+  const ref = pipelineRef(b.child_url, where, ctx, b.bridges.length > 0, b.verdict === "running", b.verdict === "failed" || b.verdict === "canceled");
+  const busy = b.child_url !== null && ctx.busy.has(b.child_url);
   return {
     id,
     label: b.name,
     description: `${verdictWords(b.verdict)}${named}`,
-    tooltip: `${b.name}: ${verdictWords(b.verdict)}${named}`,
-    icon: { id: look.icon, color: look.color },
+    tooltip: `${b.name}: ${verdictWords(b.verdict)}${named}${busy ? "\na cancel or retry is on its way" : ""}`,
+    icon: busy ? { id: "sync~spin", color: null } : { id: look.icon, color: look.color },
     children,
     expanded: holdsFailure(b),
     url,
     jobUrl: null,
     job: null,
-    contextValue: context("bridge", url, null),
+    pipeline: ref,
+    contextValue: context("bridge", url, null, pipelineWords(ref)),
   };
+}
+
+/**
+ * Cancel and Retry Failed Jobs for a pipeline at `url`: offered only on an account that
+ * allows writes, for a URL that is a pipeline's page, with nothing already in flight.
+ */
+function pipelineRef(url: string | null, label: string, ctx: Ctx, children: boolean, running: boolean, failed: boolean): PipelineRef | null {
+  if (url === null || !ctx.watch.actions || !isPipelinePage(url) || ctx.busy.has(url)) return null;
+  return { url, label, watch: ctx.watch.id, children, cancel: running, retry: !running && failed };
+}
+
+function pipelineWords(ref: PipelineRef | null): string[] {
+  return ref === null ? [] : [ref.cancel ? "stoppable" : "", ref.retry ? "rerunnable" : ""];
 }
 
 /** How a pipeline row is drawn within its watch. */
@@ -247,6 +287,8 @@ function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptio
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
   const ctx: Ctx = { now, mode: w.jobs, watch: w, busy: opts.busy, where: `${w.provider === "github" ? "workflow run" : "pipeline"} ${number}` };
   const children = [...jobNodes(id, p.parent_jobs, ctx), ...bridgeNodes(id, p.bridges, ctx)];
+  const ref = pipelineRef(p.web_url, ctx.where, ctx, p.bridges.length > 0, p.live, p.failures.length > 0 || p.status === "failed" || p.status === "canceled");
+  const busy = p.web_url !== null && opts.busy.has(p.web_url);
   return {
     id,
     label: `${number} ${p.sha7}${p.title === null ? "" : ` ${p.title}`}`,
@@ -262,16 +304,18 @@ function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptio
       p.source === null ? "" : `source ${p.source}`,
       p.created_at === null ? "" : `created ${p.created_at} (${when})`,
       p.failures.length === 0 ? "" : `failures: ${p.failures.join(", ")}`,
+      busy ? "a cancel or retry is on its way" : "",
     ]
       .filter((l) => l !== "")
       .join("\n"),
-    icon: { id: look.icon, color: look.color },
+    icon: busy ? { id: "sync~spin", color: null } : { id: look.icon, color: look.color },
     children,
     expanded: opts.newest,
     url: p.web_url,
     jobUrl: null,
     job: null,
-    contextValue: context("pipeline", p.web_url, null),
+    pipeline: ref,
+    contextValue: context("pipeline", p.web_url, null, pipelineWords(ref)),
   };
 }
 
@@ -287,6 +331,7 @@ function errorNode(id: string, error: string): Node {
     url: null,
     jobUrl: null,
     job: null,
+    pipeline: null,
     contextValue: "error",
   };
 }
@@ -310,6 +355,7 @@ function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySe
     url: null,
     jobUrl: null,
     job: null,
+    pipeline: null,
     contextValue: "watch",
   };
 }

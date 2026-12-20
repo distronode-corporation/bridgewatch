@@ -2,17 +2,22 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// What the view offers on a job besides its log: Retry (a failed or canceled job) and Play
-// (a GitLab manual job), only where the watch's account has `actions = true`, and Copy
-// Failure, the same Markdown the tray copies. Pure functions; the extension runs the CLI.
+// What the view offers on a job besides its log: Retry (a failed or canceled job), Play
+// (a GitLab manual job) and Cancel (a running one), only where the watch's account has
+// `actions = true`, and Copy Failure, the same Markdown the tray copies. On a pipeline or
+// a child pipeline: Cancel while it runs, Retry Failed Jobs once it has failed. Pure
+// functions; the extension runs the CLI.
 //
-// Nothing here decides whether a write is ALLOWED: `bridgewatch retry` and `play` refuse
-// unless the account has `actions = true` (exit 78, before any token is read). `actions`
-// on the watch only decides whether the item is offered.
+// Nothing here decides whether a write is ALLOWED: `bridgewatch retry`, `play` and
+// `cancel` refuse unless the account has `actions = true` (exit 78, before any token is
+// read). `actions` on the watch only decides whether the item is offered.
 
 import type { JobView } from "./snapshot";
 
-export type JobAction = "retry" | "play";
+export type JobAction = "retry" | "play" | "cancel";
+
+/** What can be done to a whole pipeline: `bridgewatch cancel`, `bridgewatch retry --failed`. */
+export type PipelineWrite = "cancel" | "retry";
 
 /** Retry: a failed or canceled job with a page, on an account that allows it. */
 export function canRetry(j: Pick<JobView, "status" | "web_url">, actions: boolean): boolean {
@@ -22,6 +27,28 @@ export function canRetry(j: Pick<JobView, "status" | "web_url">, actions: boolea
 /** Play: a GitLab manual job with a page, on an account that allows it. GitHub has none. */
 export function canPlay(j: Pick<JobView, "status" | "web_url">, actions: boolean, provider: string): boolean {
   return actions && provider === "gitlab" && j.web_url !== null && j.status === "manual";
+}
+
+/** Cancel: a job still running or waiting to, with a page, on an account that allows it. */
+export function canCancel(j: Pick<JobView, "class" | "web_url">, actions: boolean): boolean {
+  return actions && j.web_url !== null && j.class === "live";
+}
+
+/**
+ * A pipeline's page, as `bridgewatch cancel` and `retry --failed` take one: GitLab's
+ * `.../-/pipelines/<id>`, GitHub's `.../actions/runs/<run>` (with or without
+ * `/attempts/<n>`). Anything else is not offered, rather than refused by the CLI.
+ */
+export function isPipelinePage(url: string | null): boolean {
+  if (url === null) return false;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  return /\/-\/pipelines\/\d+\/?$/.test(u.pathname) || /^\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\/attempts\/\d+)?\/?$/.test(u.pathname);
 }
 
 /** The longest run of backticks in `text`. */
@@ -73,18 +100,29 @@ export function failureMarkdown(j: Pick<JobView, "name" | "web_url" | "failure">
   return `${parts.join("\n\n")}\n`;
 }
 
-/** The question asked before a write, naming the job, where it is and the watch. */
-export function confirmText(action: JobAction, name: string, where: string, watch: string): string {
-  return `${action === "play" ? "Start manual job" : "Retry job"} ${name} in ${where} on ${watch}?`;
+/**
+ * The question asked before a write, naming the job, where it is and the watch. GitHub
+ * cancels whole workflow runs, so a cancel there says the run stops, not only the job.
+ */
+export function confirmText(action: JobAction, name: string, where: string, watch: string, provider = "gitlab"): string {
+  if (action === "cancel" && provider === "github") return `Cancel the whole ${where} on ${watch}? GitHub cancels workflow runs, not jobs, so every job in it stops, not only ${name}.`;
+  const verb = { retry: "Retry job", play: "Start manual job", cancel: "Cancel job" }[action];
+  return `${verb} ${name} in ${where} on ${watch}?`;
+}
+
+/** The question asked before a pipeline write; a pipeline with children says they are left alone. */
+export function pipelineConfirmText(action: PipelineWrite, label: string, watch: string, children: boolean): string {
+  const ask = action === "cancel" ? `Cancel ${label} on ${watch}?` : `Retry the failed jobs of ${label} on ${watch}?`;
+  return children ? `${ask} Its child pipelines are left as they are: act on each from its own row.` : ask;
 }
 
 /** One item of **Pipeline Actions**, the status bar's quick pick. */
-export type PipelineAction = { action: "log" | "retry" | "open" | "wait" | "show" | "restart"; label: string; detail?: string };
+export type PipelineAction = { action: "log" | "retry" | "cancelPipeline" | "retryFailed" | "open" | "wait" | "show" | "restart"; label: string; detail?: string };
 
 /** What the quick pick is built from: the chosen watch's newest pipeline and its first failure, if it failed. */
 export type PipelineActionInput = {
   /** The watch's newest pipeline, with sha, branch and age already worded for the detail line; none before its first row. */
-  row: { number: string; url: string | null; detail: string } | null;
+  row: { number: string; url: string | null; detail: string; cancel: boolean; retryFailed: boolean } | null;
   /** The first blocking failure of a failed newest pipeline. */
   failure: { name: string; line: string | null; url: string | null; retry: boolean } | null;
   /** The workspace is trusted, so Wait for This Commit may read its git repository. */
@@ -93,7 +131,8 @@ export type PipelineActionInput = {
 
 /**
  * The items, most useful first: the failure's log and its retry when the newest pipeline
- * failed, the pipeline's page, then Wait for This Commit, Show Watches and Restart. An item
+ * failed, then Cancel or Retry Failed Jobs of the pipeline where its account allows them,
+ * the pipeline's page, then Wait for This Commit, Show Watches and Restart. An item
  * that does not apply is left out, not disabled, as GitLab Workflow's pipeline actions are.
  */
 export function pipelineActions(input: PipelineActionInput): PipelineAction[] {
@@ -102,6 +141,8 @@ export function pipelineActions(input: PipelineActionInput): PipelineAction[] {
   if (f !== null && f.url !== null) items.push({ action: "log", label: `$(output) Open Log of ${f.name}`, ...(f.line === null ? {} : { detail: f.line }) });
   if (f !== null && f.retry) items.push({ action: "retry", label: `$(debug-restart) Retry ${f.name}` });
   const r = input.row;
+  if (r !== null && r.cancel) items.push({ action: "cancelPipeline", label: `$(debug-stop) Cancel Pipeline ${r.number}` });
+  if (r !== null && r.retryFailed) items.push({ action: "retryFailed", label: `$(debug-restart) Retry Failed Jobs of Pipeline ${r.number}` });
   if (r !== null && r.url !== null) items.push({ action: "open", label: `$(link-external) Open Pipeline ${r.number} in Browser`, detail: r.detail });
   if (input.trusted) items.push({ action: "wait", label: "$(watch) Wait for This Commit" });
   items.push({ action: "show", label: "$(list-tree) Show Watches" }, { action: "restart", label: "$(refresh) Restart the Watch" });

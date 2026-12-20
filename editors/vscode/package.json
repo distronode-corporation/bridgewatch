@@ -134,6 +134,24 @@
         "icon": "$(play)"
       },
       {
+        "command": "bridgewatch.cancelJob",
+        "title": "Cancel Job",
+        "category": "Bridgewatch",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "bridgewatch.cancelPipeline",
+        "title": "Cancel Pipeline",
+        "category": "Bridgewatch",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "bridgewatch.retryFailedJobs",
+        "title": "Retry Failed Jobs",
+        "category": "Bridgewatch",
+        "icon": "$(debug-restart)"
+      },
+      {
         "command": "bridgewatch.copyFailure",
         "title": "Copy Failure as Markdown",
         "category": "Bridgewatch",
@@ -229,6 +247,21 @@
           "group": "inline@0"
         },
         {
+          "command": "bridgewatch.cancelJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bcancellable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.cancelPipeline",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bstoppable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.retryFailedJobs",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\brerunnable\\b/",
+          "group": "inline@0"
+        },
+        {
           "command": "bridgewatch.retryJob",
           "when": "view == bridgewatch.watches && viewItem =~ /\\bretryable\\b/",
           "group": "1_actions@1"
@@ -237,6 +270,21 @@
           "command": "bridgewatch.playJob",
           "when": "view == bridgewatch.watches && viewItem =~ /\\bplayable\\b/",
           "group": "1_actions@2"
+        },
+        {
+          "command": "bridgewatch.cancelJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bcancellable\\b/",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "bridgewatch.cancelPipeline",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bstoppable\\b/",
+          "group": "1_actions@4"
+        },
+        {
+          "command": "bridgewatch.retryFailedJobs",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\brerunnable\\b/",
+          "group": "1_actions@5"
         },
         {
           "command": "bridgewatch.openLog",
@@ -289,6 +337,18 @@
         },
         {
           "command": "bridgewatch.playJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.cancelJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.cancelPipeline",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.retryFailedJobs",
           "when": "false"
         },
         {

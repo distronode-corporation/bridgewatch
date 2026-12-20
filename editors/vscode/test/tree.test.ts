@@ -58,8 +58,10 @@ describe("buildTree", () => {
       ran: true,
       watch: "main-push",
       where: "child pipeline #2857465094 of trigger:android",
+      provider: "gitlab",
       retry: false,
       play: false,
+      cancel: false,
       markdown:
         "`verify:android` failed in acme-corp/monorepo, child pipeline #2857465094 of trigger:android.\n\n```\nscript failure\n```\n\nhttps://gitlab.com/acme-corp/monorepo/-/jobs/16558670141\n",
     });
@@ -374,10 +376,77 @@ describe("buildTree", () => {
       expect(where({ provider: "github" })).toEqual(["workflow run #3", "workflow run #3", "workflow run #3", "workflow run #3", "workflow run trigger:web"]);
     });
 
+    it("offers Cancel on a running job, and Cancel or Retry Failed Jobs on a pipeline or child pipeline with a page", () => {
+      const PIPE = "https://gitlab.example/p/-/pipelines";
+      const s = (watch: Record<string, unknown>) =>
+        snapshot({
+          icon_state: "running",
+          watches: [
+            {
+              id: "w",
+              role: "primary",
+              icon_state: "running",
+              rows: [
+                row({
+                  id: 2,
+                  iid: 2,
+                  live: true,
+                  status: "running",
+                  state: "running",
+                  web_url: `${PIPE}/2`,
+                  parent_jobs: [job({ id: 1, name: "unit", class: "live", status: "running", web_url: "https://gitlab.example/p/-/jobs/1" })],
+                  bridges: [
+                    { name: "trigger:web", status: "running", verdict: "running", verdict_jobs: [], child_id: 8, child_url: `${PIPE}/8`, web_url: null, jobs: [], bridges: [] },
+                    { name: "trigger:ios", status: "failed", verdict: "failed", verdict_jobs: [], child_id: 9, child_url: `${PIPE}/9`, web_url: null, jobs: [], bridges: [] },
+                    // A dead bridge has no child, and a link that is not a pipeline's page is not offered.
+                    { name: "trigger:dead", status: "failed", verdict: "dead", verdict_jobs: [], child_url: null, web_url: "https://gitlab.example/p/-/jobs/77", jobs: [], bridges: [] },
+                    { name: "trigger:odd", status: "failed", verdict: "failed", verdict_jobs: [], child_url: "https://gitlab.example/p/-/merge_requests/1", web_url: null, jobs: [], bridges: [] },
+                  ],
+                }),
+                row({ id: 1, iid: 1, state: "failed", status: "failed", web_url: `${PIPE}/1`, failures: ["unit"] }),
+                row({ id: 0, iid: 0, state: "canceled", status: "canceled", web_url: `${PIPE}/0` }),
+              ],
+              error: null,
+              jobs: "all",
+              ...watch,
+            },
+          ],
+          errors: [],
+          last_poll: "x",
+        });
+      const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
+      const words = (w: Record<string, unknown>, busy = new Set<string>()) =>
+        buildTree(s(w), NOW, { busy })
+          .flatMap(all)
+          .filter((n) => n.job !== null || n.contextValue.startsWith("pipeline") || n.contextValue.startsWith("bridge"))
+          .map((n) => [n.label.split(" ")[0], n.contextValue]);
+      expect(words({ actions: true })).toEqual([
+        ["#2", "pipeline link stoppable"],
+        ["unit", "job link log cancellable"],
+        ["trigger:web", "bridge link stoppable"],
+        ["trigger:ios", "bridge link rerunnable"],
+        ["trigger:dead", "bridge link"],
+        ["trigger:odd", "bridge link"],
+        ["#1", "pipeline link rerunnable"],
+        ["#0", "pipeline link rerunnable"],
+      ]);
+      // Without actions nothing is offered; a write in flight spins and offers nothing more.
+      expect(words({}).map(([, c]) => c)).toEqual(["pipeline link", "job link log", "bridge link", "bridge link", "bridge link", "bridge link", "pipeline link", "pipeline link"]);
+      const busy = buildTree(s({ actions: true }), NOW, { busy: new Set([`${PIPE}/2`, `${PIPE}/8`]) })[0];
+      const [running] = busy.children;
+      const web = running.children.find((n) => n.label === "trigger:web")!;
+      expect([running.icon.id, running.pipeline, running.tooltip.endsWith("a cancel or retry is on its way")]).toEqual(["sync~spin", null, true]);
+      expect([web.icon.id, web.pipeline, web.tooltip.endsWith("a cancel or retry is on its way")]).toEqual(["sync~spin", null, true]);
+      const ios = running.children.find((n) => n.label === "trigger:ios")!;
+      expect(ios.pipeline).toEqual({ url: `${PIPE}/9`, label: "child pipeline #9 of trigger:ios", watch: "w", children: false, cancel: false, retry: true });
+      expect(busy.children[1].pipeline).toEqual({ url: `${PIPE}/1`, label: "pipeline #1", watch: "w", children: false, cancel: false, retry: true });
+      expect(buildTree(s({ actions: true }), NOW)[0].children[0].pipeline?.children).toBe(true);
+    });
+
     it("spins a job with a write in flight and offers it nothing more until it lands", () => {
       const [unit] = jobsOf(buildTree(snap({ actions: true }), NOW, { busy: new Set(["https://gitlab.example/p/-/jobs/1"]) }));
       expect([unit.icon.id, unit.contextValue, unit.job?.retry]).toEqual(["sync~spin", "job link log copyable", false]);
-      expect(unit.tooltip.endsWith("a retry or play is on its way")).toBe(true);
+      expect(unit.tooltip.endsWith("a retry, play or cancel is on its way")).toBe(true);
     });
   });
 

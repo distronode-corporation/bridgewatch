@@ -16,23 +16,26 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 - **The verdict in the status bar.** The primary watch's verdict with its icon: deployed,
   passed with nothing to deploy, deployed with something failed, failed, running, waiting at
   a manual gate, canceled. Click it for Pipeline Actions: the newest pipeline's page, the
-  first failure's log and retry, Wait for This Commit, Show Watches and Restart.
+  first failure's log and retry, Cancel Pipeline or Retry Failed Jobs, Wait for This
+  Commit, Show Watches and Restart.
 - **The Watches view.** Watches, then their pipelines, then every job by stage and each
   bridge and child pipeline, with the age, commit, branch and what started it (push,
   schedule, merge request). Each job has its own icon (passed, running, failed, allowed to
   fail, manual, skipped, canceled) and how long it ran; a failed one shows its first
   failing line. Click a job to read its log, in its colours, with its sections folded and
-  in the outline, and Refresh, Scroll to Bottom, Open in Browser and Save Log As on the tab; a running
-  job's log is followed while its tab is visible. The watch's `jobs = "failures"`
+  in the outline, and Refresh, Scroll to Bottom, Open in Browser and Save Log As on the
+  tab; a running job's log is followed while its tab is visible. The watch's `jobs = "failures"`
   setting lists only the failures and gates, as in the tray. **Expand All** opens
   everything.
 - **Notifications.** When a primary watch fails, a notification names the first failing
   line, with **Open Log** and **Open in Browser**. Set `bridgewatch.notifications` to `all`
   for deploys, recoveries and manual gates too, or `off`; **Bridgewatch: Pause
   Notifications** silences them for an hour or until resumed.
-- **Retry, Play and Copy Failure.** On an account with `actions = true`, retry a failed job
-  or start a manual one from its row, after a confirm, through `bridgewatch retry` and
-  `play`. Copy a failure as the same Markdown the tray copies.
+- **Retry, Play, Cancel and Copy Failure.** On an account with `actions = true`, retry a
+  failed job, start a manual one or cancel a running one from its row, and cancel a
+  running pipeline or retry the failed jobs of one that failed from its row or its child
+  pipeline's, each after a confirm, through `bridgewatch retry`, `play` and `cancel`. Copy
+  a failure as the same Markdown the tray copies.
 - **Your commit.** The pipeline of the commit you have checked out is marked in the view,
   and named in the status bar when its state differs from the newest pipeline's.
 - **Bridgewatch: Wait for This Commit.** Takes the commit checked out in your workspace and
