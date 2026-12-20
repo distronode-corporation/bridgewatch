@@ -99,6 +99,21 @@ yet), and clicking a bridge with nothing under it opens its pipeline in the brow
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
 to.
 
+## Your commit
+
+The extension follows the commit checked out in each of the workspace's git repositories,
+through VS Code's built-in git extension. A pipeline row for that commit starts with `your
+commit` (with the folder's name when the workspace has several folders), in its
+description and its tooltip. When a primary watch has a pipeline for it, the status bar
+tooltip leads with it ("your commit 4cfaced: running (main-push)"), and when its state
+differs from the newest pipeline's, the status bar text names it too:
+`main-push: deployed · 4cfaced: running`. Checking out another commit moves the mark at
+once, without a new snapshot.
+
+The watches stay the config's: nothing is added for a branch you check out, and a commit
+that no watch lists changes nothing and makes no request. It is off in a workspace you
+have not trusted, as Wait for This Commit is.
+
 ## Retry and play
 
 On an account with `actions = true` ([Retry and play](retry-and-play.md)), a job row offers

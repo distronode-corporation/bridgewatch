@@ -40,7 +40,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In a workspace you have not trusted, Wait for This Commit is off, because it reads the commit from the workspace's git repository."
+      "description": "In a workspace you have not trusted, Wait for This Commit is off and the checked-out commit is not marked, because both read the workspace's git repository."
     },
     "virtualWorkspaces": false
   },

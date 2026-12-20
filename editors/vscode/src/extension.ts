@@ -9,7 +9,7 @@
 
 import type { ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
@@ -98,6 +98,15 @@ const realDeps: Deps = {
   platform: process.platform,
   pathEnv: () => process.env.PATH,
   env: (name) => process.env[name],
+};
+
+/** The parts of the built-in git extension's API (version 1) read here. */
+type GitRepo = { rootUri: vscode.Uri; state: { HEAD?: { commit?: string }; onDidChange: vscode.Event<void> } };
+type GitApi = {
+  repositories: GitRepo[];
+  onDidOpenRepository: vscode.Event<GitRepo>;
+  onDidCloseRepository: vscode.Event<GitRepo>;
+  getRepository(uri: vscode.Uri): GitRepo | null;
 };
 
 let controller: Controller | null = null;
@@ -231,6 +240,11 @@ class Controller {
   private pauseTimer: unknown = null;
   /** Job URLs with a retry or play in flight: one request per job however often it is clicked. */
   private readonly busy = new Set<string>();
+  /** The commits checked out in the workspace's repositories, each with its folder's name when there are several. */
+  private heads = new Map<string, string | null>();
+  /** The git extension's API once following it, and the listener on each repository's state. */
+  private git: GitApi | null = null;
+  private readonly repoListeners = new Map<GitRepo, vscode.Disposable>();
   /** What the status bar shows, without the pause line, so pausing can redraw it. */
   private bar: StatusBarView = STARTING;
   /**
@@ -305,11 +319,64 @@ class Controller {
         if (e.affectsConfiguration("bridgewatch.cliPath") || e.affectsConfiguration("bridgewatch.configPath")) void this.restart();
         if (e.affectsConfiguration("bridgewatch.statusBarClick")) {
           this.status.command = statusClick().command;
-          if (this.barFromSnapshot) this.show(statusBar(this.snapshot as Snapshot, this.deps.now(), this.received, statusClick().hint));
+          if (this.barFromSnapshot) this.showSnapshotBar();
         }
       }),
     );
     context.subscriptions.push({ dispose: () => void this.dispose() });
+    // The checked-out commit is read from the workspace's git repositories: only once the
+    // workspace is trusted, as Wait for This Commit.
+    if (vscode.workspace.isTrusted) void this.followGit();
+    else this.disposables.push(vscode.workspace.onDidGrantWorkspaceTrust(() => void this.followGit()));
+  }
+
+  /**
+   * Follow HEAD of every repository the git extension opens, so a pipeline of the commit
+   * checked out is marked in the view and the status bar. It reads the git extension's
+   * state and nothing else: no request is made for a commit no watch already lists.
+   */
+  private async followGit(): Promise<void> {
+    const ext = vscode.extensions.getExtension<{ getAPI(v: 1): GitApi }>("vscode.git");
+    if (ext === undefined) return;
+    let api: GitApi;
+    try {
+      api = (ext.isActive ? ext.exports : await ext.activate()).getAPI(1);
+    } catch (e) {
+      this.output.warn(`the git extension did not answer: ${(e as Error).message}`);
+      return;
+    }
+    if (this.disposed) return;
+    this.git = api;
+    this.disposables.push(
+      api.onDidOpenRepository((r) => this.followRepo(r)),
+      api.onDidCloseRepository((r) => {
+        this.repoListeners.get(r)?.dispose();
+        this.repoListeners.delete(r);
+        this.readHeads();
+      }),
+      { dispose: () => this.repoListeners.forEach((l) => l.dispose()) },
+    );
+    for (const r of api.repositories) this.followRepo(r);
+  }
+
+  private followRepo(r: GitRepo): void {
+    if (!this.repoListeners.has(r)) this.repoListeners.set(r, r.state.onDidChange(() => this.readHeads()));
+    this.readHeads();
+  }
+
+  /** HEAD of each open repository; redraws only when the set changed. */
+  private readHeads(): void {
+    const several = (vscode.workspace.workspaceFolders ?? []).length > 1;
+    const heads = new Map<string, string | null>();
+    for (const r of (this.git as GitApi).repositories) {
+      const sha = r.state.HEAD?.commit?.toLowerCase();
+      if (sha === undefined || !SHA.test(sha)) continue;
+      heads.set(sha, several ? (vscode.workspace.getWorkspaceFolder(r.rootUri)?.name ?? basename(r.rootUri.fsPath)) : null);
+    }
+    if (JSON.stringify([...heads]) === JSON.stringify([...this.heads])) return;
+    this.heads = heads;
+    if (this.snapshot !== null) this.drawTree();
+    if (this.barFromSnapshot) this.showSnapshotBar();
   }
 
   async start(): Promise<void> {
@@ -403,7 +470,7 @@ class Controller {
     }
     this.announced = null;
     this.barFromSnapshot = true;
-    this.show(statusBar(s, this.received, this.received, statusClick().hint));
+    this.showSnapshotBar(this.received);
   }
 
   /**
@@ -414,14 +481,19 @@ class Controller {
     this.tick = this.timers.set(() => {
       const now = this.deps.now();
       this.drawTree(now);
-      if (this.barFromSnapshot) this.show(statusBar(this.snapshot as Snapshot, now, this.received, statusClick().hint));
+      if (this.barFromSnapshot) this.showSnapshotBar(now);
       this.startTicking();
     }, TICK_MS);
   }
 
-  /** The view from the last snapshot, the clock and the writes in flight. Only called once a snapshot has arrived. */
+  /** The view from the last snapshot, the clock, the writes in flight and the checked-out commits. Only called once a snapshot has arrived. */
   private drawTree(now: number = this.deps.now()): void {
-    this.provider.set(buildTree(this.snapshot as Snapshot, now, { received: this.received, busy: this.busy }));
+    this.provider.set(buildTree(this.snapshot as Snapshot, now, { received: this.received, busy: this.busy, heads: this.heads }));
+  }
+
+  /** The status bar from the last snapshot. Only called once a snapshot has arrived. */
+  private showSnapshotBar(now: number = this.deps.now()): void {
+    this.show(statusBar(this.snapshot as Snapshot, now, { received: this.received, hint: statusClick().hint, heads: this.heads }));
   }
 
   /**

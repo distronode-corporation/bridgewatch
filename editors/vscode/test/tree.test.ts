@@ -381,6 +381,25 @@ describe("buildTree", () => {
     });
   });
 
+  it("marks the row of a checked-out commit, and only that one, naming the folder when there are several", () => {
+    const s = snapshot({
+      icon_state: "deployed",
+      watches: [{ id: "w", role: "primary", icon_state: "deployed", rows: [row({ id: 2, sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sha7: "aaaaaaa" }), row({ id: 1, sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sha7: "bbbbbbb" })], error: null }],
+      errors: [],
+      last_poll: "x",
+    });
+    const marks = (heads: Map<string, string | null>) => buildTree(s, NOW, { heads })[0].children.map((n) => [n.description, n.tooltip.split("\n")[0]]);
+    expect(marks(new Map([["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", null]]))).toEqual([
+      ["2h ago · push", "deployed (deploy: live)"],
+      ["your commit · 2h ago · push", "your commit"],
+    ]);
+    expect(marks(new Map([["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "web"]]))[0]).toEqual(["your commit in web · 2h ago · push", "your commit in web"]);
+    expect(marks(new Map())).toEqual([
+      ["2h ago · push", "deployed (deploy: live)"],
+      ["2h ago · push", "deployed (deploy: live)"],
+    ]);
+  });
+
   it("lists the snapshot's own errors before the watches", () => {
     const roots = buildTree(
       snapshot({ icon_state: "unknown", watches: [{ id: "s", role: "secondary", icon_state: null, rows: [], error: null }], errors: ["cannot reach gitlab.example"], last_poll: "x" }),

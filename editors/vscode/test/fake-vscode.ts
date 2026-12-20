@@ -85,6 +85,14 @@ type Message = { severity: "info" | "warning" | "error"; text: string; actions: 
 type Progress = { title: string; location: number; cancellable: boolean; reports: string[]; cancel(): void };
 type Folder = { uri: Uri; name: string; index: number };
 type Repo = { state: { HEAD?: { commit?: string } } };
+/** A repository the git extension has open, as its API lists it; `changed` fires its state's onDidChange. */
+export type FakeRepo = { rootUri: Uri; state: { HEAD?: { commit?: string }; onDidChange: (fn: Listener<void>) => Disposable }; changed: EventEmitter<void> };
+
+/** A repository at `root` with HEAD at `commit`; move HEAD with `repo.state.HEAD = ...` then `repo.changed.fire()`. */
+export function repo(root: string, commit?: string): FakeRepo {
+  const changed = new EventEmitter<void>();
+  return { rootUri: Uri.file(root), state: { HEAD: commit === undefined ? undefined : { commit }, onDidChange: changed.event }, changed };
+}
 
 const contributed = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   contributes: { views: Record<string, { id: string }[]>; commands: { command: string }[] };
@@ -126,6 +134,15 @@ function fresh() {
     folders: [] as Folder[],
     activeFile: null as Uri | null,
     gitRepo: null as Repo | null,
+    /** The repositories the git extension lists, and its open and close events. */
+    gitRepos: [] as FakeRepo[],
+    gitOpened: new EventEmitter<FakeRepo>(),
+    gitClosed: new EventEmitter<FakeRepo>(),
+    /** How many times the git API was asked for. */
+    gitApiCalls: 0,
+    /** When set, activating the git extension waits for it. */
+    gitActivation: null as Promise<void> | null,
+    trustGranted: new EventEmitter<void>(),
     gitExtension: true,
     gitActive: true,
     gitThrows: false,
@@ -250,6 +267,9 @@ export const workspace = {
   get isTrusted() {
     return fake.state.trusted;
   },
+  onDidGrantWorkspaceTrust(fn: Listener<void>) {
+    return fake.state.trustGranted.event(fn);
+  },
   get workspaceFolders() {
     return fake.state.folders.length === 0 ? undefined : fake.state.folders;
   },
@@ -302,14 +322,25 @@ export const extensions = {
     const api = {
       getAPI(version: number) {
         if (version !== 1) throw new Error("only version 1");
+        fake.state.gitApiCalls += 1;
         if (fake.state.gitThrows) throw new Error("git is still opening the repository");
-        return { getRepository: (_uri: Uri) => fake.state.gitRepo };
+        return {
+          getRepository: (_uri: Uri) => fake.state.gitRepo,
+          get repositories() {
+            return fake.state.gitRepos;
+          },
+          onDidOpenRepository: fake.state.gitOpened.event,
+          onDidCloseRepository: fake.state.gitClosed.event,
+        };
       },
     };
     return {
       isActive: fake.state.gitActive,
       exports: api,
-      activate: () => Promise.resolve(api),
+      activate: async () => {
+        await fake.state.gitActivation;
+        return api;
+      },
     };
   },
 };

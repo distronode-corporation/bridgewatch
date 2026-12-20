@@ -34,7 +34,7 @@ import {
 import { snapshot, waitResult } from "../src/snapshot";
 import type { Node } from "../src/tree";
 import type { Timers } from "../src/watcher";
-import { CONTRIBUTED_COMMANDS, ThemeColor, TreeItem, TreeItemCollapsibleState, Uri, fake, messagesAtLeast } from "./fake-vscode";
+import { CONTRIBUTED_COMMANDS, ThemeColor, TreeItem, TreeItemCollapsibleState, Uri, fake, messagesAtLeast, repo } from "./fake-vscode";
 import { FAKE_CLI, Rig, fixture, job, recorded, row, until } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -993,6 +993,113 @@ describe("Pipeline Actions from the status bar", () => {
     fake.state.config.set("bridgewatch.statusBarClick", "view");
     fake.state.configEvents.fire({ affectsConfiguration: (s: string) => s === "bridgewatch.statusBarClick" });
     expect([bar.command, bar.tooltip.includes("Click")]).toEqual(["bridgewatch.showWatches", false]);
+  });
+});
+
+describe("the checked-out commit", () => {
+  const NEW = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const OLD = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const twoRows = (newest = "running", older = "failed") =>
+    JSON.stringify({
+      icon_state: newest,
+      watches: [{ id: "main-push", role: "primary", icon_state: newest, rows: [row({ id: 2, state: newest, sha: NEW, sha7: "aaaaaaa" }), row({ id: 1, state: older, sha: OLD, sha7: "bbbbbbb" })], error: null }],
+      errors: [],
+      last_poll: "x",
+    });
+  const marked = () => roots()[0].children.filter((n) => n.description.startsWith("your commit")).map((n) => [n.label, n.description]);
+
+  it("marks the row of HEAD, and moves the mark when HEAD moves, with no new snapshot", async () => {
+    const r = repo("/work/app", OLD.toUpperCase());
+    fake.state.gitRepos = [r];
+    await start({ watch: { stdout: [`${twoRows()}\n`], hang: true } });
+    await until(() => roots().length === 1, 5000, "the view");
+    expect(marked()).toEqual([["#3 bbbbbbb", "your commit · 2h ago · push"]]);
+    const bar = fake.state.statusBar!;
+    expect(bar.text).toBe("$(sync~spin) main-push: running · $(git-commit) bbbbbbb: failed");
+    expect(bar.tooltip.split("\n")[0]).toBe("your commit bbbbbbb: failed (main-push)");
+    r.state.HEAD = { commit: NEW };
+    r.changed.fire();
+    expect(marked()).toEqual([["#3 aaaaaaa", "your commit · 2h ago · push"]]);
+    expect(bar.text).toBe("$(sync~spin) main-push: running");
+    // A change that leaves HEAD where it was redraws nothing; a HEAD that is no commit marks nothing.
+    const drawn = roots();
+    r.changed.fire();
+    expect(roots()).toBe(drawn);
+    r.state.HEAD = undefined;
+    r.changed.fire();
+    expect(marked()).toEqual([]);
+    expect(rig.calls()).toEqual([["watch", "--json"]]);
+  });
+
+  it("follows a repository opened later until it is closed, and names folders when there are several", async () => {
+    fake.state.folders = [
+      { uri: Uri.file("/work/app"), name: "app", index: 0 },
+      { uri: Uri.file("/work/api"), name: "api", index: 1 },
+    ];
+    await start({ watch: { stdout: [`${twoRows()}\n`], hang: true } });
+    await until(() => roots().length === 1, 5000, "the view");
+    expect(marked()).toEqual([]);
+    const inside = repo("/work/api/svc", OLD);
+    fake.state.gitRepos = [inside];
+    fake.state.gitOpened.fire(inside);
+    // Opened twice (the git extension can report it again): followed once.
+    fake.state.gitOpened.fire(inside);
+    expect(marked()).toEqual([["#3 bbbbbbb", "your commit in api · 2h ago · push"]]);
+    const outside = repo("/elsewhere/tool", NEW);
+    fake.state.gitRepos = [inside, outside];
+    fake.state.gitOpened.fire(outside);
+    expect(marked()).toEqual([
+      ["#3 aaaaaaa", "your commit in tool · 2h ago · push"],
+      ["#3 bbbbbbb", "your commit in api · 2h ago · push"],
+    ]);
+    fake.state.gitRepos = [outside];
+    fake.state.gitClosed.fire(inside);
+    expect(marked()).toEqual([["#3 aaaaaaa", "your commit in tool · 2h ago · push"]]);
+    // A closed repository's changes are no longer heard.
+    inside.state.HEAD = { commit: NEW };
+    inside.changed.fire();
+    expect(marked()).toHaveLength(1);
+  });
+
+  it("reads no git in an untrusted workspace until it is trusted", async () => {
+    fake.state.trusted = false;
+    fake.state.gitRepos = [repo("/work/app", OLD)];
+    await start({ watch: { stdout: [`${twoRows()}\n`], hang: true } });
+    await until(() => roots().length === 1, 5000, "the view");
+    expect([marked(), fake.state.gitApiCalls]).toEqual([[], 0]);
+    fake.state.trusted = true;
+    fake.state.trustGranted.fire();
+    await until(() => marked().length === 1, 5000, "the mark");
+  });
+
+  it("waits for the git extension to activate, and does without one that is missing or fails", async () => {
+    let open: () => void = () => undefined;
+    fake.state.gitActive = false;
+    fake.state.gitActivation = new Promise((r) => (open = r));
+    fake.state.gitRepos = [repo("/work/app", OLD)];
+    // HEAD is known before any snapshot: nothing to draw yet, and the snapshot then carries it.
+    await start({ watch: { stdout: [`${twoRows()}\n`], delayMs: 200, hang: true } });
+    open();
+    await until(() => roots().length === 1, 5000, "the view");
+    expect(marked()).toHaveLength(1);
+    await deactivate();
+    fake.reset();
+    fake.state.gitActive = false;
+    fake.state.gitActivation = new Promise((r) => (open = r));
+    await start({ watch: { hang: true } });
+    await deactivate();
+    open();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fake.state.gitApiCalls).toBe(1);
+    fake.reset();
+    fake.state.gitThrows = true;
+    await start({ watch: { hang: true } });
+    expect(fake.state.output).toContainEqual({ level: "warn", text: "the git extension did not answer: git is still opening the repository" });
+    await deactivate();
+    fake.reset();
+    fake.state.gitExtension = false;
+    await start({ watch: { hang: true } });
+    expect(fake.state.gitApiCalls).toBe(0);
   });
 });
 

@@ -31,6 +31,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 - **Retry, Play and Copy Failure.** On an account with `actions = true`, retry a failed job
   or start a manual one from its row, after a confirm, through `bridgewatch retry` and
   `play`. Copy a failure as the same Markdown the tray copies.
+- **Your commit.** The pipeline of the commit you have checked out is marked in the view,
+  and named in the status bar when its state differs from the newest pipeline's.
 - **Bridgewatch: Wait for This Commit.** Takes the commit checked out in your workspace and
   waits for its pipeline to reach a verdict, in a notification you can cancel.
 

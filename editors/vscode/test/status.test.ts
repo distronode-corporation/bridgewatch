@@ -131,10 +131,40 @@ describe("the deploy estimate", () => {
     expect(at.tooltip).toContain("main-push: running (abcdef0 on main, push, 2h ago), usually deploys in ~9m, about 4m left");
     expect(at.tooltip).toContain("side: running (abcdef0 on main, push, 2h ago)\n");
     // Six minutes on, with no new snapshot: past the usual time.
-    expect(statusBar(s, NOW + 360_000, NOW).text).toBe("$(sync~spin) bridgewatch: running, 2m over");
+    expect(statusBar(s, NOW + 360_000, { received: NOW }).text).toBe("$(sync~spin) bridgewatch: running, 2m over");
     // Settled, or no estimate: nothing new.
     expect(statusBar(running({ typical_secs: 540, elapsed_secs: 300 }, "deployed"), NOW).text).toBe("$(rocket) bridgewatch: deployed");
     expect(statusBar(running(undefined), NOW).text).toBe("$(sync~spin) bridgewatch: running");
+  });
+});
+
+describe("the checked-out commit in the status bar", () => {
+  const s = (newest: string, older: string) =>
+    snapshot({
+      icon_state: newest,
+      watches: [
+        { id: "side", role: "secondary", icon_state: null, rows: [row({ id: 9, sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" })], error: null },
+        { id: "main-push", role: "primary", icon_state: newest, rows: [row({ id: 2, state: newest, sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sha7: "aaaaaaa" }), row({ id: 1, state: older, sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sha7: "bbbbbbb" })], error: null },
+      ],
+      errors: [],
+      last_poll: "x",
+    });
+
+  it("leads the tooltip with it, and names it in the text when its state differs from the newest's", () => {
+    const v = statusBar(s("running", "failed"), NOW, { heads: new Map([["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", null]]) });
+    expect(v.text).toBe("$(sync~spin) main-push: running · $(git-commit) bbbbbbb: failed");
+    expect(v.tooltip.split("\n")[0]).toBe("your commit bbbbbbb: failed (main-push)");
+    // The same state: only the tooltip.
+    expect(statusBar(s("deployed", "deployed"), NOW, { heads: new Map([["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "api"]]) })).toMatchObject({ text: "$(rocket) main-push: deployed" });
+    expect(statusBar(s("deployed", "deployed"), NOW, { heads: new Map([["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "api"]]) }).tooltip.split("\n")[0]).toBe("your commit bbbbbbb in api: deployed (main-push)");
+    // The newest row is the commit: named in the tooltip, nothing added to the text.
+    expect(statusBar(s("running", "failed"), NOW, { heads: new Map([["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null]]) }).text).toBe("$(sync~spin) main-push: running");
+  });
+
+  it("says nothing new when the commit is in no primary watch's rows", () => {
+    const plain = statusBar(s("running", "failed"), NOW);
+    expect(statusBar(s("running", "failed"), NOW, { heads: new Map([["c".repeat(40), null]]) })).toEqual(plain);
+    expect(plain.tooltip.startsWith("Bridgewatch: running")).toBe(true);
   });
 });
 

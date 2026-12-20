@@ -70,6 +70,8 @@ export type TreeOptions = {
   received?: number;
   /** Job URLs with a retry or play in flight: a spinner, and nothing more offered. */
   busy?: ReadonlySet<string>;
+  /** The commits checked out in the workspace, each with its folder's name when there are several folders. */
+  heads?: ReadonlyMap<string, string | null>;
 };
 
 /** What every node of one watch is drawn with; `where` is the pipeline the jobs at hand are in. */
@@ -230,6 +232,7 @@ type RowOptions = {
   /** When the snapshot arrived, so an estimate ticks between snapshots. */
   received: number;
   busy: ReadonlySet<string>;
+  heads: ReadonlyMap<string, string | null>;
 };
 
 function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptions): Node {
@@ -237,6 +240,10 @@ function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptio
   const look = LOOKS[p.state];
   const when = age(p.created_at, now);
   const left = p.eta === null ? null : etaWords(etaRemaining(p.eta, now - opts.received));
+  // The commit checked out in the workspace (a tree row cannot draw a codicon in its
+  // description, so the marker is the words, first).
+  const folder = opts.heads.get(p.sha);
+  const mine = folder === undefined ? null : `your commit${folder === null ? "" : ` in ${folder}`}`;
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
   const ctx: Ctx = { now, mode: w.jobs, watch: w, busy: opts.busy, where: `${w.provider === "github" ? "workflow run" : "pipeline"} ${number}` };
   const children = [...jobNodes(id, p.parent_jobs, ctx), ...bridgeNodes(id, p.bridges, ctx)];
@@ -245,8 +252,9 @@ function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptio
     label: `${number} ${p.sha7}${p.title === null ? "" : ` ${p.title}`}`,
     // Age first, then what started it: a narrow side bar cuts the end off, and the
     // branch is the least news when the watch pins one (then it is left out).
-    description: [when, left, p.source, opts.showRef ? p.ref : null].filter((x): x is string => x !== null && x !== "").join(" · "),
+    description: [mine, when, left, p.source, opts.showRef ? p.ref : null].filter((x): x is string => x !== null && x !== "").join(" · "),
     tooltip: [
+      mine ?? "",
       `${look.words} (deploy: ${p.deploy})`,
       p.eta === null ? "" : `usually deploys in ${approxDuration(p.eta.typical_secs)}: ${left}`,
       `commit ${p.sha}`,
@@ -283,13 +291,13 @@ function errorNode(id: string, error: string): Node {
   };
 }
 
-function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySet<string>): Node {
+function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySet<string>, heads: ReadonlyMap<string, string | null>): Node {
   const state = rowState(w) ?? "unknown";
   const look = LOOKS[state];
   const refs = new Set(w.rows.map((r) => r.ref));
   const oneRef = refs.size === 1 ? [...refs][0] : null;
   const sorted = [...w.rows].sort((a, b) => b.id - a.id);
-  const rows = sorted.map((r, i) => pipelineNode(w, r, now, { newest: i === 0, showRef: oneRef === null, received, busy }));
+  const rows = sorted.map((r, i) => pipelineNode(w, r, now, { newest: i === 0, showRef: oneRef === null, received, busy, heads }));
   const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
@@ -309,7 +317,8 @@ function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySe
 /** The snapshot's own errors (not tied to one watch) first, then every watch. */
 export function buildTree(s: Snapshot, now: number, opts: TreeOptions = {}): Node[] {
   const busy = opts.busy ?? new Set<string>();
-  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, opts.received ?? now, busy))];
+  const heads = opts.heads ?? new Map<string, string | null>();
+  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, opts.received ?? now, busy, heads))];
 }
 
 /** Whether anything drawn from this snapshot changes with the clock alone: an estimate, or a running job's time. */

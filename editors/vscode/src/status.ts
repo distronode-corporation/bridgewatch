@@ -173,17 +173,32 @@ export type StatusBarView = {
   background: "error" | "warning" | null;
 };
 
+/** What the status bar is drawn with besides the snapshot and the clock. */
+export type BarOptions = {
+  /** When the snapshot arrived, so an estimate ticks between snapshots (default: now). */
+  received?: number;
+  /** The tooltip's last line, saying what a click does. */
+  hint?: string;
+  /** The commits checked out in the workspace, each with its folder's name when there are several folders. */
+  heads?: ReadonlyMap<string, string | null>;
+};
+
 /**
  * The status bar for a snapshot: the tray icon's state (the worst among primary
  * watches), named after the primary watch when there is exactly one. While it runs, the
  * time left to the usual deploy, from the first running primary watch that has an
- * estimate; `received` is when the snapshot arrived, so the estimate ticks between them.
+ * estimate. When a primary watch has a pipeline for the checked-out commit, the tooltip
+ * leads with it, and the text names it when its state differs from the newest pipeline's.
  */
-export function statusBar(s: Snapshot, now: number, received: number = now, hint = "Click to show the watches."): StatusBarView {
+export function statusBar(s: Snapshot, now: number, opts: BarOptions = {}): StatusBarView {
+  const received = opts.received ?? now;
+  const heads = opts.heads ?? new Map<string, string | null>();
   const look = LOOKS[s.icon_state];
   const primaries = primaryWatches(s);
   const name = primaries.length === 1 ? primaries[0].id : "bridgewatch";
   let left = "";
+  let mine = "";
+  let differs = "";
   const lines = primaries.map((w) => {
     const row = newestRow(w);
     const state = w.icon_state ?? "unknown";
@@ -193,14 +208,22 @@ export function statusBar(s: Snapshot, now: number, received: number = now, hint
     const words = e === null ? "" : etaWords(etaRemaining(e, now - received));
     if (left === "" && words !== "") left = `, ${words}`;
     const usual = e === null ? "" : `, usually deploys in ${approxDuration(e.typical_secs)}, ${words}`;
+    // The newest pipeline of the checked-out commit, if this watch has one; the first watch that does wins.
+    const yours = [...w.rows].sort((a, b) => b.id - a.id).find((r) => heads.has(r.sha));
+    if (mine === "" && yours !== undefined) {
+      const folder = heads.get(yours.sha) as string | null;
+      const its = LOOKS[yours.state].words;
+      mine = `your commit ${yours.sha7}${folder === null ? "" : ` in ${folder}`}: ${its} (${w.id})`;
+      if (yours !== row && yours.state !== (row as PipelineView).state) differs = ` · $(git-commit) ${yours.sha7}: ${its}`;
+    }
     return `${w.id}: ${LOOKS[state].words}${where}${usual}${error}`;
   });
   if (lines.length === 0) lines.push("No primary watch is configured, so nothing drives the verdict.");
   // Errors the CLI could not tie to one watch.
   lines.push(...s.errors.map((e) => `error: ${e}`));
   return {
-    text: `$(${look.icon}) ${name}: ${look.words}${s.icon_state === "running" ? left : ""}`,
-    tooltip: [`Bridgewatch: ${look.words}`, ...lines, "", hint].join("\n"),
+    text: `$(${look.icon}) ${name}: ${look.words}${s.icon_state === "running" ? left : ""}${differs}`,
+    tooltip: [...(mine === "" ? [] : [mine]), `Bridgewatch: ${look.words}`, ...lines, "", opts.hint ?? "Click to show the watches."].join("\n"),
     background: look.background,
   };
 }
