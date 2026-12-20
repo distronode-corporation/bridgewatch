@@ -13,6 +13,40 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Added
+
+- **VS Code: every job, by stage, with its own icon.** The Watches view lists every job of
+  a pipeline, grouped by stage in run order, each with its own icon (passed, running,
+  failed, allowed to fail, manual, skipped, canceled) and how long it ran; a watch with
+  `jobs = "failures"` lists only the failures and gates, as the tray does. **Expand All**
+  opens everything; only the newest pipeline opens by itself (#201, #204).
+- **VS Code: how long a deploy has left.** A pipeline on its way to a deploy shows "about
+  4m left" in the view and the status bar, from the watch's own history (#202).
+- **VS Code: more notifications, and a pause.** `bridgewatch.notifications` picks
+  `failures` (the default), `all` (deploys, recoveries and manual gates too) or `off`, and
+  **Bridgewatch: Pause Notifications** silences them for an hour or until resumed. Token
+  and sign-in warnings always show (#203).
+- **VS Code: Retry, Play and Copy Failure.** On an account with `actions = true`, a failed
+  job can be retried and a manual one started from its row, after a confirm, through
+  `bridgewatch retry` and `play`; the extension still holds no token and calls no API
+  itself. **Copy Failure** copies the same Markdown the tray copies (#205).
+- **VS Code: Pipeline Actions from the status bar.** A click on the status bar offers the
+  newest pipeline's page, the first failure's log and retry, Wait for This Commit, Show
+  Watches and Restart; `bridgewatch.statusBarClick` set to `view` keeps the old click
+  (#206).
+- **VS Code: your commit.** The pipeline of the commit checked out in the workspace is
+  marked in the view, and named in the status bar when its state differs from the newest
+  pipeline's (#207).
+- **VS Code: a running job's log is followed.** A log opens read-only, named after its job,
+  and while the job runs it is read again every 5 seconds (`bridgewatch.followLogSeconds`)
+  as long as its tab is visible, staying at the end if it was there (#209).
+
+### Deprecated
+
+- **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
+  next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
+  `failures` (#203).
+
 ## [2.3.0] - 2026-12-18
 
 bridgewatch 2.3 brings the verdict into VS Code. Bridgewatch for VS Code (preview) runs the
