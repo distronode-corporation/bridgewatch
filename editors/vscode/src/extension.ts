@@ -13,7 +13,7 @@ import { isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
-import { type JobAction, confirmText } from "./actions";
+import { type JobAction, type PipelineAction, confirmText, pipelineActions } from "./actions";
 import {
   ACTIONS_URL,
   EXIT,
@@ -37,16 +37,20 @@ import {
 import {
   type FailedJob,
   type Notification,
+  type PipelineView,
   ShapeError,
   type Snapshot,
   type WaitResult,
+  type WatchView,
   findPipeline,
   firstFailure,
   logTail,
+  newestRow,
+  primaryWatches,
   waitCandidates,
   waitResult,
 } from "./snapshot";
-import { LOOKS, STARTING, type StatusBarView, problemStatusBar, statusBar } from "./status";
+import { LOOKS, STARTING, type StatusBarView, problemStatusBar, rowWhere, statusBar } from "./status";
 import { type Node, buildTree, ticks } from "./tree";
 import { WatchesProvider } from "./view";
 import { type Timers, Watcher, realTimers, terminate } from "./watcher";
@@ -111,6 +115,13 @@ export async function deactivate(): Promise<void> {
   const c = controller;
   controller = null;
   await c?.dispose();
+}
+
+/** What a click on the status bar does: `bridgewatch.statusBarClick`. */
+function statusClick(): { command: string; hint: string } {
+  return vscode.workspace.getConfiguration("bridgewatch").get<string>("statusBarClick", "actions") === "view"
+    ? { command: "bridgewatch.showWatches", hint: "Click to show the watches." }
+    : { command: "bridgewatch.pipelineActions", hint: "Click for pipeline actions." };
 }
 
 function settings(): Settings {
@@ -247,7 +258,7 @@ class Controller {
     this.output = vscode.window.createOutputChannel("Bridgewatch", { log: true });
     this.status = vscode.window.createStatusBarItem("bridgewatch.status", vscode.StatusBarAlignment.Left, 10);
     this.status.name = "Bridgewatch";
-    this.status.command = "bridgewatch.showWatches";
+    this.status.command = statusClick().command;
     this.show(STARTING);
     this.status.show();
     this.watcher = new Watcher({
@@ -284,6 +295,7 @@ class Controller {
         return this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting);
       }),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
+      vscode.commands.registerCommand("bridgewatch.pipelineActions", () => this.pipelineActions()),
       vscode.commands.registerCommand("bridgewatch.retryJob", (node?: Node) => this.jobAction("retry", node)),
       vscode.commands.registerCommand("bridgewatch.playJob", (node?: Node) => this.jobAction("play", node)),
       vscode.commands.registerCommand("bridgewatch.copyFailure", (node?: Node) => this.copyFailure(node)),
@@ -291,6 +303,10 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.resumeNotifications", () => this.setPause(0)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("bridgewatch.cliPath") || e.affectsConfiguration("bridgewatch.configPath")) void this.restart();
+        if (e.affectsConfiguration("bridgewatch.statusBarClick")) {
+          this.status.command = statusClick().command;
+          if (this.barFromSnapshot) this.show(statusBar(this.snapshot as Snapshot, this.deps.now(), this.received, statusClick().hint));
+        }
       }),
     );
     context.subscriptions.push({ dispose: () => void this.dispose() });
@@ -387,7 +403,7 @@ class Controller {
     }
     this.announced = null;
     this.barFromSnapshot = true;
-    this.show(statusBar(s, this.received));
+    this.show(statusBar(s, this.received, this.received, statusClick().hint));
   }
 
   /**
@@ -398,7 +414,7 @@ class Controller {
     this.tick = this.timers.set(() => {
       const now = this.deps.now();
       this.drawTree(now);
-      if (this.barFromSnapshot) this.show(statusBar(this.snapshot as Snapshot, now, this.received));
+      if (this.barFromSnapshot) this.show(statusBar(this.snapshot as Snapshot, now, this.received, statusClick().hint));
       this.startTicking();
     }, TICK_MS);
   }
@@ -451,6 +467,68 @@ class Controller {
       return offer(vscode.window.showWarningMessage, `Bridgewatch: the account of ${job.watch} does not allow retry and play. Set actions = true on it to allow them.`, [["Setup Guide", openUrl(ACTIONS_URL)]]);
     }
     return this.announce(p, this.configFor(setting));
+  }
+
+  /** The job node a watch's subtree draws for a job page, which carries what Retry needs. */
+  private jobNodeFor(watchId: string, url: string): Node | undefined {
+    const walk = (nodes: Node[]): Node | undefined => {
+      for (const n of nodes) {
+        const found = n.job !== null && n.jobUrl === url ? n : walk(n.children);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
+    return walk(this.provider.getChildren().filter((n) => n.id === `watch:${watchId}`));
+  }
+
+  /**
+   * **Pipeline Actions**, what a click on the status bar opens: for the primary watch (asking
+   * which when there are several), its newest pipeline's page, and when that failed, the
+   * first failure's log and its retry; then Wait for This Commit, Show Watches and Restart.
+   */
+  async pipelineActions(): Promise<void> {
+    const s = this.snapshot;
+    const primaries = s === null ? [] : primaryWatches(s);
+    const candidates = primaries.length > 0 || s === null ? primaries : s.watches;
+    let w: WatchView | undefined = candidates[0];
+    if (candidates.length > 1) {
+      const id = await vscode.window.showQuickPick(
+        candidates.map((c) => c.id),
+        { placeHolder: "Pipeline actions for which watch?" },
+      );
+      if (id === undefined) return;
+      w = candidates.find((c) => c.id === id);
+    }
+    const row = w === undefined ? undefined : newestRow(w);
+    const failed = row !== undefined && (row.state === "failed" || row.state === "deployed_with_failure") ? firstFailure(row) : undefined;
+    const url = failed?.job.web_url ?? null;
+    const node = url === null ? undefined : this.jobNodeFor((w as WatchView).id, url);
+    const items = pipelineActions({
+      row: row === undefined ? null : { number: `#${row.iid ?? row.id}`, url: row.web_url, detail: rowWhere(row, this.deps.now()) },
+      failure: failed === undefined ? null : { name: failed.job.name, line: failed.job.failure, url, retry: node?.job?.retry === true },
+      trusted: vscode.workspace.isTrusted,
+    });
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${w.id}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
+    // Each item is offered only when what it needs is there: a failure for the log and the
+    // retry, a row with a page for the browser.
+    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node);
+  }
+
+  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined): Promise<unknown> {
+    switch (pick.action) {
+      case "log":
+        return this.openLog(failed.job.web_url, failed.job.name, this.snapshotSetting);
+      case "retry":
+        return this.jobAction("retry", node);
+      case "open":
+        return this.openInBrowser(row.web_url);
+      case "wait":
+        return this.waitForHead();
+      case "show":
+        return Promise.resolve(vscode.commands.executeCommand("bridgewatch.showWatches"));
+      case "restart":
+        return this.restart();
+    }
   }
 
   /** The tray's "Copy failure as Markdown", onto the clipboard. */

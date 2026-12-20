@@ -77,3 +77,33 @@ export function failureMarkdown(j: Pick<JobView, "name" | "web_url" | "failure">
 export function confirmText(action: JobAction, name: string, where: string, watch: string): string {
   return `${action === "play" ? "Start manual job" : "Retry job"} ${name} in ${where} on ${watch}?`;
 }
+
+/** One item of **Pipeline Actions**, the status bar's quick pick. */
+export type PipelineAction = { action: "log" | "retry" | "open" | "wait" | "show" | "restart"; label: string; detail?: string };
+
+/** What the quick pick is built from: the chosen watch's newest pipeline and its first failure, if it failed. */
+export type PipelineActionInput = {
+  /** The watch's newest pipeline, with sha, branch and age already worded for the detail line; none before its first row. */
+  row: { number: string; url: string | null; detail: string } | null;
+  /** The first blocking failure of a failed newest pipeline. */
+  failure: { name: string; line: string | null; url: string | null; retry: boolean } | null;
+  /** The workspace is trusted, so Wait for This Commit may read its git repository. */
+  trusted: boolean;
+};
+
+/**
+ * The items, most useful first: the failure's log and its retry when the newest pipeline
+ * failed, the pipeline's page, then Wait for This Commit, Show Watches and Restart. An item
+ * that does not apply is left out, not disabled, as GitLab Workflow's pipeline actions are.
+ */
+export function pipelineActions(input: PipelineActionInput): PipelineAction[] {
+  const items: PipelineAction[] = [];
+  const f = input.failure;
+  if (f !== null && f.url !== null) items.push({ action: "log", label: `$(output) Open Log of ${f.name}`, ...(f.line === null ? {} : { detail: f.line }) });
+  if (f !== null && f.retry) items.push({ action: "retry", label: `$(debug-restart) Retry ${f.name}` });
+  const r = input.row;
+  if (r !== null && r.url !== null) items.push({ action: "open", label: `$(link-external) Open Pipeline ${r.number} in Browser`, detail: r.detail });
+  if (input.trusted) items.push({ action: "wait", label: "$(watch) Wait for This Commit" });
+  items.push({ action: "show", label: "$(list-tree) Show Watches" }, { action: "restart", label: "$(refresh) Restart the Watch" });
+  return items;
+}

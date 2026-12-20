@@ -86,6 +86,11 @@
         "category": "Bridgewatch"
       },
       {
+        "command": "bridgewatch.pipelineActions",
+        "title": "Pipeline Actions",
+        "category": "Bridgewatch"
+      },
+      {
         "command": "bridgewatch.waitForHead",
         "title": "Wait for This Commit",
         "category": "Bridgewatch",
@@ -221,6 +226,10 @@
           "when": "!isWindows"
         },
         {
+          "command": "bridgewatch.pipelineActions",
+          "when": "!isWindows"
+        },
+        {
           "command": "bridgewatch.waitForHead",
           "when": "!isWindows"
         },
@@ -303,6 +312,19 @@
           "scope": "machine",
           "markdownDescription": "Show a notification when a primary watch fails, naming the first failing line, with **Open Log**.",
           "markdownDeprecationMessage": "Use `bridgewatch.notifications`. Until the next release, `false` here still reads as `\"off\"` while `bridgewatch.notifications` is left at `\"failures\"`."
+        },
+        "bridgewatch.statusBarClick": {
+          "type": "string",
+          "enum": [
+            "actions",
+            "view"
+          ],
+          "enumDescriptions": [
+            "Open **Bridgewatch: Pipeline Actions**: the newest pipeline's page, the first failure's log and retry, Wait for This Commit, Show Watches and Restart.",
+            "Show the Watches view."
+          ],
+          "default": "actions",
+          "markdownDescription": "What a click on the Bridgewatch status bar item does."
         }
       }
     }

@@ -41,7 +41,21 @@ from the Dock or a desktop launcher often has a shorter `PATH` than your shell).
 
 The status bar shows the verdict of the primary watches with the icon for its
 [state](verdicts.md): with one primary watch, that watch's; with several, the overall verdict
-the CLI computes across them, and the tooltip lists each. Click it to open the Watches view.
+the CLI computes across them, and the tooltip lists each.
+
+Click it for **Bridgewatch: Pipeline Actions** (also in the Command Palette), a list built
+from the latest snapshot for the primary watch, asking first which watch when there are
+several:
+
+- when the newest pipeline failed, **Open Log** of its first failure (first in the list,
+  with the failing line underneath) and, on an account with `actions = true`, **Retry**
+  it, through the same confirm as the view's [Retry](#retry-and-play);
+- **Open Pipeline** in the browser, with its commit, branch, source and age underneath;
+- **Wait for This Commit** (not in a workspace you have not trusted), **Show Watches**
+  and **Restart the Watch**.
+
+What does not apply is left out. Set `bridgewatch.statusBarClick` to `view` to have the
+click open the Watches view instead, as it did in 2.3.
 
 While a primary watch is running toward a deploy and the CLI has an estimate for it (the
 `eta` it adds once the watch has deployed at least three times), the status bar says how
@@ -177,6 +191,7 @@ after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wro
 |---|---|---|
 | `bridgewatch.cliPath` | empty | The CLI to run, as an absolute path (`~` is expanded). Empty searches as above. |
 | `bridgewatch.configPath` | empty | A `config.toml` to pass to the CLI as `--config`. Empty uses the CLI's own lookup: `$BRIDGEWATCH_CONFIG`, then the platform config directory (`bridgewatch config path`). |
+| `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` opens Pipeline Actions, `view` the Watches view. |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` or `off` (see [Notifications](#notifications)). |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 

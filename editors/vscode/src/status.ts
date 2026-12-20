@@ -6,7 +6,7 @@
 // so the status bar, the tree and the tests all read the same table.
 
 import type { Problem } from "./cli";
-import { type Eta, type IconState, type JobView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
+import { type Eta, type IconState, type JobView, type PipelineView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
 
 export type Look = {
   /** A codicon id, as `$(id)` takes it. */
@@ -162,6 +162,11 @@ export function etaWords(remaining: number): string {
   return `${minutesWords(Math.floor(-remaining / 60))} over`;
 }
 
+/** "ca41ab2 on main, push, 4m ago": a pipeline's commit, branch, source and age. */
+export function rowWhere(row: Pick<PipelineView, "sha7" | "ref" | "source" | "created_at">, now: number): string {
+  return `${row.sha7} on ${row.ref}${row.source === null ? "" : `, ${row.source}`}${row.created_at === null ? "" : `, ${age(row.created_at, now)}`}`;
+}
+
 export type StatusBarView = {
   text: string;
   tooltip: string;
@@ -174,7 +179,7 @@ export type StatusBarView = {
  * time left to the usual deploy, from the first running primary watch that has an
  * estimate; `received` is when the snapshot arrived, so the estimate ticks between them.
  */
-export function statusBar(s: Snapshot, now: number, received: number = now): StatusBarView {
+export function statusBar(s: Snapshot, now: number, received: number = now, hint = "Click to show the watches."): StatusBarView {
   const look = LOOKS[s.icon_state];
   const primaries = primaryWatches(s);
   const name = primaries.length === 1 ? primaries[0].id : "bridgewatch";
@@ -182,7 +187,7 @@ export function statusBar(s: Snapshot, now: number, received: number = now): Sta
   const lines = primaries.map((w) => {
     const row = newestRow(w);
     const state = w.icon_state ?? "unknown";
-    const where = row === undefined ? "" : ` (${row.sha7} on ${row.ref}${row.source === null ? "" : `, ${row.source}`}${row.created_at === null ? "" : `, ${age(row.created_at, now)}`})`;
+    const where = row === undefined ? "" : ` (${rowWhere(row, now)})`;
     const error = w.error === null ? "" : `: ${w.error}`;
     const e = state === "running" ? (row?.eta ?? null) : null;
     const words = e === null ? "" : etaWords(etaRemaining(e, now - received));
@@ -195,7 +200,7 @@ export function statusBar(s: Snapshot, now: number, received: number = now): Sta
   lines.push(...s.errors.map((e) => `error: ${e}`));
   return {
     text: `$(${look.icon}) ${name}: ${look.words}${s.icon_state === "running" ? left : ""}`,
-    tooltip: [`Bridgewatch: ${look.words}`, ...lines, "", "Click to show the watches."].join("\n"),
+    tooltip: [`Bridgewatch: ${look.words}`, ...lines, "", hint].join("\n"),
     background: look.background,
   };
 }

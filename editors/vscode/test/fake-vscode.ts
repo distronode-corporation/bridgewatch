@@ -189,9 +189,11 @@ export const window = {
   showInformationMessage: message("info"),
   showWarningMessage: message("warning"),
   showErrorMessage: message("error"),
-  showQuickPick(items: readonly string[], options: { placeHolder?: string }) {
-    fake.state.quickPicks.push({ items, placeHolder: options.placeHolder });
-    return Promise.resolve(fake.state.quickPickAnswers.shift());
+  /** Strings, or items with a label; an answer is the label picked, and the item itself comes back. */
+  async showQuickPick(items: readonly (string | { label: string })[], options: { placeHolder?: string }) {
+    fake.state.quickPicks.push({ items: items.map((i) => (typeof i === "string" ? i : i.label)), placeHolder: options.placeHolder });
+    const answer = await fake.state.quickPickAnswers.shift();
+    return items.find((i) => (typeof i === "string" ? i : i.label) === answer);
   },
   showWorkspaceFolderPick() {
     return Promise.resolve(fake.state.folderPickAnswer);

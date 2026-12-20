@@ -15,7 +15,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 
 - **The verdict in the status bar.** The primary watch's verdict with its icon: deployed,
   passed with nothing to deploy, deployed with something failed, failed, running, waiting at
-  a manual gate, canceled. Click it to open the Watches view.
+  a manual gate, canceled. Click it for Pipeline Actions: the newest pipeline's page, the
+  first failure's log and retry, Wait for This Commit, Show Watches and Restart.
 - **The Watches view.** Watches, then their pipelines, then every job by stage and each
   bridge and child pipeline, with the age, commit, branch and what started it (push,
   schedule, merge request). Each job has its own icon (passed, running, failed, allowed to
@@ -62,6 +63,7 @@ guide, or `bridgewatch auth login` in a terminal.
 |---|---|---|
 | `bridgewatch.cliPath` | empty | The `bridgewatch` CLI to run, as an absolute path. Empty finds it on your `PATH`, then in the usual install directories. |
 | `bridgewatch.configPath` | empty | A `config.toml` to use instead of the CLI's own lookup, passed as `--config`. |
+| `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` (Pipeline Actions) or `view` (the Watches view). |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` (deploys, recoveries and manual gates too) or `off`. Token and sign-in warnings always show. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
@@ -72,6 +74,7 @@ program the extension runs.
 ## Commands
 
 - **Bridgewatch: Show Watches**
+- **Bridgewatch: Pipeline Actions**
 - **Bridgewatch: Wait for This Commit** (off in a workspace you have not trusted)
 - **Bridgewatch: Restart the Watch**
 - **Bridgewatch: Expand All**

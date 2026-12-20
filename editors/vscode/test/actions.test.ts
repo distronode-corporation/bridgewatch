@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { canPlay, canRetry, codeSpan, confirmText, failureMarkdown, projectOf } from "../src/actions";
+import { canPlay, canRetry, codeSpan, confirmText, failureMarkdown, pipelineActions, projectOf } from "../src/actions";
 
 describe("Copy Failure", () => {
   // The same three cases, inputs and outputs as the tray's own tests
@@ -59,5 +59,27 @@ describe("Retry and Play", () => {
   it("asks naming the job, where it is and the watch", () => {
     expect(confirmText("retry", "test:unit", "pipeline #42", "main-push")).toBe("Retry job test:unit in pipeline #42 on main-push?");
     expect(confirmText("play", "deploy", "child pipeline #9 of trigger:web", "main-push")).toBe("Start manual job deploy in child pipeline #9 of trigger:web on main-push?");
+  });
+});
+
+describe("Pipeline Actions", () => {
+  const row = { number: "#42", url: "https://gitlab.example/p/-/pipelines/42", detail: "abcdef0 on main, push, 4m ago" };
+  const failure = { name: "test:unit", line: "expected 1 to be 2", url: "https://gitlab.example/p/-/jobs/7", retry: true };
+  it("puts a failure's log and retry first, then the page, Wait, Show and Restart", () => {
+    expect(pipelineActions({ row, failure, trusted: true })).toEqual([
+      { action: "log", label: "$(output) Open Log of test:unit", detail: "expected 1 to be 2" },
+      { action: "retry", label: "$(debug-restart) Retry test:unit" },
+      { action: "open", label: "$(link-external) Open Pipeline #42 in Browser", detail: "abcdef0 on main, push, 4m ago" },
+      { action: "wait", label: "$(watch) Wait for This Commit" },
+      { action: "show", label: "$(list-tree) Show Watches" },
+      { action: "restart", label: "$(refresh) Restart the Watch" },
+    ]);
+  });
+
+  it("leaves out what does not apply", () => {
+    const kinds = (input: Parameters<typeof pipelineActions>[0]) => pipelineActions(input).map((i) => i.action);
+    expect(kinds({ row, failure: null, trusted: true })).toEqual(["open", "wait", "show", "restart"]);
+    expect(kinds({ row: null, failure: { ...failure, url: null, retry: false }, trusted: false })).toEqual(["show", "restart"]);
+    expect(pipelineActions({ row, failure: { ...failure, line: null, retry: false }, trusted: false })[0]).toEqual({ action: "log", label: "$(output) Open Log of test:unit" });
   });
 });
