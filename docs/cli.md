@@ -44,8 +44,8 @@ bridgewatch config dump                  # the config with every default filled 
 bridgewatch fixture record <pipeline-id> [--out <dir>] [--account <name>] [--project <id|path>] [--list]
 bridgewatch fixture scrub <dir>... [--check]
 
-bridgewatch log <job-url> [--account <name>] [--json]
-                                         # the last 40 lines of a job's log
+bridgewatch log <job-url> [--account <name>] [--json] [--lines <n> | --all] [--styles]
+                                         # the last 40 lines of a job's log (or n, or all)
 bridgewatch retry <job-url> [--account <name>] [--yes | -y]
 bridgewatch play <job-url> [--account <name>] [--yes | -y]
                                          # retry a job, or start a manual one (GitLab)
@@ -112,6 +112,34 @@ they need `actions = true` on the account (exit 78 otherwise, before any token i
 ask `Retry job ... ? [y/N]` on the terminal, and without a terminal refuse unless `--yes`
 is given (exit 64). Answering no exits 1 and sends nothing. `play` on a GitHub account is
 a usage error.
+
+`log` keeps the last 40 lines of the log's last 256 KiB. `--lines <n>` keeps the last
+`n` instead, reading 2 KiB of the log's end per line asked for (at least 256 KiB, at most
+4 MiB), and `--all` keeps every line of the last 4 MiB. Each log is read from its end only,
+and the one redirect rule for the log's host is the same either way. With `--json` it prints:
+
+```
+{"lines": [...], "truncated": false,
+ "sections": [{"name": "Executing \"step_script\" stage", "start": 12, "end": 40}],
+ "omitted": 1890,
+ "styles": [[{"start": 0, "end": 5, "fg": "red", "bold": true}], [], ...]}
+```
+
+- `truncated`: the log is longer than what was read, so lines above these were never seen.
+- `sections`: GitLab's collapsible sections and GitHub's `##[group]` groups (each step's
+  `Run ...` group is the step), as line ranges over `lines` with `end` included, outer
+  before inner, read before their markers are cleaned away. A section is named by its
+  header line, or by its marker when that line is empty. Left out when there are none.
+- `omitted`: how many lines above these were read but left out by `--lines`; only with
+  `--lines` or `--all`, and left out when 0.
+- `styles`: only with `--styles` (which needs `--json`): for each line, its runs of colour
+  and weight from the log's SGR escapes, in UTF-16 code units with `end` excluded. A colour
+  is a named ANSI colour (`red`, `bright_red`, ...) or `#rrggbb`; `bold`, `italic` and
+  `underline` are there only when set. Cursor movement and other escapes are still dropped,
+  and `lines` is the same text with or without the flag.
+
+Without the new flags, `log --json` prints exactly the two fields it always did unless the
+log has sections.
 
 **`fixture record`** walks one parent pipeline and its children into a fixture directory
 for the core's tests; `fixture scrub` re-applies the allow-list that keeps personal data

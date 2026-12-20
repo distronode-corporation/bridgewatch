@@ -153,6 +153,30 @@
         "command": "bridgewatch.showOutput",
         "title": "Show Output",
         "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.refreshLog",
+        "title": "Refresh Log",
+        "category": "Bridgewatch",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "bridgewatch.scrollLogToBottom",
+        "title": "Scroll to Bottom",
+        "category": "Bridgewatch",
+        "icon": "$(fold-down)"
+      },
+      {
+        "command": "bridgewatch.openLogInBrowser",
+        "title": "Open Job in Browser",
+        "category": "Bridgewatch",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "bridgewatch.saveLogAs",
+        "title": "Save Log As...",
+        "category": "Bridgewatch",
+        "icon": "$(save-as)"
       }
     ],
     "menus": {
@@ -272,6 +296,44 @@
         {
           "command": "bridgewatch.showOutput",
           "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.refreshLog",
+          "when": "resourceScheme == bridgewatch-log"
+        },
+        {
+          "command": "bridgewatch.scrollLogToBottom",
+          "when": "resourceScheme == bridgewatch-log"
+        },
+        {
+          "command": "bridgewatch.openLogInBrowser",
+          "when": "resourceScheme == bridgewatch-log"
+        },
+        {
+          "command": "bridgewatch.saveLogAs",
+          "when": "resourceScheme == bridgewatch-log"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "bridgewatch.refreshLog",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bridgewatch.scrollLogToBottom",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "navigation@2"
+        },
+        {
+          "command": "bridgewatch.openLogInBrowser",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "navigation@3"
+        },
+        {
+          "command": "bridgewatch.saveLogAs",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "1_log@1"
         }
       ]
     },
@@ -332,6 +394,13 @@
           "minimum": 0,
           "maximum": 300,
           "markdownDescription": "How often, in seconds, an open log of a running job is read again while its tab is visible, until the job finishes. `0` reads a log once and never follows it."
+        },
+        "bridgewatch.logLines": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 0,
+          "maximum": 100000,
+          "markdownDescription": "How many of a log's last lines Open Log reads (`bridgewatch log --lines`). `0` reads every line of the log's last 4 MiB (`--all`). The header says when earlier lines were left out."
         }
       }
     }

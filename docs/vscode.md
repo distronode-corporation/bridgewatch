@@ -94,9 +94,20 @@ a narrow side bar cuts off the end of its failing line rather than the time. Pri
 watches open expanded, secondary ones closed, and within a watch only the newest pipeline
 opens by itself, with any bridge and stage that holds a failure; **Expand All** on the
 view's title bar opens everything, and **Collapse All** closes it again. Clicking a job
-opens the end of its log in a read-only editor tab named after the job (a job that has not
-started says it has no log yet), and clicking a bridge with nothing under it opens its
-pipeline in the browser.
+opens its log in a read-only editor tab named after the job (a job that has not started
+says it has no log yet), and clicking a bridge with nothing under it opens its pipeline in
+the browser.
+
+A log tab holds the last 2000 lines (`bridgewatch.logLines`; `0` reads every line of the
+log's last 4 MiB), and its header says when earlier lines were left out or the log was
+longer than what was read. GitLab's collapsible sections and GitHub's groups (each step's
+`Run ...` group is the step) fold, and are the tab's outline, so the breadcrumbs and **Go
+to Symbol in Editor** move between them. The tab's title bar has **Refresh Log** (read it
+again into the same tab), **Scroll to Bottom**, **Open Job in Browser**, and, in its `...`
+menu, **Save Log As...**, which writes the text shown to a file you pick. The tab's URI
+carries only a number the extension gave it, never the job's URL or a config, so a link to
+a `bridgewatch-log:` document can show only a log you opened. A CLI from before
+`--lines` is read the old way, the last 40 lines.
 
 The log of a job still running is followed: read again every 5 seconds
 (`bridgewatch.followLogSeconds`) while its tab is visible, until the job finishes, then
@@ -108,6 +119,7 @@ notification. Each read is the same `bridgewatch log <job-url> --json`, one at a
 log, with the config of the run that reported the job.
 
 ![A running pipeline opened with Expand All: each stage and job with its icon and time, the running test:unit job's log followed in an editor tab, and the time left to the usual deploy in the status bar](images/vscode-running.png)
+
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
 to.
 
@@ -220,6 +232,7 @@ after `Bearer`, `PRIVATE-TOKEN` or `token=`. Other text is logged as the CLI wro
 | `bridgewatch.configPath` | empty | A `config.toml` to pass to the CLI as `--config`. Empty uses the CLI's own lookup: `$BRIDGEWATCH_CONFIG`, then the platform config directory (`bridgewatch config path`). |
 | `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` opens Pipeline Actions, `view` the Watches view. |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` or `off` (see [Notifications](#notifications)). |
+| `bridgewatch.logLines` | `2000` | How many of a log's last lines a log tab reads; `0` reads every line of its last 4 MiB. |
 | `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 

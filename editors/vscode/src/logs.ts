@@ -11,10 +11,14 @@
 // while its tab is visible, one read at a time per log, until the job settles (then read
 // once more) or the tab is closed. A read that fails backs off and says so in the header;
 // it is never a notification. A tab scrolled to its end stays there as lines arrive.
+//
+// A log's sections (GitLab's collapsible sections, GitHub's groups and steps) fold and are
+// its outline, so breadcrumbs and Go to Symbol move between them. The editor title offers
+// Refresh, Scroll to Bottom, Open in Browser and Save Log As.
 
 import * as vscode from "vscode";
 
-import type { LogTail } from "./snapshot";
+import type { LogSection, LogTail } from "./snapshot";
 import type { Timers } from "./watcher";
 
 export const LOG_SCHEME = "bridgewatch-log";
@@ -68,7 +72,10 @@ type Entry = {
 
 const CLOSED = "# This log is closed. Open it again from the Bridgewatch view.\n";
 
-export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.Disposable {
+/** The commands on a log's editor title, each taking the log's URI (or the active editor's). */
+export const LOG_COMMANDS = ["bridgewatch.refreshLog", "bridgewatch.scrollLogToBottom", "bridgewatch.openLogInBrowser", "bridgewatch.saveLogAs"] as const;
+
+export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.FoldingRangeProvider, vscode.DocumentSymbolProvider, vscode.Disposable {
   private readonly entries = new Map<string, Entry>();
   private readonly byUrl = new Map<string, string>();
   private next = 0;
@@ -82,13 +89,51 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
       vscode.window.onDidChangeVisibleTextEditors(() => this.visibility()),
       vscode.workspace.onDidCloseTextDocument((d) => this.closed(d.uri)),
       vscode.workspace.onDidChangeTextDocument((e) => this.scrolled(e.document)),
+      vscode.languages.registerFoldingRangeProvider({ scheme: LOG_SCHEME }, this),
+      vscode.languages.registerDocumentSymbolProvider({ scheme: LOG_SCHEME }, this),
+      vscode.commands.registerCommand(LOG_COMMANDS[0], (uri?: vscode.Uri) => this.refresh(uri)),
+      vscode.commands.registerCommand(LOG_COMMANDS[1], (uri?: vscode.Uri) => this.scrollToBottom(uri)),
+      vscode.commands.registerCommand(LOG_COMMANDS[2], (uri?: vscode.Uri) => this.openInBrowser(uri)),
+      vscode.commands.registerCommand(LOG_COMMANDS[3], (uri?: vscode.Uri) => this.saveAs(uri)),
     ];
   }
 
   provideTextDocumentContent(uri: vscode.Uri): string {
-    const key = /^\/(\d+)\//.exec(uri.path)?.[1];
-    const e = key === undefined ? undefined : this.entries.get(key);
+    const e = this.byUri(uri);
     return e === undefined ? CLOSED : render(e, this.deps.seconds());
+  }
+
+  /** One fold per section of more than one line. */
+  provideFoldingRanges(doc: vscode.TextDocument): vscode.FoldingRange[] {
+    const e = this.byUri(doc.uri);
+    if (e === undefined) return [];
+    const at = offset(e, this.deps.seconds());
+    return sections(e.tail)
+      .filter((s) => s.end > s.start)
+      .map((s) => new vscode.FoldingRange(at + s.start, at + s.end, vscode.FoldingRangeKind.Region));
+  }
+
+  /** The sections as the outline, a section inside another as its child. */
+  provideDocumentSymbols(doc: vscode.TextDocument): vscode.DocumentSymbol[] {
+    const e = this.byUri(doc.uri);
+    if (e === undefined) return [];
+    const at = offset(e, this.deps.seconds());
+    const lines = e.tail.lines;
+    const roots: vscode.DocumentSymbol[] = [];
+    const open: { end: number; symbol: vscode.DocumentSymbol }[] = [];
+    for (const s of sections(e.tail)) {
+      while (open.length > 0 && open[open.length - 1].end < s.start) open.pop();
+      const symbol = new vscode.DocumentSymbol(
+        s.name.trim() || "section",
+        s.end > s.start ? `lines ${s.start + 1} to ${s.end + 1}` : `line ${s.start + 1}`,
+        vscode.SymbolKind.Namespace,
+        new vscode.Range(at + s.start, 0, at + s.end, lines[s.end].length),
+        new vscode.Range(at + s.start, 0, at + s.start, lines[s.start].length),
+      );
+      (open.length > 0 ? open[open.length - 1].symbol.children : roots).push(symbol);
+      open.push({ end: s.end, symbol });
+    }
+    return roots;
   }
 
   /** Show a log read once already; follow it when its job is still running. */
@@ -122,6 +167,53 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.byUrl.clear();
     for (const d of this.subscriptions.splice(0)) d.dispose();
     this.changed.dispose();
+  }
+
+  /** The entry a URI names by its key, or the active editor's when none is given. */
+  private byUri(uri: vscode.Uri | undefined): Entry | undefined {
+    const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+    if (target === undefined || target.scheme !== LOG_SCHEME) return undefined;
+    const key = /^\/(\d+)\//.exec(target.path)?.[1];
+    return key === undefined ? undefined : this.entries.get(key);
+  }
+
+  /** Read the log again into the same tab, now, whatever its timer. */
+  async refresh(uri?: vscode.Uri): Promise<void> {
+    const e = this.byUri(uri);
+    if (e === undefined || e.reading) return;
+    this.deps.timers.clear(e.timer);
+    e.timer = null;
+    e.reading = true;
+    const r = await this.deps.read(e.url, e.setting);
+    e.reading = false;
+    if (this.entries.get(e.key) !== e) return;
+    if (r.ok) return this.open(e.url, e.name, e.setting, r.tail);
+    // Asked for by a click, so a failure is said where the click was.
+    void vscode.window.showWarningMessage(`Bridgewatch: could not read the log of ${e.name}: ${r.message}`);
+    this.schedule(e);
+  }
+
+  scrollToBottom(uri?: vscode.Uri): void {
+    const e = this.byUri(uri);
+    if (e === undefined) return;
+    for (const ed of this.editors(e)) {
+      const last = ed.document.lineCount - 1;
+      ed.revealRange(new vscode.Range(last, 0, last, 0));
+    }
+  }
+
+  async openInBrowser(uri?: vscode.Uri): Promise<void> {
+    const e = this.byUri(uri);
+    if (e !== undefined) await vscode.env.openExternal(vscode.Uri.parse(e.url));
+  }
+
+  /** Write the text the tab shows to a file the person picks. */
+  async saveAs(uri?: vscode.Uri): Promise<void> {
+    const e = this.byUri(uri);
+    if (e === undefined) return;
+    const text = render(e, this.deps.seconds());
+    const target = await vscode.window.showSaveDialog({ saveLabel: "Save Log", filters: { Log: ["log", "txt"] } });
+    if (target !== undefined) await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(text));
   }
 
   private editors(e: Entry): readonly vscode.TextEditor[] {
@@ -194,7 +286,21 @@ function atEnd(ed: vscode.TextEditor): boolean {
   return end >= ed.document.lineCount - 2;
 }
 
+/** The sections that name lines this tail has, in the core's order (outer before inner). */
+function sections(tail: LogTail): LogSection[] {
+  return tail.sections.filter((s) => s.start <= s.end && s.end < tail.lines.length);
+}
+
+/** The document line of the tail's first line: after the header and its blank line. */
+function offset(e: Entry, seconds: number): number {
+  return header(e, seconds).length + 1;
+}
+
 function render(e: Entry, seconds: number): string {
+  return [...header(e, seconds), "", ...e.tail.lines].join("\n") + "\n";
+}
+
+function header(e: Entry, seconds: number): string[] {
   const header = [`# ${e.name}: ${e.url}`];
   if (e.mode === "following" && e.failures > 0) {
     header.push(`# Following the running job. The last read failed (${e.error}); trying again in ${backoffSeconds(e.failures)}s.`);
@@ -204,6 +310,7 @@ function render(e: Entry, seconds: number): string {
     header.push("# The job finished; this is its log as it ended.");
   }
   if (e.tail.truncated) header.push("# The log is long; this is its end.");
+  else if (e.tail.omitted > 0) header.push(`# ${e.tail.omitted} earlier lines are left out (bridgewatch.logLines).`);
   if (e.tail.lines.length === 0) header.push("# The log is empty.");
-  return [...header, "", ...e.tail.lines].join("\n") + "\n";
+  return header;
 }

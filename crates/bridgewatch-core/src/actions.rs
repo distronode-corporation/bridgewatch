@@ -17,7 +17,7 @@
 //! how it ended. Never a token: nothing here holds one, and every error's
 //! `Display` is built without one.
 
-use crate::client::{CiClient, ClientError, JobActionOutcome, LOG_TAIL_BYTES, LogTail};
+use crate::client::{CiClient, ClientError, JobActionOutcome, LogTail, LogView};
 use crate::config::{Account, Config, ProjectRef, Provider};
 
 /// A job, resolved against the configuration.
@@ -200,11 +200,18 @@ fn is_path_segment(segment: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// The end of a job's log, [`LOG_TAIL_BYTES`] at most read.
+/// The end of a job's log, as the tray shows it: [`LogView::tail`].
 pub async fn log_tail(client: &dyn CiClient, target: &JobTarget) -> Result<LogTail, ClientError> {
-    client
-        .job_log_tail(&target.project, target.job_id, LOG_TAIL_BYTES)
-        .await
+    log(client, target, &LogView::tail()).await
+}
+
+/// A job's log, as much of it as `view` asks for.
+pub async fn log(
+    client: &dyn CiClient,
+    target: &JobTarget,
+    view: &LogView,
+) -> Result<LogTail, ClientError> {
+    client.job_log(&target.project, target.job_id, view).await
 }
 
 /// Retry or play one job, and log that it was done.

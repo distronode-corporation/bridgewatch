@@ -129,6 +129,14 @@ export async function deactivate(): Promise<void> {
   await c?.dispose();
 }
 
+/** The flags `bridgewatch log` is read with: `bridgewatch.logLines` lines (0 for every line). */
+export function logArgs(c: { get<T>(key: string, fallback: T): T }): string[] {
+  const n = c.get<unknown>("logLines", 2000);
+  if (n === 0) return ["--all"];
+  const lines = typeof n === "number" && Number.isFinite(n) && n >= 1 ? Math.min(100_000, Math.round(n)) : 2000;
+  return ["--lines", String(lines)];
+}
+
 /** What a click on the status bar does: `bridgewatch.statusBarClick`. */
 function statusClick(): { command: string; hint: string } {
   return vscode.workspace.getConfiguration("bridgewatch").get<string>("statusBarClick", "actions") === "view"
@@ -743,9 +751,13 @@ class Controller {
   private async readTail(url: string, setting: string): Promise<LogTail | { problem: Problem; bar: boolean }> {
     const file = await this.resolve();
     if (file === null) return { problem: missing(), bar: true };
+    const read = (extra: string[]) => this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json", ...extra])).done;
+    const extra = logArgs(vscode.workspace.getConfiguration("bridgewatch"));
     let result;
     try {
-      result = await this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json"])).done;
+      result = await read(extra);
+      // A CLI from before `--lines` says it does not know the flag: read the tail it does know.
+      if (result.code === EXIT.USAGE && extra.length > 0) result = await read([]);
     } catch (e) {
       return { problem: isMissing(e as NodeJS.ErrnoException) ? missing() : { kind: "failed", code: null, message: (e as Error).message }, bar: true };
     }

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpResponse, RequestRing, Transport};
-use super::log::{self as joblog, JobActionOutcome, LOG_TAIL_LINES, LogTail};
+use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::gitlab as wire;
 use super::{CiClient, ClientError};
 use crate::config::{Account, ProjectRef, Provider};
@@ -407,13 +407,16 @@ impl GitLabClient {
     /// (there is no last N bytes of nothing). A redirect (an archived log in
     /// object storage) is followed ONCE, without the token; see
     /// [`super::log`].
-    pub async fn job_log_tail(
+    ///
+    /// As much of its end read and as many lines kept as `view` asks, with
+    /// its sections and, when asked, its styles.
+    pub async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        let max_bytes = max_bytes.max(1);
+        let max_bytes = view.max_bytes.max(1);
         let path = format!("/projects/{}/jobs/{job_id}/trace", project.url_segment());
         let mut request = self.conn.request("GET", &path);
         request
@@ -445,16 +448,13 @@ impl GitLabClient {
             first
         };
         if response.status == 416 {
-            return Ok(LogTail {
-                lines: Vec::new(),
-                truncated: false,
-            });
+            return Ok(LogTail::empty());
         }
-        Ok(LogTail::from_body(
+        Ok(LogTail::from_view(
             &response.body,
             Provider::Gitlab,
             response.truncated,
-            LOG_TAIL_LINES,
+            view,
         ))
     }
 
@@ -654,13 +654,13 @@ impl CiClient for GitLabClient {
         GitLabClient::project(self, project).await
     }
 
-    async fn job_log_tail(
+    async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        GitLabClient::job_log_tail(self, project, job_id, max_bytes).await
+        GitLabClient::job_log(self, project, job_id, view).await
     }
 
     async fn retry_job(

@@ -136,7 +136,25 @@ describe("notification, log and wait", () => {
   });
 
   it("reads a log tail", () => {
-    expect(logTail({ lines: ["a", "b"], truncated: true })).toEqual({ lines: ["a", "b"], truncated: true });
+    expect(logTail({ lines: ["a", "b"], truncated: true })).toEqual({ lines: ["a", "b"], truncated: true, sections: [], omitted: 0, styles: null });
+    const full = logTail({
+      lines: ["a", "b"],
+      truncated: false,
+      sections: [{ name: "s", start: 0, end: 1 }],
+      omitted: 7,
+      styles: [[{ start: 0, end: 1, fg: "bright_red", bg: "#00ff00", bold: true, italic: true, underline: true }], [{ start: 0, end: 1, fg: "url(x)", bg: null }]],
+    });
+    expect(full).toEqual({
+      lines: ["a", "b"],
+      truncated: false,
+      sections: [{ name: "s", start: 0, end: 1 }],
+      omitted: 7,
+      styles: [[{ start: 0, end: 1, fg: "bright_red", bg: "#00ff00", bold: true, italic: true, underline: true }], [{ start: 0, end: 1, fg: null, bg: null, bold: false, italic: false, underline: false }]],
+    });
+    expect(logTail({ lines: [], truncated: false, styles: null }).styles).toBeNull();
+    expect(() => logTail({ lines: [], truncated: false, styles: ["x"] })).toThrow("log.styles[0] is not a list");
+    expect(() => logTail({ lines: [], truncated: false, styles: [[{ start: 0, end: 1, bold: "yes" }]] })).toThrow("log.styles[0][0].bold is not a boolean");
+    expect(() => logTail({ lines: [], truncated: false, sections: [{ name: "s", start: -1, end: 0 }] })).toThrow("log.sections[0].start is not a whole number");
     expect(() => logTail({ lines: "a", truncated: false })).toThrow("log.lines is not a list");
     expect(() => logTail({ truncated: false })).toThrow("log.lines is not a list");
   });

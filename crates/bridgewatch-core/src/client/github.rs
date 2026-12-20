@@ -78,7 +78,7 @@ use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
-use super::log::{self as joblog, JobActionOutcome, LOG_TAIL_LINES, LogTail};
+use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::github as wire;
 use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
 use crate::config::{Account, ProjectRef, Provider};
@@ -510,13 +510,16 @@ impl GitHubClient {
     /// GitHub answers with a `302` to a signed blob URL, which is followed
     /// ONCE, by hand, without the token (see [`super::log`]). An instance that
     /// answers `200` with the log itself is read the same way, tail only.
-    pub async fn job_log_tail(
+    ///
+    /// As much of its end read and as many lines kept as `view` asks, with
+    /// its sections and, when asked, its styles.
+    pub async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        let max_bytes = max_bytes.max(1);
+        let max_bytes = view.max_bytes.max(1);
         let path = format!(
             "/repos/{}/actions/jobs/{job_id}/logs",
             repo_segment(project)?
@@ -541,11 +544,11 @@ impl GitHubClient {
         } else {
             first
         };
-        Ok(LogTail::from_body(
+        Ok(LogTail::from_view(
             &response.body,
             Provider::Github,
             response.truncated,
-            LOG_TAIL_LINES,
+            view,
         ))
     }
 
@@ -1037,13 +1040,13 @@ impl CiClient for GitHubClient {
         GitHubClient::project(self, project).await
     }
 
-    async fn job_log_tail(
+    async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        GitHubClient::job_log_tail(self, project, job_id, max_bytes).await
+        GitHubClient::job_log(self, project, job_id, view).await
     }
 
     async fn retry_job(

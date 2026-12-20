@@ -115,7 +115,22 @@ export type Notification = {
   url: string | null;
 };
 
-export type LogTail = { lines: string[]; truncated: boolean };
+/** A named run of lines of a log (`LogSection`): a GitLab section or a GitHub group, `end` included. */
+export type LogSection = { name: string; start: number; end: number };
+
+/** A styled run of one log line (`StyleSpan`), in UTF-16 code units, `end` excluded. A colour is an ANSI name or `#rrggbb`. */
+export type StyleSpan = { start: number; end: number; fg: string | null; bg: string | null; bold: boolean; italic: boolean; underline: boolean };
+
+export type LogTail = {
+  lines: string[];
+  truncated: boolean;
+  /** Absent reads as none: the core omits an empty list. */
+  sections: LogSection[];
+  /** Lines above these left out by `--lines`; 0 when the core says nothing. */
+  omitted: number;
+  /** Per line, only with `--styles`; null otherwise. */
+  styles: StyleSpan[][] | null;
+};
 
 export type WaitResult = {
   watch: string;
@@ -308,9 +323,47 @@ export function notification(v: unknown): Notification {
   };
 }
 
+function logSection(v: unknown, what: string): LogSection {
+  const o = object(v, what);
+  return { name: string(o, "name", what), start: number(o, "start", what), end: number(o, "end", what) };
+}
+
+/** A colour the core writes: an ANSI name (`red`, `bright_red`) or `#rrggbb`; anything else reads as none. */
+function colour(o: Json, key: string, what: string): string | null {
+  const v = optString(o, key, what);
+  return v !== null && /^(?:(?:bright_)?(?:black|red|green|yellow|blue|magenta|cyan|white)|#[0-9a-f]{6})$/.test(v) ? v : null;
+}
+
+function optBool(o: Json, key: string, what: string): boolean {
+  return o[key] === undefined ? false : bool(o, key, what);
+}
+
+function styleSpan(v: unknown, what: string): StyleSpan {
+  const o = object(v, what);
+  return {
+    start: number(o, "start", what),
+    end: number(o, "end", what),
+    fg: colour(o, "fg", what),
+    bg: colour(o, "bg", what),
+    bold: optBool(o, "bold", what),
+    italic: optBool(o, "italic", what),
+    underline: optBool(o, "underline", what),
+  };
+}
+
 export function logTail(v: unknown): LogTail {
   const o = object(v, "log");
-  return { lines: list(o, "lines", "log", str), truncated: bool(o, "truncated", "log") };
+  return {
+    lines: list(o, "lines", "log", str),
+    truncated: bool(o, "truncated", "log"),
+    sections: defaultList(o, "sections", "log", logSection),
+    omitted: optNumber(o, "omitted", "log") ?? 0,
+    styles: o.styles === undefined || o.styles === null ? null : list(o, "styles", "log", (line, what) => (Array.isArray(line) ? line.map((x, i) => styleSpan(x, `${what}[${i}]`)) : shape(`${what} is not a list`))),
+  };
+}
+
+function shape(message: string): never {
+  throw new ShapeError(message);
 }
 
 export function waitResult(v: unknown): WaitResult {

@@ -1974,6 +1974,58 @@ fn log_prints_the_tail_and_says_when_it_is_long_empty_or_unreadable() {
 }
 
 #[test]
+fn log_reads_more_lines_with_its_sections_and_styles_when_asked() {
+    let mut body =
+        String::from("section_start:1:step_script\r\x1b[0K\x1b[32;1mExecuting step\x1b[0;m\n");
+    for i in 0..48 {
+        body.push_str(&format!("line {i}\n"));
+    }
+    body.push_str("\x1b[31mERROR: boom\x1b[0m\nsection_end:2:step_script\r\x1b[0K\n");
+    let (base, _) = routed(vec![("/jobs/7/trace", vec![ok(&body)])]);
+    let dir = TempDir::new("loopback-log-view");
+    let config = loopback_config(&dir, &base, "");
+    let job = format!("{base}/acme/web/-/jobs/7");
+
+    let out = run(against(&config, &dir).args(["log", "--json", "--lines", "45", &job]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["lines"].as_array().unwrap().len(), 45);
+    assert_eq!(json["omitted"], 5);
+    assert_eq!(
+        json["sections"],
+        serde_json::json!([{"name": "Executing step", "start": 0, "end": 44}])
+    );
+    assert!(json.get("styles").is_none(), "{json}");
+
+    let out = run(against(&config, &dir).args(["log", "--all", "--json", "--styles", &job]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["lines"].as_array().unwrap().len(), 50);
+    assert_eq!(
+        json["styles"][49],
+        serde_json::json!([{"start": 0, "end": 11, "fg": "red"}])
+    );
+
+    let out = run(against(&config, &dir).args(["log", "--lines", "3", &job]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "line 46\nline 47\nERROR: boom\n");
+    assert!(
+        stderr(&out).contains("47 earlier lines are left out; --all shows them"),
+        "{}",
+        stderr(&out)
+    );
+
+    for bad in [
+        vec!["log", "--styles", job.as_str()],
+        vec!["log", "--lines", "0", job.as_str()],
+        vec!["log", "--lines", "3", "--all", job.as_str()],
+    ] {
+        let out = run(against(&config, &dir).args(&bad));
+        assert_eq!(code(&out), 64, "{bad:?}: {}", stderr(&out));
+    }
+}
+
+#[test]
 fn retry_and_play_say_what_was_started_and_a_refusal_is_an_error() {
     let (base, seen) = routed(vec![
         (

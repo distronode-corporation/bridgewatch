@@ -27,6 +27,7 @@ import {
   effectiveConfig,
   failureText,
   isWebUrl,
+  logArgs,
   notificationMode,
   notifyText,
   shellQuote,
@@ -465,7 +466,7 @@ describe("failure notifications", () => {
     const [m] = await messagesAtLeast(1);
     expect(m).toEqual({ severity: "error", text: "main-push abcdef0 failed: test:unit: src/a.test.ts:12: expected 1 to be 2", actions: ["Open Log", "Open in Browser"] });
     await until(() => fake.state.shown.length === 1, 5000, "the log");
-    expect(call("log")).toEqual(["log", "https://gitlab.example/p/-/jobs/7", "--json"]);
+    expect(call("log")).toEqual(["log", "https://gitlab.example/p/-/jobs/7", "--json", "--lines", "2000"]);
     expect(fake.state.shown[0]).toMatchObject({
       language: "log",
       content: "# test:unit: https://gitlab.example/p/-/jobs/7\n# The log is long; this is its end.\n\n$ npm test\nexpected 1 to be 2\n",
@@ -890,7 +891,7 @@ describe("Pipeline Actions from the status bar", () => {
     ]);
     expect(fake.state.quickPicks[0].placeHolder).toBe("main-push: failed");
     await until(() => fake.state.shown.length === 1, 5000, "the log");
-    expect(call("log")).toEqual(["log", "https://gitlab.example/p/-/jobs/7", "--json"]);
+    expect(call("log")).toEqual(["log", "https://gitlab.example/p/-/jobs/7", "--json", "--lines", "2000"]);
     await pick("$(link-external) Open Pipeline #3 in Browser");
     expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/10"]);
     await pick("$(list-tree) Show Watches");
@@ -1155,8 +1156,8 @@ describe("Open Log and Open in Browser", () => {
     await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/7" }));
     const logs = rig.calls().filter((c) => c.includes("log"));
     expect(logs).toEqual([
-      ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json"],
-      ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json"],
+      ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json", "--lines", "2000"],
+      ["--config", "/home/u/a.toml", "log", "https://gitlab.example/p/-/jobs/7", "--json", "--lines", "2000"],
     ]);
   });
 
@@ -1186,7 +1187,7 @@ describe("Open Log and Open in Browser", () => {
     expect(doc.content).toContain("The last read failed (error: GitLab refused: 502); trying again in 5s.");
     t.fire(5000);
     await until(() => doc.content.endsWith("a\nb\n"), 5000, "the next read");
-    expect(rig.calls().filter((c) => c.includes("log"))).toEqual(Array(3).fill(["--config", "/home/u/a.toml", "log", J9, "--json"]));
+    expect(rig.calls().filter((c) => c.includes("log"))).toEqual(Array(3).fill(["--config", "/home/u/a.toml", "log", J9, "--json", "--lines", "2000"]));
     // A CLI gone since is a failed read like any other: the header, not the status bar or a notification.
     fake.state.config.set("bridgewatch.cliPath", "/nonexistent/bridgewatch");
     const bar = fake.state.statusBar!.text;
@@ -1194,6 +1195,26 @@ describe("Open Log and Open in Browser", () => {
     await until(() => doc.content.includes("not found"), 5000, "the missing CLI");
     expect(doc.content).toContain("The last read failed (bridgewatch CLI not found); trying again in 5s.");
     expect([fake.state.statusBar!.text, fake.state.messages]).toEqual([bar, []]);
+  });
+
+  it("reads bridgewatch.logLines lines, every line at 0, and the tail an older CLI knows when it refuses the flag", async () => {
+    const conf = (v: unknown) => ({ get: <T>(_k: string, fallback: T): T => (v === undefined ? fallback : (v as T)) });
+    expect([undefined, 0, 5.4, 1e9, "x", -3].map((v) => logArgs(conf(v)))).toEqual([
+      ["--lines", "2000"],
+      ["--all"],
+      ["--lines", "5"],
+      ["--lines", "100000"],
+      ["--lines", "2000"],
+      ["--lines", "2000"],
+    ]);
+    fake.state.config.set("bridgewatch.logLines", 0);
+    await start({ watch: { hang: true }, log: { runs: [{ stderr: "error: unexpected argument '--all' found\n", exit: 64 }, { stdout: ['{"lines": ["old"], "truncated": false}'] }] } });
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/1" }));
+    expect(fake.state.shown[0].content).toBe("# lint: https://gitlab.example/p/-/jobs/1\n\nold\n");
+    expect(rig.calls().filter((c) => c.includes("log"))).toEqual([
+      ["log", "https://gitlab.example/p/-/jobs/1", "--json", "--all"],
+      ["log", "https://gitlab.example/p/-/jobs/1", "--json"],
+    ]);
   });
 
   it("opens nothing for a log the extension was deactivated while reading", async () => {

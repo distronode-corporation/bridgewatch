@@ -23,7 +23,8 @@ use anyhow::{Context, Result};
 use bridgewatch_core::actions::{self, JobAction, JobTarget};
 use bridgewatch_core::client::fixture::ScrubMode;
 use bridgewatch_core::client::{
-    CiClient, ClientError, FixtureTransport, RequestRing, ReqwestTransport, Transport, client_for,
+    CiClient, ClientError, FixtureTransport, LogView, RequestRing, ReqwestTransport, Transport,
+    client_for,
 };
 use bridgewatch_core::config::{self, Config, ProjectRef};
 use bridgewatch_core::eta::EtaHistory;
@@ -315,6 +316,16 @@ struct LogArgs {
     /// Print the lines and whether the log was cut short as JSON.
     #[arg(long)]
     json: bool,
+    /// Keep the last N lines instead of the last 40, reading more of the log's
+    /// end to find them (at most 4 MiB).
+    #[arg(long, value_name = "N", conflicts_with = "all", value_parser = clap::value_parser!(u32).range(1..))]
+    lines: Option<u32>,
+    /// Keep every line of the log's last 4 MiB.
+    #[arg(long)]
+    all: bool,
+    /// With --json, add each line's colours and weights (`styles`).
+    #[arg(long, requires = "json")]
+    styles: bool,
 }
 
 #[derive(Debug, Args)]
@@ -492,7 +503,13 @@ async fn job_log(config_args: &ConfigArgs, args: LogArgs) -> Outcome {
     let config = loaded.config;
     let target = locate_job(&config, &args.url, args.account.as_deref())?;
     let client = job_client(&config, &target)?;
-    let tail = actions::log_tail(client.as_ref(), &target)
+    let view = match (args.lines, args.all) {
+        (_, true) => LogView::all(),
+        (Some(n), false) => LogView::lines(n as usize),
+        (None, false) => LogView::tail(),
+    }
+    .with_styles(args.styles);
+    let tail = actions::log(client.as_ref(), &target, &view)
         .await
         .map_err(|e| Failure::new(exit::ERROR, e))?;
     if args.json {
@@ -501,6 +518,8 @@ async fn job_log(config_args: &ConfigArgs, args: LogArgs) -> Outcome {
     }
     if tail.truncated {
         eprintln!("note: the log is long; only its end was read");
+    } else if let Some(n) = tail.omitted {
+        eprintln!("note: {n} earlier lines are left out; --all shows them");
     }
     if tail.lines.is_empty() {
         eprintln!("the log is empty");

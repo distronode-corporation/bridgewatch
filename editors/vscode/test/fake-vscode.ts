@@ -76,6 +76,32 @@ export class Range {
   }
 }
 
+export const FoldingRangeKind = { Comment: 1, Imports: 2, Region: 3 } as const;
+
+export class FoldingRange {
+  constructor(
+    readonly start: number,
+    readonly end: number,
+    readonly kind?: number,
+  ) {}
+}
+
+export const SymbolKind = { Module: 1, Namespace: 2 } as const;
+
+export class DocumentSymbol {
+  readonly children: DocumentSymbol[] = [];
+  constructor(
+    readonly name: string,
+    readonly detail: string,
+    readonly kind: number,
+    readonly range: Range,
+    readonly selectionRange: Range,
+  ) {
+    // As the real one: an empty name is refused.
+    if (name.trim() === "") throw new Error("name must not be falsy");
+  }
+}
+
 /** An open document, as a content provider answers for it. */
 export class FakeDocument {
   constructor(
@@ -174,6 +200,13 @@ function fresh() {
     editorsChanged: new EventEmitter<readonly FakeEditor[]>(),
     documentClosed: new EventEmitter<FakeDocument>(),
     documentChanged: new EventEmitter<{ document: FakeDocument }>(),
+    /** Folding and symbol providers by selector scheme. */
+    folding: new Map<string, { provideFoldingRanges(doc: FakeDocument): FoldingRange[] }>(),
+    symbols: new Map<string, { provideDocumentSymbols(doc: FakeDocument): DocumentSymbol[] }>(),
+    /** What the save dialog answers, and every file written through `workspace.fs`. */
+    saveAnswer: undefined as Uri | undefined,
+    saveDialogs: [] as { saveLabel?: string; filters?: Record<string, string[]> }[],
+    written: [] as { uri: string; text: string }[],
     terminals: [] as { name: string; sent: string[]; shown: boolean }[],
     output: [] as { level: string; text: string }[],
     outputShown: 0,
@@ -329,6 +362,10 @@ export const window = {
     }
     return Promise.resolve(ed);
   },
+  showSaveDialog(options: { saveLabel?: string; filters?: Record<string, string[]> }) {
+    fake.state.saveDialogs.push(options);
+    return Promise.resolve(fake.state.saveAnswer);
+  },
   get visibleTextEditors(): readonly FakeEditor[] {
     return fake.state.editors;
   },
@@ -392,11 +429,28 @@ export const workspace = {
       },
     };
   },
+  fs: {
+    writeFile(uri: Uri, bytes: Uint8Array) {
+      fake.state.written.push({ uri: uri.toString(), text: new TextDecoder().decode(bytes) });
+      return Promise.resolve();
+    },
+  },
   onDidCloseTextDocument(fn: Listener<FakeDocument>) {
     return fake.state.documentClosed.event(fn);
   },
   onDidChangeTextDocument(fn: Listener<{ document: FakeDocument }>) {
     return fake.state.documentChanged.event(fn);
+  },
+};
+
+export const languages = {
+  registerFoldingRangeProvider(selector: { scheme: string }, provider: { provideFoldingRanges(doc: FakeDocument): FoldingRange[] }) {
+    fake.state.folding.set(selector.scheme, provider);
+    return { dispose: () => fake.state.folding.delete(selector.scheme) };
+  },
+  registerDocumentSymbolProvider(selector: { scheme: string }, provider: { provideDocumentSymbols(doc: FakeDocument): DocumentSymbol[] }) {
+    fake.state.symbols.set(selector.scheme, provider);
+    return { dispose: () => fake.state.symbols.delete(selector.scheme) };
   },
 };
 

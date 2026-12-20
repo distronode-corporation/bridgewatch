@@ -8,11 +8,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { LOG_SCHEME, type LogRead, LogDocuments, backoffSeconds, followSeconds } from "../src/logs";
 import type { LogTail } from "../src/snapshot";
-import { FakeDocument, Range, Uri, fake, window } from "./fake-vscode";
+import { DocumentSymbol, FakeDocument, FoldingRange, Range, Uri, fake, window } from "./fake-vscode";
 import { manualTimers } from "./helpers";
 
 const URL1 = "https://gitlab.example/p/-/jobs/1";
-const tail = (lines: string[], truncated = false): LogTail => ({ lines, truncated });
+const tail = (lines: string[], truncated = false, extra: Partial<LogTail> = {}): LogTail => ({ lines, truncated, sections: [], omitted: 0, styles: null, ...extra });
 
 /** A LogDocuments with a job that is live while `state.live` says so, and reads a test answers by hand. */
 function rig(seconds = 5) {
@@ -203,4 +203,106 @@ describe("LogDocuments", () => {
     r.docs.dispose();
     expect([r.t.armed(), fake.state.providers.size]).toEqual([[], 0]);
   });
+
+  describe("sections, the title actions and the header", () => {
+    const sectioned = () =>
+      tail(["h1", "a", "b", "h2", "c"], false, {
+        sections: [
+          { name: "h1", start: 0, end: 2 },
+          { name: " ", start: 3, end: 4 },
+          { name: "inner", start: 4, end: 4 },
+          // Past the lines this tail has: left out rather than trusted.
+          { name: "bad", start: 3, end: 9 },
+          { name: "backwards", start: 2, end: 1 },
+        ],
+      });
+
+    it("folds each section of more than one line and lists them as a nested outline, below the header", async () => {
+      const r = rig();
+      r.state.live = false;
+      await r.docs.open(URL1, "test:unit", "", sectioned());
+      const doc = fake.state.open.get(r.uri.toString())!;
+      // Header (one line) and its blank line: the tail starts at line 2.
+      expect(fake.state.folding.get("bridgewatch-log")!.provideFoldingRanges(doc)).toEqual([new FoldingRange(2, 4, 3), new FoldingRange(5, 6, 3)]);
+      const symbols = fake.state.symbols.get("bridgewatch-log")!.provideDocumentSymbols(doc);
+      expect(symbols.map((x) => [x.name, x.detail, x.range, x.selectionRange, x.children.map((c) => [c.name, c.detail, c.range])])).toEqual([
+        ["h1", "lines 1 to 3", new Range(2, 0, 4, 1), new Range(2, 0, 2, 2), []],
+        ["section", "lines 4 to 5", new Range(5, 0, 6, 1), new Range(5, 0, 5, 2), [["inner", "line 5", new Range(6, 0, 6, 1)]]],
+      ]);
+      expect(symbols[0]).toBeInstanceOf(DocumentSymbol);
+      const other = new FakeDocument(Uri.file("/w/notes.log"), "log", "x\n");
+      expect([r.docs.provideFoldingRanges(other as never), r.docs.provideDocumentSymbols(other as never)]).toEqual([[], []]);
+    });
+
+    it("says how many earlier lines the line limit left out", async () => {
+      const r = rig();
+      r.state.live = false;
+      await r.docs.open(URL1, "test:unit", "", tail(["z"], false, { omitted: 1998 }));
+      expect(r.text()).toBe(`# test:unit: ${URL1}\n# 1998 earlier lines are left out (bridgewatch.logLines).\n\nz\n`);
+    });
+
+    it("refreshes into the same tab, once at a time, from the title or the active editor, and says when it could not", async () => {
+      const r = rig();
+      r.state.live = false;
+      await r.docs.open(URL1, "test:unit", "/c.toml", tail(["a"]));
+      const refresh = fake.state.commands.get("bridgewatch.refreshLog")!;
+      const first = refresh(r.uri);
+      void refresh(r.uri);
+      expect(r.state.reads.length).toBe(1);
+      r.state.reads[0].answer({ ok: true, tail: tail(["a", "b"]) });
+      await first;
+      expect(r.text()).toBe(`# test:unit: ${URL1}\n\na\nb\n`);
+      expect(fake.state.open.size).toBe(1);
+      // From the palette: the active editor's log.
+      fake.state.activeFile = r.uri;
+      const second = refresh();
+      r.state.reads[1].answer({ ok: false, message: "GitLab refused: 502" });
+      await second;
+      expect(fake.state.messages).toEqual([{ severity: "warning", text: "Bridgewatch: could not read the log of test:unit: GitLab refused: 502", actions: [] }]);
+      expect(r.state.reads.map((x) => x.setting)).toEqual(["/c.toml", "/c.toml"]);
+      // A failed refresh of a followed log goes back to its timer.
+      r.state.live = true;
+      await r.docs.open(URL1, "test:unit", "/c.toml", tail(["a"]));
+      const third = refresh(r.uri);
+      expect(r.t.armed()).toEqual([]);
+      r.state.reads[2].answer({ ok: false, message: "x" });
+      await third;
+      expect(r.t.armed()).toEqual([5000]);
+      // Closed while reading: nothing more.
+      const fourth = refresh(r.uri);
+      fake.close(r.uri);
+      r.state.reads[3].answer({ ok: true, tail: tail(["late"]) });
+      await fourth;
+      expect(r.text()).toBeUndefined();
+      // Nothing to refresh: another file in front, or none.
+      fake.state.activeFile = Uri.file("/w/a.ts");
+      await refresh();
+      fake.state.activeFile = null;
+      await refresh();
+      await refresh(Uri.parse(`${LOG_SCHEME}:/nokey`));
+      expect(r.state.reads.length).toBe(4);
+    });
+
+    it("scrolls to the bottom, opens the job and saves the text shown, each only for a log it holds", async () => {
+      const r = rig();
+      r.state.live = false;
+      await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
+      const run = (id: string, ...args: unknown[]) => fake.state.commands.get(id)!(...args);
+      await run("bridgewatch.scrollLogToBottom", r.uri);
+      expect(fake.editor(r.uri)!.reveals).toEqual([new Range(4, 0, 4, 0)]);
+      await run("bridgewatch.openLogInBrowser", r.uri);
+      expect(fake.state.opened).toEqual([URL1]);
+      await run("bridgewatch.saveLogAs", r.uri);
+      expect([fake.state.saveDialogs, fake.state.written]).toEqual([[{ saveLabel: "Save Log", filters: { Log: ["log", "txt"] } }], []]);
+      fake.state.saveAnswer = Uri.file("/home/u/test-unit.log");
+      await run("bridgewatch.saveLogAs", r.uri);
+      expect(fake.state.written).toEqual([{ uri: "file:///home/u/test-unit.log", text: `# test:unit: ${URL1}\n\na\nb\n` }]);
+      const gone = Uri.parse(`${LOG_SCHEME}:/9/x.log`);
+      await run("bridgewatch.scrollLogToBottom", gone);
+      await run("bridgewatch.openLogInBrowser", gone);
+      await run("bridgewatch.saveLogAs", gone);
+      expect([fake.state.opened.length, fake.state.saveDialogs.length]).toEqual([1, 2]);
+    });
+  });
 });
+
