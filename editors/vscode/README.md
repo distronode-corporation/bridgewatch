@@ -21,8 +21,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
   bridge and child pipeline, with the age, commit, branch and what started it (push,
   schedule, merge request). Each job has its own icon (passed, running, failed, allowed to
   fail, manual, skipped, canceled) and how long it ran; a failed one shows its first
-  failing line. Click a job to read its log, with its sections folded and in the outline,
-  and Refresh, Scroll to Bottom, Open in Browser and Save Log As on the tab; a running
+  failing line. Click a job to read its log, in its colours, with its sections folded and
+  in the outline, and Refresh, Scroll to Bottom, Open in Browser and Save Log As on the tab; a running
   job's log is followed while its tab is visible. The watch's `jobs = "failures"`
   setting lists only the failures and gates, as in the tray. **Expand All** opens
   everything.
@@ -70,6 +70,7 @@ guide, or `bridgewatch auth login` in a terminal.
 | `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` (Pipeline Actions) or `view` (the Watches view). |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` (deploys, recoveries and manual gates too) or `off`. Token and sign-in warnings always show. |
 | `bridgewatch.logLines` | `2000` | How many of a log's last lines a log tab reads; `0` reads every line of its last 4 MiB. |
+| `bridgewatch.logColours` | `true` | Show a log's colours, bold, italic and underline. The 16 named colours follow the theme's terminal colours. |
 | `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 

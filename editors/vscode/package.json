@@ -419,6 +419,11 @@
           "minimum": 0,
           "maximum": 100000,
           "markdownDescription": "How many of a log's last lines Open Log reads (`bridgewatch log --lines`). `0` reads every line of the log's last 4 MiB (`--all`). The header says when earlier lines were left out."
+        },
+        "bridgewatch.logColours": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show a log's ANSI colours, bold, italic and underline (`bridgewatch log --styles`). The 16 named colours follow the colour theme's terminal colours; other colours are shown as the log gives them. Takes effect on the next read."
         }
       }
     }

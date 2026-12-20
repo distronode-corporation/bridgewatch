@@ -109,6 +109,12 @@ carries only a number the extension gave it, never the job's URL or a config, so
 a `bridgewatch-log:` document can show only a log you opened. A CLI from before
 `--lines` is read the old way, the last 40 lines.
 
+The log's colours, bold, italic and underline show in the tab (`bridgewatch log
+--styles`), unless `bridgewatch.logColours` is off. The 16 named ANSI colours are the
+colour theme's terminal colours (`terminal.ansiRed` and so on), so they follow a theme
+change; a 256-colour or 24-bit colour is shown as the log gives it. The text itself is the
+same either way: the colours are decorations on it, not part of it.
+
 The log of a job still running is followed: read again every 5 seconds
 (`bridgewatch.followLogSeconds`) while its tab is visible, until the job finishes, then
 once more. The header says it is following; a tab scrolled to the end stays at the end as
@@ -251,6 +257,7 @@ secret (the arguments of a `token = { command = [...] }`, or a user and password
 | `bridgewatch.statusBarClick` | `actions` | What a click on the status bar does: `actions` opens Pipeline Actions, `view` the Watches view. |
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` or `off` (see [Notifications](#notifications)). |
 | `bridgewatch.logLines` | `2000` | How many of a log's last lines a log tab reads; `0` reads every line of its last 4 MiB. |
+| `bridgewatch.logColours` | `true` | Show a log's colours, bold, italic and underline. The 16 named colours follow the theme's terminal colours. |
 | `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 

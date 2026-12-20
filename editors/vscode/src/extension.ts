@@ -132,12 +132,15 @@ export async function deactivate(): Promise<void> {
   await c?.dispose();
 }
 
-/** The flags `bridgewatch log` is read with: `bridgewatch.logLines` lines (0 for every line). */
+/**
+ * The flags `bridgewatch log` is read with: `bridgewatch.logLines` lines (0 for every line),
+ * and `--styles` for the colours unless `bridgewatch.logColours` is false.
+ */
 export function logArgs(c: { get<T>(key: string, fallback: T): T }): string[] {
   const n = c.get<unknown>("logLines", 2000);
-  if (n === 0) return ["--all"];
   const lines = typeof n === "number" && Number.isFinite(n) && n >= 1 ? Math.min(100_000, Math.round(n)) : 2000;
-  return ["--lines", String(lines)];
+  const read = n === 0 ? ["--all"] : ["--lines", String(lines)];
+  return c.get<unknown>("logColours", true) === false ? read : [...read, "--styles"];
 }
 
 /** What a click on the status bar does: `bridgewatch.statusBarClick`. */

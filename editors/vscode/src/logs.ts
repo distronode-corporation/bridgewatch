@@ -15,10 +15,13 @@
 // A log's sections (GitLab's collapsible sections, GitHub's groups and steps) fold and are
 // its outline, so breadcrumbs and Go to Symbol move between them. The editor title offers
 // Refresh, Scroll to Bottom, Open in Browser and Save Log As.
+//
+// With `--styles` the CLI says where the log's colours, bold, italic and underline were;
+// each distinct style is one decoration type, a named colour the theme's terminal colour.
 
 import * as vscode from "vscode";
 
-import type { LogSection, LogTail } from "./snapshot";
+import type { LogSection, LogTail, StyleSpan } from "./snapshot";
 import type { Timers } from "./watcher";
 
 export const LOG_SCHEME = "bridgewatch-log";
@@ -72,6 +75,23 @@ type Entry = {
 
 const CLOSED = "# This log is closed. Open it again from the Bridgewatch view.\n";
 
+/** Distinct styles given a decoration type; a span in any style past these is shown plain. */
+export const MAX_LOOKS = 128;
+
+/** The decoration for a style: a named colour as the theme's `terminal.ansi*` colour, `#rrggbb` as is. */
+export function look(s: StyleSpan): vscode.DecorationRenderOptions {
+  const colour = (c: string | null) => (c === null ? undefined : c.startsWith("#") ? c : new vscode.ThemeColor(`terminal.ansi${c.replace(/(?:^|_)([a-z])/g, (_m, l: string) => l.toUpperCase())}`));
+  const options: vscode.DecorationRenderOptions = {};
+  const fg = colour(s.fg);
+  const bg = colour(s.bg);
+  if (fg !== undefined) options.color = fg;
+  if (bg !== undefined) options.backgroundColor = bg;
+  if (s.bold) options.fontWeight = "bold";
+  if (s.italic) options.fontStyle = "italic";
+  if (s.underline) options.textDecoration = "underline";
+  return options;
+}
+
 /** The commands on a log's editor title, each taking the log's URI (or the active editor's). */
 export const LOG_COMMANDS = ["bridgewatch.refreshLog", "bridgewatch.scrollLogToBottom", "bridgewatch.openLogInBrowser", "bridgewatch.saveLogAs"] as const;
 
@@ -82,13 +102,15 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
   private readonly changed = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.changed.event;
   private readonly subscriptions: vscode.Disposable[];
+  /** One decoration type per distinct style, by the style's key. */
+  private readonly looks = new Map<string, vscode.TextEditorDecorationType>();
 
   constructor(private readonly deps: LogDeps) {
     this.subscriptions = [
       vscode.workspace.registerTextDocumentContentProvider(LOG_SCHEME, this),
       vscode.window.onDidChangeVisibleTextEditors(() => this.visibility()),
       vscode.workspace.onDidCloseTextDocument((d) => this.closed(d.uri)),
-      vscode.workspace.onDidChangeTextDocument((e) => this.scrolled(e.document)),
+      vscode.workspace.onDidChangeTextDocument((e) => this.changedText(e.document)),
       vscode.languages.registerFoldingRangeProvider({ scheme: LOG_SCHEME }, this),
       vscode.languages.registerDocumentSymbolProvider({ scheme: LOG_SCHEME }, this),
       vscode.commands.registerCommand(LOG_COMMANDS[0], (uri?: vscode.Uri) => this.refresh(uri)),
@@ -158,6 +180,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.changed.fire(e.uri);
     const doc = await vscode.workspace.openTextDocument(e.uri);
     await vscode.window.showTextDocument(doc, { preview: true });
+    this.paint(e);
     this.schedule(e);
   }
 
@@ -166,6 +189,8 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.entries.clear();
     this.byUrl.clear();
     for (const d of this.subscriptions.splice(0)) d.dispose();
+    for (const l of this.looks.values()) l.dispose();
+    this.looks.clear();
     this.changed.dispose();
   }
 
@@ -252,11 +277,44 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.schedule(e);
   }
 
+  /**
+   * Each visible tab of the log gets every style's ranges, and an empty list for a style
+   * it no longer has. A tab is painted when it is shown and whenever its text changes.
+   */
+  private paint(e: Entry): void {
+    const editors = this.editors(e);
+    if (editors.length === 0) return;
+    const at = offset(e, this.deps.seconds());
+    const ranges = new Map<vscode.TextEditorDecorationType, vscode.Range[]>();
+    (e.tail.styles ?? []).forEach((spans, i) => {
+      for (const s of spans) {
+        const type = this.lookFor(s);
+        if (type === undefined) continue;
+        const list = ranges.get(type) ?? [];
+        list.push(new vscode.Range(at + i, s.start, at + i, s.end));
+        ranges.set(type, list);
+      }
+    });
+    for (const ed of editors) for (const type of this.looks.values()) ed.setDecorations(type, ranges.get(type) ?? []);
+  }
+
+  private lookFor(s: StyleSpan): vscode.TextEditorDecorationType | undefined {
+    const key = JSON.stringify([s.fg, s.bg, s.bold, s.italic, s.underline]);
+    let type = this.looks.get(key);
+    if (type === undefined && this.looks.size < MAX_LOOKS) {
+      type = vscode.window.createTextEditorDecorationType(look(s));
+      this.looks.set(key, type);
+    }
+    return type;
+  }
+
   /** A tab shown again resumes reading; a hidden one stops until it is shown. */
   private visibility(): void {
     for (const e of this.entries.values()) {
-      if (this.editors(e).length > 0) this.schedule(e);
-      else if (e.timer !== null) {
+      if (this.editors(e).length > 0) {
+        this.paint(e);
+        this.schedule(e);
+      } else if (e.timer !== null) {
         this.deps.timers.clear(e.timer);
         e.timer = null;
       }
@@ -271,9 +329,11 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.byUrl.delete(e.url);
   }
 
-  private scrolled(doc: vscode.TextDocument): void {
+  private changedText(doc: vscode.TextDocument): void {
     const e = [...this.entries.values()].find((x) => x.uri.toString() === doc.uri.toString());
-    if (e === undefined || !e.stick) return;
+    if (e === undefined) return;
+    this.paint(e);
+    if (!e.stick) return;
     e.stick = false;
     const last = doc.lineCount - 1;
     for (const ed of this.editors(e)) ed.revealRange(new vscode.Range(last, 0, last, 0));

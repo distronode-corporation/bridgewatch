@@ -6,9 +6,9 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { LOG_SCHEME, type LogRead, LogDocuments, backoffSeconds, followSeconds } from "../src/logs";
-import type { LogTail } from "../src/snapshot";
-import { DocumentSymbol, FakeDocument, FoldingRange, Range, Uri, fake, window } from "./fake-vscode";
+import { LOG_SCHEME, type LogRead, LogDocuments, MAX_LOOKS, backoffSeconds, followSeconds, look } from "../src/logs";
+import type { LogTail, StyleSpan } from "../src/snapshot";
+import { DocumentSymbol, FakeDocument, FoldingRange, Range, ThemeColor, Uri, fake, window } from "./fake-vscode";
 import { manualTimers } from "./helpers";
 
 const URL1 = "https://gitlab.example/p/-/jobs/1";
@@ -304,5 +304,45 @@ describe("LogDocuments", () => {
       expect([fake.state.opened.length, fake.state.saveDialogs.length]).toEqual([1, 2]);
     });
   });
-});
 
+  describe("colours", () => {
+    const span = (over: Partial<StyleSpan> = {}): StyleSpan => ({ start: 0, end: 1, fg: null, bg: null, bold: false, italic: false, underline: false, ...over });
+
+    it("maps named colours to the theme's terminal colours, others as given, and each attribute", () => {
+      expect(look(span({ fg: "red", bg: "bright_cyan" }))).toEqual({ color: new ThemeColor("terminal.ansiRed"), backgroundColor: new ThemeColor("terminal.ansiBrightCyan") });
+      expect(look(span({ fg: "#ff8800", bold: true, italic: true, underline: true }))).toEqual({ color: "#ff8800", fontWeight: "bold", fontStyle: "italic", textDecoration: "underline" });
+      expect(look(span())).toEqual({});
+    });
+
+    it("decorates each style's ranges below the header, clears them when a read has none, and paints a tab shown again", async () => {
+      const r = rig();
+      const red = span({ fg: "red", end: 5 });
+      await r.docs.open(URL1, "test:unit", "", tail(["error", "a b"], false, { styles: [[red], [span({ fg: "red" }), span({ start: 2, end: 3, bold: true })]] }));
+      const [redType, boldType] = fake.state.decorationTypes;
+      expect([redType.options, boldType.options]).toEqual([{ color: new ThemeColor("terminal.ansiRed") }, { fontWeight: "bold" }]);
+      // Two header lines (the follow line) and the blank one: the tail starts at line 3.
+      const ed = fake.editor(r.uri)!;
+      expect(ed.decorations.get(redType)).toEqual([new Range(3, 0, 3, 5), new Range(4, 0, 4, 1)]);
+      expect(ed.decorations.get(boldType)).toEqual([new Range(4, 2, 4, 3)]);
+      await r.step({ ok: true, tail: tail(["error", "a b", "c"]) });
+      expect([ed.decorations.get(redType), ed.decorations.get(boldType)]).toEqual([[], []]);
+      fake.hide(r.uri);
+      await r.docs.open(URL1, "test:unit", "", tail(["error"], false, { styles: [[red]] }));
+      expect(fake.editor(r.uri)!.decorations.get(redType)).toEqual([new Range(3, 0, 3, 5)]);
+      // One type per style, however often it is used.
+      expect(fake.state.decorationTypes).toHaveLength(2);
+      r.docs.dispose();
+      expect(fake.state.decorationTypes.every((t) => t.disposed)).toBe(true);
+    });
+
+    it("gives at most MAX_LOOKS styles a decoration type, and shows the rest plain", async () => {
+      const r = rig();
+      r.state.live = false;
+      const styles = Array.from({ length: MAX_LOOKS + 1 }, (_v, i) => [span({ fg: `#${i.toString(16).padStart(6, "0")}` })]);
+      await r.docs.open(URL1, "test:unit", "", tail(styles.map(() => "x"), false, { styles }));
+      expect(fake.state.decorationTypes).toHaveLength(MAX_LOOKS);
+      const painted = [...fake.editor(r.uri)!.decorations.values()].flat();
+      expect(painted).toHaveLength(MAX_LOOKS);
+    });
+  });
+});

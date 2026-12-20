@@ -113,6 +113,8 @@ export class Diagnostic {
   ) {}
 }
 
+export type FakeDecorationType = { options: Record<string, unknown>; disposed: boolean; dispose(): void };
+
 /** An open document, as a content provider answers for it. */
 export class FakeDocument {
   constructor(
@@ -136,6 +138,12 @@ export class FakeEditor {
   constructor(readonly document: FakeDocument) {
     const last = document.lineCount - 1;
     this.visibleRanges = [new Range(0, 0, last, 0)];
+  }
+  /** The ranges set for each decoration type, by the type. */
+  readonly decorations = new Map<FakeDecorationType, Range[]>();
+  setDecorations(type: FakeDecorationType, ranges: Range[]): void {
+    if (type.disposed) throw new Error("a disposed decoration type");
+    this.decorations.set(type, ranges);
   }
   revealRange(range: Range): void {
     this.reveals.push(range);
@@ -218,6 +226,8 @@ function fresh() {
     saveAnswer: undefined as Uri | undefined,
     saveDialogs: [] as { saveLabel?: string; filters?: Record<string, string[]> }[],
     written: [] as { uri: string; text: string }[],
+    /** Every decoration type created, in order. */
+    decorationTypes: [] as FakeDecorationType[],
     /** Files on disk that `openTextDocument` can open, by path. */
     files: new Map<string, string>(),
     documentSaved: new EventEmitter<FakeDocument>(),
@@ -377,6 +387,11 @@ export const window = {
       fake.state.editorsChanged.fire(fake.state.editors);
     }
     return Promise.resolve(ed);
+  },
+  createTextEditorDecorationType(options: Record<string, unknown>): FakeDecorationType {
+    const type: FakeDecorationType = { options, disposed: false, dispose: () => void (type.disposed = true) };
+    fake.state.decorationTypes.push(type);
+    return type;
   },
   showSaveDialog(options: { saveLabel?: string; filters?: Record<string, string[]> }) {
     fake.state.saveDialogs.push(options);
