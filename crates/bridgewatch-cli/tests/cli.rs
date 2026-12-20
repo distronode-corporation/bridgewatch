@@ -2580,17 +2580,20 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
     let config = loopback_config(&dir, &base, "");
     // Quoted for the shell, so a checkout path with a space in it still works.
     let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
-    let command = format!(
-        "{} --config {} retry {base}/acme/web/-/jobs/7",
-        quote(env!("CARGO_BIN_EXE_bridgewatch")),
-        quote(&config.display().to_string())
-    );
-    let answer = |reply: &[u8]| -> String {
+    let command_for = |args: &str| {
+        format!(
+            "{} --config {} {args}",
+            quote(env!("CARGO_BIN_EXE_bridgewatch")),
+            quote(&config.display().to_string())
+        )
+    };
+    let retry = command_for(&format!("retry {base}/acme/web/-/jobs/7"));
+    let answer_to = |command: &str, reply: &[u8]| -> String {
         let mut script = Command::new("script");
         if cfg!(target_os = "macos") {
-            script.args(["-q", "/dev/null", "sh", "-c", &command]);
+            script.args(["-q", "/dev/null", "sh", "-c", command]);
         } else {
-            script.args(["-q", "-e", "-c", &command, "/dev/null"]);
+            script.args(["-q", "-e", "-c", command, "/dev/null"]);
         }
         let mut child = script
             .env("BW_TEST_LOOPBACK_TOKEN", "glpat-LOOPBACK")
@@ -2613,13 +2616,18 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
         drop(stdin);
         String::from_utf8_lossy(&said).into_owned()
     };
-    let said = answer(b"n\n");
+    let said = answer_to(&retry, b"n\n");
+    assert!(said.contains("nothing sent"), "{said}");
+    // A pipeline's cancel asks the same way, and a no sends nothing either.
+    let cancel = command_for(&format!("cancel {base}/acme/web/-/pipelines/9"));
+    let said = answer_to(&cancel, b"n\n");
+    assert!(said.contains("Cancel pipeline 9"), "{said}");
     assert!(said.contains("nothing sent"), "{said}");
     assert!(
         seen.lock().unwrap().is_empty(),
         "a declined write sends nothing"
     );
-    let said = answer(b"y\n");
+    let said = answer_to(&retry, b"y\n");
     assert!(said.contains("retried job 7"), "{said}");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
