@@ -99,6 +99,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "bridgewatch.expandAll",
+        "title": "Expand All",
+        "category": "Bridgewatch",
+        "icon": "$(expand-all)"
+      },
+      {
         "command": "bridgewatch.openLog",
         "title": "Open Log",
         "category": "Bridgewatch",
@@ -127,6 +133,11 @@
           "command": "bridgewatch.restart",
           "when": "view == bridgewatch.watches",
           "group": "navigation@2"
+        },
+        {
+          "command": "bridgewatch.expandAll",
+          "when": "view == bridgewatch.watches",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -152,6 +163,10 @@
         },
         {
           "command": "bridgewatch.restart",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.expandAll",
           "when": "!isWindows"
         },
         {

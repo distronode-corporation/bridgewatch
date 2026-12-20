@@ -113,7 +113,12 @@ function fresh() {
     output: [] as { level: string; text: string }[],
     outputShown: 0,
     statusBar: null as null | { text: string; tooltip: string; backgroundColor?: ThemeColor; command?: string; shown: boolean; name?: string },
-    treeViews: [] as { id: string; provider: { getChildren(n?: unknown): unknown[]; getTreeItem(n: unknown): TreeItem; onDidChangeTreeData: (fn: Listener<unknown>) => Disposable } }[],
+    treeViews: [] as {
+      id: string;
+      provider: { getChildren(n?: unknown): unknown[]; getTreeItem(n: unknown): TreeItem; getParent?(n: unknown): unknown; onDidChangeTreeData: (fn: Listener<unknown>) => Disposable };
+      /** Every `reveal` call, in order. */
+      reveals: { node: unknown; options: { expand?: boolean | number; select?: boolean; focus?: boolean } }[];
+    }[],
     trusted: true,
     folders: [] as Folder[],
     activeFile: null as Uri | null,
@@ -161,10 +166,19 @@ export const window = {
     fake.state.statusBar = item;
     return item;
   },
-  createTreeView(id: string, options: { treeDataProvider: ReturnType<typeof fresh>["treeViews"][number]["provider"] }) {
+  createTreeView(id: string, options: { treeDataProvider: ReturnType<typeof fresh>["treeViews"][number]["provider"]; showCollapseAll?: boolean }) {
     if (!VIEW_IDS.has(id)) throw new Error(`no view ${id} is contributed`);
-    fake.state.treeViews.push({ id, provider: options.treeDataProvider });
-    return { dispose: () => void (fake.state.disposed += 1) };
+    const view = { id, provider: options.treeDataProvider, reveals: [] as ReturnType<typeof fresh>["treeViews"][number]["reveals"] };
+    fake.state.treeViews.push(view);
+    return {
+      // The real reveal needs getParent to find the node's path, and rejects without it.
+      reveal(node: unknown, opts: ReturnType<typeof fresh>["treeViews"][number]["reveals"][number]["options"] = {}) {
+        if (typeof view.provider.getParent !== "function") return Promise.reject(new Error("TreeDataProvider must implement getParent"));
+        view.reveals.push({ node, options: opts });
+        return Promise.resolve();
+      },
+      dispose: () => void (fake.state.disposed += 1),
+    };
   },
   showInformationMessage: message("info"),
   showWarningMessage: message("warning"),

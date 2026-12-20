@@ -238,6 +238,7 @@ class Controller {
       tree,
       vscode.commands.registerCommand("bridgewatch.showWatches", () => vscode.commands.executeCommand("bridgewatch.watches.focus")),
       vscode.commands.registerCommand("bridgewatch.restart", () => this.restart()),
+      vscode.commands.registerCommand("bridgewatch.expandAll", () => this.provider.expandAll(tree)),
       vscode.commands.registerCommand("bridgewatch.showOutput", () => this.output.show()),
       vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null)),
       vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting)),

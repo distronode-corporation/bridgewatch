@@ -8,7 +8,7 @@
 // vscode adapter in view.ts only turns these into TreeItems.
 
 import { type BridgeView, type JobView, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
-import { LOOKS, age, bridgeState, verdictWords } from "./status";
+import { LOOKS, age, bridgeState, formatDuration, jobSeconds, verdictWords } from "./status";
 
 export type Node = {
   /** Stable across snapshots, so the view keeps what is expanded. */
@@ -35,13 +35,16 @@ function context(kind: string, url: string | null, jobUrl: string | null): strin
   return [kind, url === null ? "" : "link", jobUrl === null ? "" : "log"].filter((w) => w !== "").join(" ");
 }
 
-function jobNode(parent: string, j: JobView): Node {
+function jobNode(parent: string, j: JobView, now: number): Node {
   const look = LOOKS.failed;
+  const secs = jobSeconds(j, now);
+  const ran = secs === null ? "" : formatDuration(secs);
   return {
     id: `${parent}/job:${j.id}`,
     label: j.name,
-    description: j.failure ?? j.status,
-    tooltip: [j.name, j.stage === null ? "" : `stage ${j.stage}`, j.failure ?? `status ${j.status}`].filter((l) => l !== "").join("\n"),
+    // The time first: it is short, and the failing line after it may be cut off.
+    description: [ran, j.failure ?? j.status].filter((l) => l !== "").join(" · "),
+    tooltip: [j.name, j.stage === null ? "" : `stage ${j.stage}`, j.failure ?? `status ${j.status}`, ran === "" ? "" : `ran ${ran}`].filter((l) => l !== "").join("\n"),
     icon: { id: look.icon, color: look.color },
     children: [],
     expanded: false,
@@ -51,15 +54,20 @@ function jobNode(parent: string, j: JobView): Node {
   };
 }
 
-function failedJobs(parent: string, jobs: JobView[]): Node[] {
-  return jobs.filter((j) => j.class === "blocking_failure").map((j) => jobNode(parent, j));
+function failedJobs(parent: string, jobs: JobView[], now: number): Node[] {
+  return jobs.filter((j) => j.class === "blocking_failure").map((j) => jobNode(parent, j, now));
 }
 
-function bridgeNode(parent: string, b: BridgeView, index: number): Node {
+/** A bridge with a blocking failure in it, at any depth: it opens with its pipeline, so the failure shows. */
+function holdsFailure(b: BridgeView): boolean {
+  return b.jobs.some((j) => j.class === "blocking_failure") || b.bridges.some(holdsFailure);
+}
+
+function bridgeNode(parent: string, b: BridgeView, index: number, now: number): Node {
   const id = `${parent}/bridge:${index}:${b.name}`;
   const look = LOOKS[bridgeState(b.verdict)];
   const named = b.verdict_jobs.length === 0 ? "" : `: ${b.verdict_jobs.join(", ")}`;
-  const children = [...b.bridges.map((c, i) => bridgeNode(id, c, i)), ...failedJobs(id, b.jobs)];
+  const children = [...b.bridges.map((c, i) => bridgeNode(id, c, i, now)), ...failedJobs(id, b.jobs, now)];
   const url = b.child_url ?? b.web_url;
   return {
     id,
@@ -68,23 +76,33 @@ function bridgeNode(parent: string, b: BridgeView, index: number): Node {
     tooltip: `${b.name}: ${verdictWords(b.verdict)}${named}`,
     icon: { id: look.icon, color: look.color },
     children,
-    expanded: false,
+    expanded: holdsFailure(b),
     url,
     jobUrl: null,
     contextValue: context("bridge", url, null),
   };
 }
 
-export function pipelineNode(watchId: string, p: PipelineView, now: number): Node {
+/** How a pipeline row is drawn within its watch. */
+export type RowOptions = {
+  /** The watch's newest pipeline: the one row that opens by itself. */
+  newest: boolean;
+  /** False when every row of the watch is on the same branch, which the watch's tooltip names instead. */
+  showRef: boolean;
+};
+
+export function pipelineNode(watchId: string, p: PipelineView, now: number, opts: RowOptions = { newest: false, showRef: true }): Node {
   const id = `watch:${watchId}/pipeline:${p.id}`;
   const look = LOOKS[p.state];
   const when = age(p.created_at, now);
-  const children = [...failedJobs(id, p.parent_jobs), ...p.bridges.map((b, i) => bridgeNode(id, b, i))];
+  const children = [...failedJobs(id, p.parent_jobs, now), ...p.bridges.map((b, i) => bridgeNode(id, b, i, now))];
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
   return {
     id,
     label: `${number} ${p.sha7}${p.title === null ? "" : ` ${p.title}`}`,
-    description: [p.ref, p.source, when].filter((x): x is string => x !== null && x !== "").join(" · "),
+    // Age first, then what started it: a narrow side bar cuts the end off, and the
+    // branch is the least news when the watch pins one (then it is left out).
+    description: [when, p.source, opts.showRef ? p.ref : null].filter((x): x is string => x !== null && x !== "").join(" · "),
     tooltip: [
       `${look.words} (deploy: ${p.deploy})`,
       `commit ${p.sha}`,
@@ -97,7 +115,7 @@ export function pipelineNode(watchId: string, p: PipelineView, now: number): Nod
       .join("\n"),
     icon: { id: look.icon, color: look.color },
     children,
-    expanded: false,
+    expanded: opts.newest,
     url: p.web_url,
     jobUrl: null,
     contextValue: context("pipeline", p.web_url, null),
@@ -122,13 +140,16 @@ function errorNode(id: string, error: string): Node {
 export function watchNode(w: WatchView, now: number): Node {
   const state = rowState(w) ?? "unknown";
   const look = LOOKS[state];
-  const rows = [...w.rows].sort((a, b) => b.id - a.id).map((r) => pipelineNode(w.id, r, now));
+  const refs = new Set(w.rows.map((r) => r.ref));
+  const oneRef = refs.size === 1 ? [...refs][0] : null;
+  const sorted = [...w.rows].sort((a, b) => b.id - a.id);
+  const rows = sorted.map((r, i) => pipelineNode(w.id, r, now, { newest: i === 0, showRef: oneRef === null }));
   const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
     label: w.id,
     description: `${look.words}${w.role === "primary" ? "" : " (secondary)"}`,
-    tooltip: `${w.id}, a ${w.role} watch: ${look.words}${w.error === null ? "" : `\n${w.error}`}`,
+    tooltip: [`${w.id}, a ${w.role} watch: ${look.words}`, oneRef === null ? "" : `every pipeline here is on ${oneRef}`, w.error ?? ""].filter((l) => l !== "").join("\n"),
     icon: { id: look.icon, color: look.color },
     children,
     expanded: w.role === "primary",

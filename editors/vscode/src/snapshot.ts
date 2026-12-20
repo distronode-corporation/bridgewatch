@@ -30,6 +30,11 @@ export type JobView = {
   status: string;
   stage: string | null;
   web_url: string | null;
+  /** When the job started and finished (RFC 3339), null for one that has not. */
+  started_at: string | null;
+  finished_at: string | null;
+  /** Seconds the job ran, as the provider reported it; null for a job that never started. */
+  duration: number | null;
   /** The first failing line of a failed job, or null. */
   failure: string | null;
 };
@@ -134,6 +139,14 @@ function number(o: Json, key: string, what: string): number {
   return v;
 }
 
+/** A measured quantity (seconds): any finite number, at least 0, or absent. */
+function optSeconds(o: Json, key: string, what: string): number | null {
+  const v = o[key];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new ShapeError(`${what}.${key} is not a number of seconds`);
+  return v;
+}
+
 function optNumber(o: Json, key: string, what: string): number | null {
   const v = o[key];
   if (v === undefined || v === null) return null;
@@ -176,6 +189,9 @@ function job(v: unknown, what: string): JobView {
     status: string(o, "status", what),
     stage: optString(o, "stage", what),
     web_url: optString(o, "web_url", what),
+    started_at: optString(o, "started_at", what),
+    finished_at: optString(o, "finished_at", what),
+    duration: optSeconds(o, "duration", what),
     failure: optString(o, "failure", what),
   };
 }

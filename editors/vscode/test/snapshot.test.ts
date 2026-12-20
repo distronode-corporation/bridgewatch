@@ -73,6 +73,10 @@ describe("snapshot", () => {
     expect(() => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [job({ class: 3 })] }] }))).toThrow(
       "rows[0].bridges[0].jobs[0].class is not a string",
     );
+    for (const duration of ["12", -1, Number.POSITIVE_INFINITY]) {
+      expect(() => snapshot(bad({ parent_jobs: [job({ duration })] }))).toThrow("rows[0].parent_jobs[0].duration is not a number of seconds");
+    }
+    expect(snapshot(bad({ parent_jobs: [job({ duration: 1.5, started_at: "s", finished_at: "f" })] })).watches[0].rows[0].parent_jobs[0]).toMatchObject({ duration: 1.5, started_at: "s", finished_at: "f" });
   });
 
   it("reads optional fields as null and a missing nested bridge list as empty", () => {

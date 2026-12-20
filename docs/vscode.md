@@ -45,11 +45,16 @@ the CLI computes across them, and the tooltip lists each. Click it to open the W
 
 The view lists each watch, its pipelines newest first, and under each pipeline the failed
 jobs of the parent pipeline and then every bridge with its child pipeline. A pipeline shows
-its branch, what started it (push, schedule, merge request) and its age; hover for the full
-commit and the failures. Primary watches open expanded, secondary ones closed. Clicking a
-failed job opens the end of its log in an editor tab, and clicking a bridge with nothing
-under it opens its pipeline in the browser. **Open Log** and **Open in Browser** are also in
-the context menu of the rows they apply to.
+its age and what started it (push, schedule, merge request), then its branch, which is left
+out when every pipeline of the watch is on the same one (the watch's tooltip names it
+instead); hover for the full commit and the failures. A job shows how long it ran first, so
+a narrow side bar cuts off the end of its failing line rather than the time. Primary
+watches open expanded, secondary ones closed, and within a watch only the newest pipeline
+opens by itself, with any bridge that holds a failure; **Expand All** on the view's title
+bar opens everything, and **Collapse All** closes it again. Clicking a failed job opens
+the end of its log in an editor tab, and clicking a bridge with nothing under it opens its
+pipeline in the browser. **Open Log** and **Open in Browser** are also in the context menu
+of the rows they apply to.
 
 ## Notifications
 

@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ICON_STATES, snapshot } from "../src/snapshot";
-import { LOOKS, STARTING, age, bridgeState, problemStatusBar, statusBar, verdictWords } from "../src/status";
+import { LOOKS, STARTING, age, bridgeState, formatDuration, jobSeconds, problemStatusBar, statusBar, verdictWords } from "../src/status";
 import { recorded, row } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -35,6 +35,27 @@ describe("looks", () => {
     expect(age("2026-12-16T09:00:00Z", NOW)).toBe("3h ago");
     expect(age("2026-12-14T13:00:00Z", NOW)).toBe("47h ago");
     expect(age("2026-12-13T12:00:00Z", NOW)).toBe("3d ago");
+  });
+});
+
+describe("durations", () => {
+  it("words a time as the popover does", () => {
+    expect([0, 42.9, 60, 187, 3599, 3600, 3725].map(formatDuration)).toEqual(["0s", "42s", "1m 00s", "3m 07s", "59m 59s", "1h 00m", "1h 02m"]);
+    expect(formatDuration(-3)).toBe("0s");
+  });
+
+  it("times a running job from its start, a finished one from its duration or its two times, and not one that never ran", () => {
+    const j = { class: "passed", started_at: null, finished_at: null, duration: null } as const;
+    expect(jobSeconds({ ...j, class: "live", started_at: "2026-12-16T11:59:00Z" }, NOW)).toBe(60);
+    // A clock a little behind the provider's reads 0, not a negative time.
+    expect(jobSeconds({ ...j, class: "live", started_at: "2026-12-16T12:00:05Z" }, NOW)).toBe(0);
+    // Live with no start (pending): the provider's figure, if any.
+    expect(jobSeconds({ ...j, class: "live", duration: 3 }, NOW)).toBe(3);
+    expect(jobSeconds({ ...j, duration: 12.5 }, NOW)).toBe(12.5);
+    expect(jobSeconds({ ...j, started_at: "2026-12-16T11:00:00Z", finished_at: "2026-12-16T11:01:30Z" }, NOW)).toBe(90);
+    expect(jobSeconds({ ...j, started_at: "2026-12-16T11:02:00Z", finished_at: "2026-12-16T11:01:30Z" }, NOW)).toBe(0);
+    expect(jobSeconds({ ...j, started_at: "2026-12-16T11:00:00Z" }, NOW)).toBeNull();
+    expect(jobSeconds(j, NOW)).toBeNull();
   });
 });
 

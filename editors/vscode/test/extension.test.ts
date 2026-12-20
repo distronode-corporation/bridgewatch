@@ -186,7 +186,7 @@ describe("activation", () => {
     expect(watchItem.collapsibleState).toBe(TreeItemCollapsibleState.Expanded);
     const [pipelineNode] = provider.getChildren(roots()[0]) as Node[];
     const pipelineItem = provider.getTreeItem(pipelineNode) as TreeItem;
-    expect([pipelineItem.label, pipelineItem.description, pipelineItem.collapsibleState, pipelineItem.command]).toEqual(["#13072 ca41ab2", "main · push · 90d ago", TreeItemCollapsibleState.Collapsed, undefined]);
+    expect([pipelineItem.label, pipelineItem.description, pipelineItem.collapsibleState, pipelineItem.command]).toEqual(["#13072 ca41ab2", "90d ago · push", TreeItemCollapsibleState.Expanded, undefined]);
     expect(provider.getTreeItem(roots()[1]).collapsibleState).toBe(TreeItemCollapsibleState.None);
     await fake.state.commands.get("bridgewatch.showWatches")!();
     expect(fake.state.executed.map((e) => e.id)).toContain("bridgewatch.watches.focus");
@@ -207,6 +207,15 @@ describe("activation", () => {
     expect(provider.getTreeItem(p).iconPath).toMatchObject({ id: "error", color: { id: "testing.iconFailed" } });
     expect(provider.getTreeItem({ ...p, icon: { id: "sync~spin", color: null } }).iconPath).toMatchObject({ id: "sync~spin", color: undefined });
     expect(fake.state.statusBar!.backgroundColor).toEqual(new ThemeColor("statusBarItem.errorBackground"));
+  });
+
+  it("expands the whole view from its title bar", async () => {
+    await start({ watch: { stdout: [`${DWF_LINE}\n`], hang: true } });
+    await until(() => roots().length === 3, 5000, "the view");
+    await fake.state.commands.get("bridgewatch.expandAll")!();
+    const reveals = fake.state.treeViews[0].reveals;
+    expect(reveals[0]).toEqual({ node: roots()[0], options: { expand: 3, select: false, focus: false } });
+    expect(reveals.at(-1)).toEqual({ node: roots()[0], options: { select: false, focus: false } });
   });
 
   it("stops the CLI on deactivate and through the context's subscription", async () => {
