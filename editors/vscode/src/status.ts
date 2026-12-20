@@ -30,6 +30,43 @@ export const LOOKS: Record<IconState, Look> = {
   unknown: { icon: "question", color: "disabledForeground", words: "no verdict", background: null },
 };
 
+/** Statuses of a job that has not started, so it has no log to read. */
+const NOT_STARTED = new Set(["created", "pending", "waiting_for_resource", "preparing", "manual", "scheduled", "skipped", "canceled", "queued", "waiting"]);
+
+/** Whether a job has run (or is running), and so has a log: it has a start time, or a status that says it got going. */
+export function jobRan(j: Pick<JobView, "status" | "started_at">): boolean {
+  return j.started_at !== null || !NOT_STARTED.has(j.status);
+}
+
+/**
+ * A job's look by its class (`JobClass`), in the style of GitLab Workflow's job rows:
+ * one codicon, colour and status words per class, the not-built ones told apart by
+ * their status.
+ */
+export function jobLook(j: Pick<JobView, "class" | "status">): Look {
+  const words = j.status.replaceAll("_", " ");
+  const look = (icon: string, color: string | null, w: string): Look => ({ icon, color, words: w, background: null });
+  switch (j.class) {
+    case "passed":
+      return look("pass", "testing.iconPassed", "passed");
+    case "live":
+      return look("sync~spin", null, words);
+    case "blocking_failure":
+      return look("error", "testing.iconFailed", "failed");
+    case "warning_failure":
+      return look("warning", "list.warningForeground", "failed, allowed to fail");
+    case "gate":
+      return look("debug-pause", "list.warningForeground", "manual");
+    case "not_built":
+      return look(j.status === "skipped" ? "debug-step-over" : "circle-slash", "disabledForeground", words);
+    default:
+      return look("question", "disabledForeground", words);
+  }
+}
+
+/** Job classes from the most to the least news: a stage takes the look of its first. */
+export const JOB_SEVERITY = ["blocking_failure", "live", "gate", "warning_failure", "unknown", "passed", "not_built"] as const;
+
 /** A bridge's verdict word (`BridgeVerdict`), as an icon state for its look. */
 export function bridgeState(verdict: string): IconState {
   switch (verdict) {

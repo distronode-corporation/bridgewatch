@@ -53,7 +53,29 @@ describe("buildTree", () => {
     const failed = find(android.children, "verify:android");
     expect(failed.contextValue).toBe("job link log");
     expect(failed.jobUrl).toBe(failed.url);
-    expect(failed.id).toBe(`${android.id}/job:${(failed.id.split("/job:")[1])}`);
+    expect(failed.job).toEqual({ name: "verify:android", ran: true });
+    expect(failed.description).toBe("13m 08s · script failure");
+    // Every job, grouped by stage; the stage holding the failure opens, failure first.
+    const verify = android.children[0];
+    expect([verify.label, verify.description, verify.icon.id, verify.expanded, verify.contextValue]).toEqual(["verify", "failed · 3 jobs", "error", true, "stage"]);
+    expect(verify.tooltip).toBe("stage verify: 1 failed, 1 skipped, 1 manual");
+    expect(verify.children.map((n) => [n.label, n.icon.id, n.description])).toEqual([
+      ["verify:android", "error", "13m 08s · script failure"],
+      ["android:smoke", "debug-step-over", "skipped"],
+      ["publish:android_bundle", "debug-pause", "manual"],
+    ]);
+    expect(failed.id).toBe(`${verify.id}/job:16558670141`);
+    expect(verify.id).toBe(`${android.id}/stage:verify`);
+    expect(find(verify.children, "publish:android_bundle").job).toEqual({ name: "publish:android_bundle", ran: false });
+    // The parent's own jobs come first, stages in pipeline order, then the bridges.
+    expect(p.children.map((n) => n.label)).toEqual([".pre", "test", "scan-verify", "trigger:ios", "trigger:android", "trigger:voice_agent", "trigger:website"]);
+    expect(find(p.children, "trigger:voice_agent").children.map((n) => [n.label, n.icon.id])).toEqual([
+      ["verify", "pass"],
+      ["build", "pass"],
+      ["mirror", "pass"],
+      ["security", "pass"],
+      ["deploy", "circle-slash"],
+    ]);
   });
 
   it("lists a watch's error first, newest pipeline first, and failed parent jobs before bridges", () => {
@@ -100,16 +122,17 @@ describe("buildTree", () => {
     expect(old.tooltip).not.toContain("source");
     const newest = w.children[1];
     expect(newest.expanded).toBe(true);
-    expect(newest.children.map((n) => n.label)).toEqual(["lint", "trigger:x"]);
-    const lint = newest.children[0];
-    expect([lint.description, lint.contextValue, lint.tooltip]).toEqual(["a.ts:1: nope", "job", "lint\na.ts:1: nope"]);
-    const x = newest.children[1];
+    // A job with no stage is grouped last, after the stages.
+    expect(newest.children.map((n) => n.label)).toEqual(["test", "(no stage)", "trigger:x"]);
+    const lint = newest.children[1].children[0];
+    expect([lint.description, lint.contextValue, lint.tooltip]).toEqual(["a.ts:1: nope", "job", "lint\nfailed\na.ts:1: nope"]);
+    const x = newest.children[2];
     expect([x.description, x.contextValue, x.url]).toEqual(["running", "bridge", null]);
     // Open: the failure is a level further down.
     expect(x.expanded).toBe(true);
     const deeper = x.children[0];
     expect(deeper.description).toBe("awaiting gate: deploy");
-    expect(deeper.children[0]).toMatchObject({ label: "test", description: "failed", tooltip: "test\nstage test\nstatus failed" });
+    expect(deeper.children[0].children[0]).toMatchObject({ label: "test", description: "failed", tooltip: "test\nstage test\nfailed" });
   });
 
   it("names the branch on each row when the rows are on different branches", () => {
@@ -130,7 +153,7 @@ describe("buildTree", () => {
   });
 
   it("puts each job's time first: running from its start, finished from its duration or its two times", () => {
-    const failing = (over: Record<string, unknown>) => job({ class: "blocking_failure", status: "failed", failure: "boom", ...over });
+    const failing = (over: Record<string, unknown>) => job({ class: "blocking_failure", status: "failed", failure: "boom", stage: null, ...over });
     const [w] = buildTree(
       snapshot({
         icon_state: "failed",
@@ -161,10 +184,10 @@ describe("buildTree", () => {
       }),
       NOW,
     );
-    // A live job is not a blocking failure, so only the failed ones are listed here.
+    // No job has a stage, so the list is flat; the failures come first.
     const jobs = w.children[0].children;
-    expect(jobs.map((n) => n.description)).toEqual(["3m 07s · boom", "1h 02m · boom", "boom", "boom", "42s · boom"]);
-    expect(jobs[0].tooltip).toBe("test\nstage test\nboom\nran 3m 07s");
+    expect(jobs.map((n) => n.description)).toEqual(["3m 07s · boom", "1h 02m · boom", "boom", "boom", "42s · boom", "42s · running", "4s · pending"]);
+    expect(jobs[0].tooltip).toBe("test\nfailed\nboom\nran 3m 07s");
   });
 
   it("puts the time left on a row with an estimate, ticking between snapshots, and the usual time in its tooltip", () => {
@@ -189,6 +212,104 @@ describe("buildTree", () => {
     expect(ticks(one({ parent_jobs: [job({ class: "live", started_at: "2026-12-16T11:00:00Z" })] }))).toBe(true);
     expect(ticks(one({ bridges: [bridge([job({ class: "passed", started_at: "2026-12-16T11:00:00Z" }), job({ class: "live", started_at: "2026-12-16T11:00:00Z" })])] }))).toBe(true);
     expect(ticks(one({ bridges: [bridge([job()])] }))).toBe(false);
+  });
+
+  describe("the job list", () => {
+    const JOBS = [
+      job({ id: 1, name: "build", stage: "build", class: "passed", status: "success", duration: 61 }),
+      job({ id: 2, name: "lint", stage: "test", class: "warning_failure", status: "failed", allow_failure: true, failure: "3 warnings" }),
+      job({ id: 3, name: "unit", stage: "test", class: "live", status: "running", started_at: "2026-12-16T11:58:00Z" }),
+      job({ id: 4, name: "e2e", stage: "test", class: "blocking_failure", status: "failed", failure: "timed out" }),
+      job({ id: 5, name: "deploy", stage: "deploy", class: "gate", status: "manual", allow_failure: true }),
+      job({ id: 6, name: "smoke", stage: "deploy", class: "not_built", status: "skipped" }),
+      job({ id: 7, name: "notify", stage: "deploy", class: "not_built", status: "canceled" }),
+      job({ id: 8, name: "odd", stage: "deploy", class: "unknown", status: "waiting_for_callback" }),
+      job({ id: 9, name: "noise", stage: "deploy", class: "ignored", status: "failed" }),
+    ];
+    const tree = (mode: unknown, rowOver: Record<string, unknown> = {}) =>
+      buildTree(
+        snapshot({
+          icon_state: "failed",
+          watches: [{ id: "w", role: "primary", icon_state: "failed", jobs: mode, rows: [row({ state: "failed", parent_jobs: JOBS, ...rowOver })], error: null }],
+          errors: [],
+          last_poll: "x",
+        }),
+        NOW,
+      )[0].children[0];
+
+    it("under jobs = all lists every job but an ignored one, each with its own icon and words, by stage", () => {
+      const p = tree("all");
+      expect(p.children.map((n) => [n.label, n.icon.id, n.description, n.expanded])).toEqual([
+        ["build", "pass", "passed · 1 job", false],
+        ["test", "error", "failed · 3 jobs", true],
+        ["deploy", "debug-pause", "manual · 4 jobs", false],
+      ]);
+      const rows = p.children.flatMap((st) => st.children.map((n) => [n.label, n.icon.id, n.icon.color, n.description]));
+      expect(rows).toEqual([
+        ["build", "pass", "testing.iconPassed", "1m 01s · passed"],
+        ["e2e", "error", "testing.iconFailed", "timed out"],
+        ["lint", "warning", "list.warningForeground", "3 warnings"],
+        ["unit", "sync~spin", null, "2m 00s · running"],
+        ["deploy", "debug-pause", "list.warningForeground", "manual"],
+        ["smoke", "debug-step-over", "disabledForeground", "skipped"],
+        ["notify", "circle-slash", "disabledForeground", "canceled"],
+        ["odd", "question", "disabledForeground", "waiting for callback"],
+      ]);
+      const lint = p.children[1].children[1];
+      expect(lint.tooltip).toBe("lint\nstage test\nfailed, allowed to fail\n3 warnings");
+      expect(p.children[2].children[0].tooltip).toBe("deploy\nstage deploy\nmanual\nallowed to fail");
+      expect(p.children[2].tooltip).toBe("stage deploy: 1 manual, 1 skipped, 1 canceled, 1 waiting for callback");
+    });
+
+    it("under jobs = failures lists only the verdict's jobs, failures first, and a bridge only when it has news", () => {
+      const bridge = (name: string, verdict: string, jobs: unknown[], bridges: unknown[] = []) => ({ name, status: "x", verdict, verdict_jobs: [], jobs, bridges });
+      const p = tree("failures", {
+        bridges: [
+          bridge("quiet", "passed", [job({ id: 20 })]),
+          bridge("gated", "awaiting_gate", []),
+          bridge("holds", "passed", [], [bridge("inner", "failed", [])]),
+          bridge("warned", "passed", [job({ id: 21, class: "warning_failure", status: "failed" })]),
+        ],
+      });
+      expect(p.children.map((n) => [n.label, n.icon.id])).toEqual([
+        ["e2e", "error"],
+        ["lint", "warning"],
+        ["deploy", "debug-pause"],
+        ["gated", "debug-pause"],
+        ["holds", "pass"],
+        ["warned", "pass"],
+      ]);
+      // A bridge keeps its index among all of them, so hiding one moves no id.
+      expect(p.children.slice(3).map((n) => n.id.split("/").at(-1))).toEqual(["bridge:1:gated", "bridge:2:holds", "bridge:3:warned"]);
+      expect(p.children[4].children.map((n) => n.label)).toEqual(["inner"]);
+    });
+
+    it("puts jobs with no stage last whatever their ids, and ranks a class it does not know as unknown", () => {
+      const p = tree("all", {
+        parent_jobs: [
+          job({ id: 1, name: "first", stage: null }),
+          job({ id: 2, name: "b1", stage: "b", class: "a_class_from_a_newer_core", status: "odd" }),
+          job({ id: 3, name: "b2", stage: "b" }),
+          job({ id: 4, name: "a1", stage: "a", class: "not_built", status: "skipped" }),
+          job({ id: 5, name: "a2", stage: "a", class: "a_class_from_a_newer_core", status: "odd" }),
+          job({ id: 6, name: "late", stage: null }),
+        ],
+      });
+      expect(p.children.map((n) => [n.label, n.icon.id])).toEqual([
+        ["b", "question"],
+        ["a", "question"],
+        ["(no stage)", "pass"],
+      ]);
+    });
+
+    it("reads a mode it does not know as all, and keeps every node id across snapshots", () => {
+      const a = tree("a_mode_from_a_newer_core");
+      expect(a.children.map((n) => n.label)).toEqual(["build", "test", "deploy"]);
+      const ids = (n: Node): string[] => [n.id, ...n.children.flatMap(ids)];
+      const moved = tree("all", { parent_jobs: JOBS.map((j) => (j.class === "ignored" ? j : { ...j, class: "passed", status: "success" })) });
+      // The same ids (only the order moves, once nothing has failed): the view keeps what is open.
+      expect(ids(moved).sort()).toEqual(ids(tree("all")).sort());
+    });
   });
 
   it("lists the snapshot's own errors before the watches", () => {

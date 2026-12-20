@@ -51,18 +51,39 @@ view says the same. Between snapshots the time ticks from your clock every 15 se
 it goes away when the pipeline settles. Whether there is an estimate is the CLI's call, as
 in the tray app.
 
-The view lists each watch, its pipelines newest first, and under each pipeline the failed
-jobs of the parent pipeline and then every bridge with its child pipeline. A pipeline shows
+The view lists each watch, its pipelines newest first, and under each pipeline the jobs of
+the parent pipeline and then every bridge with its child pipeline's jobs. Which jobs follows
+the watch's `jobs` setting (`show.jobs`, else `ui.jobs`, see
+[Configuration](configuration.md#reference)), as in the tray app: with `all`, the default,
+every job except an ignored one, grouped by stage in pipeline order (on GitHub, which has
+no stages, as one list); with `failures`, only the verdict's jobs (blocking failures,
+failures allowed to fail, and manual gates), and only the bridges that have something to
+show. Each job has its own icon and words, as GitLab Workflow draws them:
+
+| Job | Icon | Words |
+|---|---|---|
+| passed | check | passed |
+| running or pending | spinner | the status, `running` or `pending` |
+| failed | error | its first failing line, or `failed` |
+| failed, allowed to fail | warning | its first failing line, or `failed, allowed to fail` |
+| manual | pause | manual |
+| skipped | step over | skipped |
+| canceled | slash | canceled |
+| a status this version does not know | question mark | the status |
+
+A stage takes the icon of its most pressing job (a failure, then a running job, then a
+manual one), and failed jobs come first within their stage. A pipeline shows
 its age and what started it (push, schedule, merge request), then its branch, which is left
 out when every pipeline of the watch is on the same one (the watch's tooltip names it
 instead); hover for the full commit and the failures. A job shows how long it ran first, so
 a narrow side bar cuts off the end of its failing line rather than the time. Primary
 watches open expanded, secondary ones closed, and within a watch only the newest pipeline
-opens by itself, with any bridge that holds a failure; **Expand All** on the view's title
-bar opens everything, and **Collapse All** closes it again. Clicking a failed job opens
-the end of its log in an editor tab, and clicking a bridge with nothing under it opens its
-pipeline in the browser. **Open Log** and **Open in Browser** are also in the context menu
-of the rows they apply to.
+opens by itself, with any bridge and stage that holds a failure; **Expand All** on the
+view's title bar opens everything, and **Collapse All** closes it again. Clicking a job
+opens the end of its log in an editor tab (a job that has not started says it has no log
+yet), and clicking a bridge with nothing under it opens its pipeline in the browser.
+**Open Log** and **Open in Browser** are also in the context menu of the rows they apply
+to.
 
 ## Notifications
 

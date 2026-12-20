@@ -274,7 +274,11 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.expandAll", () => this.provider.expandAll(tree)),
       vscode.commands.registerCommand("bridgewatch.showOutput", () => this.output.show()),
       vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null)),
-      vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting)),
+      vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => {
+        // A job that never started has no log: say so rather than ask the provider.
+        if (node?.job?.ran === false) return vscode.window.showInformationMessage(`${node.job.name} has not run, so it has no log yet.`);
+        return this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting);
+      }),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
       vscode.commands.registerCommand("bridgewatch.pauseNotifications", () => this.pauseNotifications()),
       vscode.commands.registerCommand("bridgewatch.resumeNotifications", () => this.setPause(0)),

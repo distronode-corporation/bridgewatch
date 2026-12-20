@@ -239,8 +239,9 @@ describe("activation", () => {
     const provider = fake.state.treeViews[0].provider;
     const [p] = roots()[0].children;
     const bridge = p.children[0];
-    const failed = bridge.children[0];
+    const failed = bridge.children[0].children[0];
     expect(provider.getTreeItem(failed).command).toEqual({ command: "bridgewatch.openLog", title: "Open Log", arguments: [failed] });
+    expect(failed.label).toBe("test:unit");
     const leaf = { ...bridge, children: [], url: "https://gitlab.example/p/-/pipelines/43" };
     expect(provider.getTreeItem(leaf).command).toEqual({ command: "bridgewatch.openInBrowser", title: "Open in Browser", arguments: [leaf] });
     expect(provider.getTreeItem(p).iconPath).toMatchObject({ id: "error", color: { id: "testing.iconFailed" } });
@@ -716,8 +717,16 @@ describe("Open Log and Open in Browser", () => {
     expanded: false,
     url: null,
     jobUrl: null,
+    job: null,
     contextValue: "job",
     ...over,
+  });
+
+  it("says a job that never ran has no log, and runs nothing", async () => {
+    await start({ watch: { hang: true } });
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/5", job: { name: "deploy", ran: false } }));
+    expect(fake.state.messages).toEqual([{ severity: "info", text: "deploy has not run, so it has no log yet.", actions: [] }]);
+    expect(call("log")).toBeUndefined();
   });
 
   it("opens only web pages", async () => {

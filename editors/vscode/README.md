@@ -16,9 +16,13 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
 - **The verdict in the status bar.** The primary watch's verdict with its icon: deployed,
   passed with nothing to deploy, deployed with something failed, failed, running, waiting at
   a manual gate, canceled. Click it to open the Watches view.
-- **The Watches view.** Watches, then their pipelines, then each bridge and child pipeline,
-  with the branch, age, commit and what started it (push, schedule, merge request). Failed
-  jobs show their first failing line; click one to read the end of its log.
+- **The Watches view.** Watches, then their pipelines, then every job by stage and each
+  bridge and child pipeline, with the age, commit, branch and what started it (push,
+  schedule, merge request). Each job has its own icon (passed, running, failed, allowed to
+  fail, manual, skipped, canceled) and how long it ran; a failed one shows its first
+  failing line. Click a job to read the end of its log. The watch's `jobs = "failures"`
+  setting lists only the failures and gates, as in the tray. **Expand All** opens
+  everything.
 - **Notifications.** When a primary watch fails, a notification names the first failing
   line, with **Open Log** and **Open in Browser**. Set `bridgewatch.notifications` to `all`
   for deploys, recoveries and manual gates too, or `off`; **Bridgewatch: Pause

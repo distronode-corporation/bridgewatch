@@ -79,6 +79,10 @@ describe("snapshot", () => {
     expect(snapshot(bad({ eta: { typical_secs: 540, elapsed_secs: 300 } })).watches[0].rows[0].eta).toEqual({ typical_secs: 540, elapsed_secs: 300 });
     expect(snapshot(bad({ eta: null })).watches[0].rows[0].eta).toBeNull();
     expect(snapshot(bad({})).watches[0].rows[0].eta).toBeNull();
+    expect(() => snapshot(bad({ parent_jobs: [job({ allow_failure: undefined })] }))).toThrow("rows[0].parent_jobs[0].allow_failure is not a boolean");
+    const mode = (jobs: unknown) => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: null, jobs }] }).watches[0].jobs;
+    expect([mode(undefined), mode("all"), mode("failures"), mode("newer")]).toEqual(["all", "all", "failures", "all"]);
+    expect(() => mode(3)).toThrow("snapshot.watches[0].jobs is not a string");
     for (const duration of ["12", -1, Number.POSITIVE_INFINITY]) {
       expect(() => snapshot(bad({ parent_jobs: [job({ duration })] }))).toThrow("rows[0].parent_jobs[0].duration is not a number of seconds");
     }

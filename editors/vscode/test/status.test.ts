@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ICON_STATES, snapshot } from "../src/snapshot";
-import { LOOKS, STARTING, age, approxDuration, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, problemStatusBar, statusBar, verdictWords } from "../src/status";
+import { JOB_SEVERITY, LOOKS, STARTING, age, approxDuration, jobLook, jobRan, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, problemStatusBar, statusBar, verdictWords } from "../src/status";
 import { recorded, row } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -35,6 +35,31 @@ describe("looks", () => {
     expect(age("2026-12-16T09:00:00Z", NOW)).toBe("3h ago");
     expect(age("2026-12-14T13:00:00Z", NOW)).toBe("47h ago");
     expect(age("2026-12-13T12:00:00Z", NOW)).toBe("3d ago");
+  });
+});
+
+describe("jobs", () => {
+  it("has a look for every class, and ranks every class but ignored", () => {
+    const looks = ["passed", "live", "blocking_failure", "warning_failure", "gate", "not_built", "unknown", "new_class"].map((c) => jobLook({ class: c, status: c === "not_built" ? "canceled" : "in_progress" }));
+    expect(looks.map((l) => [l.icon, l.words])).toEqual([
+      ["pass", "passed"],
+      ["sync~spin", "in progress"],
+      ["error", "failed"],
+      ["warning", "failed, allowed to fail"],
+      ["debug-pause", "manual"],
+      ["circle-slash", "canceled"],
+      ["question", "in progress"],
+      ["question", "in progress"],
+    ]);
+    expect(jobLook({ class: "not_built", status: "skipped" }).icon).toBe("debug-step-over");
+    expect(JOB_SEVERITY).toHaveLength(7);
+  });
+
+  it("knows a job that never started from one that ran", () => {
+    expect(jobRan({ status: "manual", started_at: null })).toBe(false);
+    expect(jobRan({ status: "canceled", started_at: null })).toBe(false);
+    expect(jobRan({ status: "canceled", started_at: "2026-12-16T11:00:00Z" })).toBe(true);
+    expect(jobRan({ status: "failed", started_at: null })).toBe(true);
   });
 });
 

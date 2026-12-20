@@ -108,5 +108,5 @@ export function row(over: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 export function job(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return { id: 1, name: "test", class: "passed", status: "success", stage: "test", web_url: "https://gitlab.example/p/-/jobs/1", failure: null, ...over };
+  return { id: 1, name: "test", class: "passed", status: "success", allow_failure: false, stage: "test", web_url: "https://gitlab.example/p/-/jobs/1", started_at: null, finished_at: null, duration: null, failure: null, ...over };
 }

@@ -28,6 +28,8 @@ export type JobView = {
   /** `JobClass`: `passed`, `live`, `blocking_failure`, `warning_failure`, `gate`, ... */
   class: string;
   status: string;
+  /** Whether the provider tolerates a failure of this job. */
+  allow_failure: boolean;
   stage: string | null;
   web_url: string | null;
   /** When the job started and finished (RFC 3339), null for one that has not. */
@@ -83,7 +85,12 @@ export type WatchView = {
   icon_state: IconState | null;
   rows: PipelineView[];
   error: string | null;
+  /** Which jobs to draw (`show.jobs`, else `ui.jobs`, resolved by the core): every one, or only the verdict's. */
+  jobs: JobsMode;
 };
+
+/** `JobsMode` in the core. Every job is in the rows either way; this says which to draw. */
+export type JobsMode = "all" | "failures";
 
 export type Snapshot = {
   icon_state: IconState;
@@ -192,6 +199,7 @@ function job(v: unknown, what: string): JobView {
     name: string(o, "name", what),
     class: string(o, "class", what),
     status: string(o, "status", what),
+    allow_failure: bool(o, "allow_failure", what),
     stage: optString(o, "stage", what),
     web_url: optString(o, "web_url", what),
     started_at: optString(o, "started_at", what),
@@ -250,6 +258,12 @@ function role(v: unknown, what: string): "primary" | "secondary" {
   return v;
 }
 
+/** Absent (`#[serde(default)]`) reads as the core's default, `all`; a mode this build does not know draws everything too. */
+function jobsMode(o: Json, what: string): JobsMode {
+  if (o.jobs === undefined) return "all";
+  return string(o, "jobs", what) === "failures" ? "failures" : "all";
+}
+
 function watch(v: unknown, what: string): WatchView {
   const o = object(v, what);
   return {
@@ -258,6 +272,7 @@ function watch(v: unknown, what: string): WatchView {
     icon_state: o.icon_state === null || o.icon_state === undefined ? null : iconState(o.icon_state),
     rows: list(o, "rows", what, pipeline),
     error: optString(o, "error", what),
+    jobs: jobsMode(o, what),
   };
 }
 

@@ -8,7 +8,7 @@ import type { Node } from "../src/tree";
 import { WatchesProvider } from "../src/view";
 
 function node(id: string, children: Node[] = []): Node {
-  return { id, label: id, description: "", tooltip: "", icon: { id: "pass", color: null }, children, expanded: false, url: null, jobUrl: null, contextValue: "job" };
+  return { id, label: id, description: "", tooltip: "", icon: { id: "pass", color: null }, children, expanded: false, url: null, jobUrl: null, job: null, contextValue: "job" };
 }
 
 describe("WatchesProvider", () => {

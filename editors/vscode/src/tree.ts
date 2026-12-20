@@ -2,13 +2,34 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// The Watches view as plain data: watches, then each watch's pipelines (branch, age,
-// commit and source), then each pipeline's bridges, nested as deep as the CLI walked
-// them, with the blocking failures under the bridge (or parent) that holds them. The
-// vscode adapter in view.ts only turns these into TreeItems.
+// The Watches view as plain data: watches, then each watch's pipelines (age, source,
+// commit and branch), then each pipeline's jobs and bridges, nested as deep as the CLI
+// walked them. Which jobs are listed follows the watch's jobs mode, as in the tray: every
+// job (grouped by stage when the provider has stages) or only the verdict's failures and
+// gates. The vscode adapter in view.ts only turns these into TreeItems.
 
-import { type BridgeView, type JobView, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
-import { LOOKS, age, approxDuration, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, verdictWords } from "./status";
+import { type BridgeView, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
+import {
+  JOB_SEVERITY,
+  LOOKS,
+  age,
+  approxDuration,
+  bridgeState,
+  etaRemaining,
+  etaWords,
+  formatDuration,
+  jobLook,
+  jobRan,
+  jobSeconds,
+  verdictWords,
+} from "./status";
+
+/** What a job node's commands need beyond its URL. */
+export type JobRef = {
+  name: string;
+  /** False for a job that never started, whose Open Log says so instead of reading. */
+  ran: boolean;
+};
 
 export type Node = {
   /** Stable across snapshots, so the view keeps what is expanded. */
@@ -24,38 +45,119 @@ export type Node = {
   url: string | null;
   /** A job page URL, for Open Log. */
   jobUrl: string | null;
+  /** Set on a job node only. */
+  job: JobRef | null;
   /**
-   * Space-separated words the view's menus match: the kind (`watch`, `pipeline`, `bridge`,
-   * `job`, `error`), then `link` when it opens in the browser and `log` when it has a log.
+   * Space-separated words the view's menus match: the kind (`watch`, `pipeline`, `stage`,
+   * `bridge`, `job`, `error`), then `link` when it opens in the browser and `log` when it
+   * has a log.
    */
   contextValue: string;
 };
+
+/** What every node of one watch is drawn with. */
+type Ctx = { now: number; mode: JobsMode };
 
 function context(kind: string, url: string | null, jobUrl: string | null): string {
   return [kind, url === null ? "" : "link", jobUrl === null ? "" : "log"].filter((w) => w !== "").join(" ");
 }
 
-function jobNode(parent: string, j: JobView, now: number): Node {
-  const look = LOOKS.failed;
-  const secs = jobSeconds(j, now);
+/** The job classes a "failures" view keeps, as the tray's: failures, tolerated failures and gates. */
+const FAILURE_VIEW = new Set(["blocking_failure", "warning_failure", "gate"]);
+/** Bridge verdicts that are news even when no job in the child says so (the tray's rule). */
+const NOTABLE_BRIDGE = new Set(["failed", "dead", "passed_with_warnings", "awaiting_gate"]);
+/** Where a job the provider gave no stage is grouped. */
+export const NO_STAGE = "(no stage)";
+
+/** The jobs a mode lists: never an ignored one. */
+function shown(jobs: JobView[], mode: JobsMode): JobView[] {
+  return jobs.filter((j) => j.class !== "ignored" && (mode === "all" || FAILURE_VIEW.has(j.class)));
+}
+
+/** Blocking failures first, the rest in the order they came: the reason stays visible in a long list. */
+function failedFirst(jobs: JobView[]): JobView[] {
+  return [...jobs.filter((j) => j.class === "blocking_failure"), ...jobs.filter((j) => j.class !== "blocking_failure")];
+}
+
+function bridgeShown(b: BridgeView, mode: JobsMode): boolean {
+  return mode === "all" || NOTABLE_BRIDGE.has(b.verdict) || shown(b.jobs, mode).length > 0 || b.bridges.some((c) => bridgeShown(c, mode));
+}
+
+function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
+  const look = jobLook(j);
+  const secs = jobSeconds(j, ctx.now);
   const ran = secs === null ? "" : formatDuration(secs);
   return {
     id: `${parent}/job:${j.id}`,
     label: j.name,
     // The time first: it is short, and the failing line after it may be cut off.
-    description: [ran, j.failure ?? j.status].filter((l) => l !== "").join(" · "),
-    tooltip: [j.name, j.stage === null ? "" : `stage ${j.stage}`, j.failure ?? `status ${j.status}`, ran === "" ? "" : `ran ${ran}`].filter((l) => l !== "").join("\n"),
+    description: [ran, j.failure ?? look.words].filter((l) => l !== "").join(" · "),
+    tooltip: [
+      j.name,
+      j.stage === null ? "" : `stage ${j.stage}`,
+      look.words,
+      j.failure ?? "",
+      j.allow_failure && j.class !== "warning_failure" ? "allowed to fail" : "",
+      ran === "" ? "" : `ran ${ran}`,
+    ]
+      .filter((l) => l !== "")
+      .join("\n"),
     icon: { id: look.icon, color: look.color },
     children: [],
     expanded: false,
     url: j.web_url,
     jobUrl: j.web_url,
+    job: { name: j.name, ran: jobRan(j) },
     contextValue: context("job", j.web_url, j.web_url),
   };
 }
 
-function failedJobs(parent: string, jobs: JobView[], now: number): Node[] {
-  return jobs.filter((j) => j.class === "blocking_failure").map((j) => jobNode(parent, j, now));
+/** A stage takes the look of its most newsworthy job, as GitLab Workflow's stages do. */
+function stageNode(parent: string, name: string, jobs: JobView[], ctx: Ctx): Node {
+  const rank = (j: JobView): number => {
+    const i = (JOB_SEVERITY as readonly string[]).indexOf(j.class);
+    return i === -1 ? JOB_SEVERITY.indexOf("unknown") : i;
+  };
+  const worst = jobs.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+  const look = jobLook(worst);
+  const ordered = failedFirst(jobs);
+  const counts = new Map<string, number>();
+  for (const j of ordered) {
+    const w = jobLook(j).words;
+    counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  const id = `${parent}/stage:${name}`;
+  return {
+    id,
+    label: name,
+    description: `${look.words} · ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`,
+    tooltip: `stage ${name}: ${[...counts].map(([w, n]) => `${n} ${w}`).join(", ")}`,
+    icon: { id: look.icon, color: look.color },
+    children: ordered.map((j) => jobNode(id, j, ctx)),
+    expanded: jobs.some((j) => j.class === "blocking_failure"),
+    url: null,
+    jobUrl: null,
+    job: null,
+    contextValue: "stage",
+  };
+}
+
+/**
+ * The job nodes of one pipeline: in a "failures" view, or when the provider gave no job a
+ * stage (GitHub), a flat list; otherwise grouped by stage, stages in pipeline order (the
+ * lowest job id in each, as the popover orders them), jobs without one last.
+ */
+function jobNodes(parent: string, jobs: JobView[], ctx: Ctx): Node[] {
+  const list = shown(jobs, ctx.mode);
+  if (ctx.mode === "failures" || list.every((j) => j.stage === null)) return failedFirst(list).map((j) => jobNode(parent, j, ctx));
+  const groups = new Map<string, JobView[]>();
+  for (const j of list) {
+    const name = j.stage ?? NO_STAGE;
+    groups.set(name, [...(groups.get(name) ?? []), j]);
+  }
+  // There is one no-stage group at most, so its Infinity is never compared with itself.
+  const order = ([name, g]: [string, JobView[]]): number => (name === NO_STAGE ? Number.POSITIVE_INFINITY : Math.min(...g.map((j) => j.id)));
+  return [...groups].sort((a, b) => order(a) - order(b)).map(([name, g]) => stageNode(parent, name, g, ctx));
 }
 
 /** A bridge with a blocking failure in it, at any depth: it opens with its pipeline, so the failure shows. */
@@ -63,11 +165,16 @@ function holdsFailure(b: BridgeView): boolean {
   return b.jobs.some((j) => j.class === "blocking_failure") || b.bridges.some(holdsFailure);
 }
 
-function bridgeNode(parent: string, b: BridgeView, index: number, now: number): Node {
+/** The bridges a mode lists, each keeping its index among all of them so its id does not move. */
+function bridgeNodes(parent: string, bridges: BridgeView[], ctx: Ctx): Node[] {
+  return bridges.flatMap((b, i) => (bridgeShown(b, ctx.mode) ? [bridgeNode(parent, b, i, ctx)] : []));
+}
+
+function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Node {
   const id = `${parent}/bridge:${index}:${b.name}`;
   const look = LOOKS[bridgeState(b.verdict)];
   const named = b.verdict_jobs.length === 0 ? "" : `: ${b.verdict_jobs.join(", ")}`;
-  const children = [...b.bridges.map((c, i) => bridgeNode(id, c, i, now)), ...failedJobs(id, b.jobs, now)];
+  const children = [...bridgeNodes(id, b.bridges, ctx), ...jobNodes(id, b.jobs, ctx)];
   const url = b.child_url ?? b.web_url;
   return {
     id,
@@ -79,6 +186,7 @@ function bridgeNode(parent: string, b: BridgeView, index: number, now: number): 
     expanded: holdsFailure(b),
     url,
     jobUrl: null,
+    job: null,
     contextValue: context("bridge", url, null),
   };
 }
@@ -91,14 +199,17 @@ export type RowOptions = {
   showRef: boolean;
   /** When the snapshot arrived, so an estimate ticks between snapshots. */
   received: number;
+  /** The watch's jobs mode. */
+  mode: JobsMode;
 };
 
-export function pipelineNode(watchId: string, p: PipelineView, now: number, opts: RowOptions = { newest: false, showRef: true, received: now }): Node {
+export function pipelineNode(watchId: string, p: PipelineView, now: number, opts: RowOptions = { newest: false, showRef: true, received: now, mode: "all" }): Node {
   const id = `watch:${watchId}/pipeline:${p.id}`;
   const look = LOOKS[p.state];
   const when = age(p.created_at, now);
   const left = p.eta === null ? null : etaWords(etaRemaining(p.eta, now - opts.received));
-  const children = [...failedJobs(id, p.parent_jobs, now), ...p.bridges.map((b, i) => bridgeNode(id, b, i, now))];
+  const ctx = { now, mode: opts.mode };
+  const children = [...jobNodes(id, p.parent_jobs, ctx), ...bridgeNodes(id, p.bridges, ctx)];
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
   return {
     id,
@@ -122,6 +233,7 @@ export function pipelineNode(watchId: string, p: PipelineView, now: number, opts
     expanded: opts.newest,
     url: p.web_url,
     jobUrl: null,
+    job: null,
     contextValue: context("pipeline", p.web_url, null),
   };
 }
@@ -137,6 +249,7 @@ function errorNode(id: string, error: string): Node {
     expanded: false,
     url: null,
     jobUrl: null,
+    job: null,
     contextValue: "error",
   };
 }
@@ -147,7 +260,7 @@ export function watchNode(w: WatchView, now: number, received: number = now): No
   const refs = new Set(w.rows.map((r) => r.ref));
   const oneRef = refs.size === 1 ? [...refs][0] : null;
   const sorted = [...w.rows].sort((a, b) => b.id - a.id);
-  const rows = sorted.map((r, i) => pipelineNode(w.id, r, now, { newest: i === 0, showRef: oneRef === null, received }));
+  const rows = sorted.map((r, i) => pipelineNode(w.id, r, now, { newest: i === 0, showRef: oneRef === null, received, mode: w.jobs }));
   const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
@@ -159,6 +272,7 @@ export function watchNode(w: WatchView, now: number, received: number = now): No
     expanded: w.role === "primary",
     url: null,
     jobUrl: null,
+    job: null,
     contextValue: "watch",
   };
 }
