@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! A job's log tail, and the two writes (retry, play), against scripted
+//! A job's log tail, and the writes (a job's retry, play and cancel, a
+//! pipeline's cancel and retry of its failed jobs), against scripted
 //! transports only.
 //!
 //! ⛔ Nothing here reaches a network. Every answer is written from the
@@ -15,7 +16,7 @@ mod support;
 
 use std::sync::Arc;
 
-use bridgewatch_core::actions::{self, JobAction, JobTarget};
+use bridgewatch_core::actions::{self, JobAction, JobTarget, PipelineAction, PipelineTarget};
 use bridgewatch_core::client::http::Tail;
 use bridgewatch_core::client::log::{self as joblog, LOG_TAIL_LINES, MAX_LINE_CHARS};
 use bridgewatch_core::client::{
@@ -1077,4 +1078,228 @@ async fn a_github_refusal_without_a_message_says_which_status_refused() {
             "{error:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cancel, and a pipeline's cancel and retry
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cancel_and_the_pipeline_writes_are_refused_without_actions_before_anything_is_sent() {
+    for provider in [Provider::Gitlab, Provider::Github] {
+        let t = Arc::new(ScriptTransport::new());
+        let (client, ring) = client_over(provider, false, t.clone());
+        assert!(matches!(
+            client.cancel_job(&project(), 7).await,
+            Err(ClientError::ActionsDisabled)
+        ));
+        assert!(matches!(
+            client.cancel_pipeline(&project(), 5).await,
+            Err(ClientError::ActionsDisabled)
+        ));
+        assert!(matches!(
+            client.retry_pipeline(&project(), 5).await,
+            Err(ClientError::ActionsDisabled)
+        ));
+        assert!(
+            t.requests().is_empty(),
+            "{provider}: a request was sent, the read of a GitHub job's run included"
+        );
+        assert!(ring.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn gitlab_cancels_a_job_and_cancels_or_retries_a_pipeline_by_its_own_endpoints() {
+    let t = Arc::new(ScriptTransport::new());
+    t.reply("/jobs/7/cancel", 201, r#"{"id":7,"status":"canceled"}"#);
+    t.reply(
+        "/pipelines/5/cancel",
+        200,
+        r#"{"id":5,"status":"canceled"}"#,
+    );
+    t.reply("/pipelines/5/retry", 201, r#"{"id":5,"status":"pending"}"#);
+    t.reply(
+        "/pipelines/6/retry",
+        403,
+        r#"{"message":"403 Forbidden - Pipeline is not retryable"}"#,
+    );
+    let (client, _) = client_over(Provider::Gitlab, true, t.clone());
+
+    assert_eq!(
+        client.cancel_job(&project(), 7).await.unwrap().job_id,
+        Some(7)
+    );
+    client.cancel_pipeline(&project(), 5).await.unwrap();
+    client.retry_pipeline(&project(), 5).await.unwrap();
+    let refused = client.retry_pipeline(&project(), 6).await.unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::JobRefused { message, .. } if message.contains("not retryable")),
+        "{refused:?}"
+    );
+
+    let sent: Vec<(String, String)> = t
+        .requests()
+        .into_iter()
+        .map(|r| (r.method.to_string(), r.path))
+        .collect();
+    let base = "/projects/acme-corp%2Fmonorepo";
+    assert_eq!(
+        sent,
+        vec![
+            ("POST".to_string(), format!("{base}/jobs/7/cancel")),
+            ("POST".to_string(), format!("{base}/pipelines/5/cancel")),
+            ("POST".to_string(), format!("{base}/pipelines/5/retry")),
+            ("POST".to_string(), format!("{base}/pipelines/6/retry")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn github_cancels_a_jobs_run_and_cancels_or_reruns_the_failed_jobs_of_a_run() {
+    let t = Arc::new(ScriptTransport::new());
+    t.reply("/actions/jobs/42", 200, r#"{"id":42,"run_id":99}"#);
+    t.reply("/actions/runs/99/cancel", 202, "{}");
+    t.reply("/actions/runs/5/cancel", 202, "{}");
+    t.reply("/actions/runs/5/rerun-failed-jobs", 201, "");
+    t.reply("/actions/jobs/43", 404, r#"{"message":"Not Found"}"#);
+    t.reply(
+        "/actions/runs/6/cancel",
+        409,
+        r#"{"message":"Cannot cancel a workflow run that is completed."}"#,
+    );
+    let (client, _) = client_over(Provider::Github, true, t.clone());
+
+    let outcome = client.cancel_job(&project(), 42).await.unwrap();
+    assert_eq!(outcome.job_id, None, "a run is canceled, not a job");
+    client.cancel_pipeline(&project(), 5).await.unwrap();
+    client.retry_pipeline(&project(), 5).await.unwrap();
+    let missing = client.cancel_job(&project(), 43).await.unwrap_err();
+    assert!(
+        matches!(missing, ClientError::NotFound { .. }),
+        "{missing:?}"
+    );
+    let done = client.cancel_pipeline(&project(), 6).await.unwrap_err();
+    assert!(matches!(done, ClientError::JobRefused { .. }), "{done:?}");
+
+    let sent: Vec<(String, String)> = t
+        .requests()
+        .into_iter()
+        .map(|r| (r.method.to_string(), r.path))
+        .collect();
+    let base = "/repos/acme-corp/monorepo/actions";
+    assert_eq!(
+        sent,
+        vec![
+            ("GET".to_string(), format!("{base}/jobs/42")),
+            ("POST".to_string(), format!("{base}/runs/99/cancel")),
+            ("POST".to_string(), format!("{base}/runs/5/cancel")),
+            (
+                "POST".to_string(),
+                format!("{base}/runs/5/rerun-failed-jobs")
+            ),
+            ("GET".to_string(), format!("{base}/jobs/43")),
+            ("POST".to_string(), format!("{base}/runs/6/cancel")),
+        ],
+        "a job that cannot be read is not canceled"
+    );
+}
+
+#[test]
+fn a_pipeline_url_is_resolved_by_the_rules_a_job_url_is() {
+    let config = config_of(TWO_PROVIDERS);
+    let found = |url: &str| actions::locate_pipeline(&config, url, None);
+    assert_eq!(
+        found("https://gitlab.com/acme-corp/platform/monorepo/-/pipelines/2190#jobs").unwrap(),
+        PipelineTarget {
+            account: "gl".into(),
+            provider: Provider::Gitlab,
+            project: ProjectRef::Path("acme-corp/platform/monorepo".into()),
+            pipeline_id: 2190,
+        }
+    );
+    assert_eq!(
+        found("https://git.example.com/gitlab/acme-corp/monorepo/-/pipelines/9/failures")
+            .unwrap()
+            .account,
+        "self"
+    );
+    for url in [
+        "https://github.com/acme-corp/monorepo/actions/runs/36269522104",
+        "https://github.com/acme-corp/monorepo/actions/runs/36269522104/attempts/2",
+    ] {
+        let gh = found(url).unwrap();
+        assert_eq!(
+            (gh.account.as_str(), gh.provider, gh.pipeline_id),
+            ("gh", Provider::Github, 36269522104),
+            "{url}"
+        );
+    }
+    let err = |url: &str| found(url).unwrap_err().to_string();
+    for url in [
+        "https://gitlab.com/acme-corp/monorepo/-/jobs/1",
+        "https://gitlab.com/monorepo/-/pipelines/1",
+        "https://gitlab.com/acme-corp/monorepo/-/pipelines/x",
+        "https://github.com/acme-corp/monorepo/actions/runs/1/job/2",
+        "https://github.com/acme-corp/monorepo/actions/runs/1/attempts/x",
+        "https://github.com/acme-corp/monorepo/actions/runs/x",
+        "https://github.com/../monorepo/actions/runs/1",
+        "https://github.com/acme-corp/monorepo/pull/7",
+    ] {
+        assert!(
+            err(url).contains("not a pipeline's page"),
+            "{url}: {}",
+            err(url)
+        );
+    }
+    assert!(err("ftp://gitlab.com/a/b/-/pipelines/1").contains("http(s) URL of a pipeline's page"));
+    assert!(err("https://evil.example/a/b/-/pipelines/1").contains("any configured account"));
+}
+
+#[tokio::test]
+async fn perform_pipeline_goes_through_the_client_and_its_guard() {
+    let t = Arc::new(ScriptTransport::new());
+    t.reply("/pipelines/5/cancel", 200, "{}");
+    t.reply("/pipelines/5/retry", 201, "{}");
+    let target = PipelineTarget {
+        account: "gl".into(),
+        provider: Provider::Gitlab,
+        project: project(),
+        pipeline_id: 5,
+    };
+    let (off, _) = client_over(Provider::Gitlab, false, t.clone());
+    assert!(matches!(
+        actions::perform_pipeline(off.as_ref(), &target, PipelineAction::Cancel).await,
+        Err(ClientError::ActionsDisabled)
+    ));
+    assert!(t.requests().is_empty());
+    let (on, _) = client_over(Provider::Gitlab, true, t.clone());
+    for action in [PipelineAction::Cancel, PipelineAction::RetryFailed] {
+        actions::perform_pipeline(on.as_ref(), &target, action)
+            .await
+            .unwrap();
+    }
+    let job = JobTarget {
+        account: "gl".into(),
+        provider: Provider::Gitlab,
+        project: project(),
+        job_id: 7,
+    };
+    t.reply("/jobs/7/cancel", 201, r#"{"id":7}"#);
+    assert_eq!(
+        actions::perform(on.as_ref(), &job, JobAction::Cancel)
+            .await
+            .unwrap()
+            .job_id,
+        Some(7)
+    );
+    assert_eq!(t.requests().len(), 3);
+    assert_eq!(
+        [
+            JobAction::Cancel.as_str(),
+            PipelineAction::Cancel.as_str(),
+            PipelineAction::RetryFailed.as_str()
+        ],
+        ["cancel", "cancel", "retry_failed"]
+    );
 }

@@ -478,23 +478,74 @@ impl GitLabClient {
         self.job_action(project, job_id, "play").await
     }
 
+    /// `POST /projects/{project}/jobs/{id}/cancel`. A WRITE; see
+    /// [`CiClient::cancel_job`].
+    pub async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError> {
+        self.job_action(project, job_id, "cancel").await
+    }
+
+    /// `POST /projects/{project}/pipelines/{id}/cancel`. A WRITE; see
+    /// [`CiClient::cancel_pipeline`].
+    pub async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        self.post(&format!(
+            "/projects/{}/pipelines/{pipeline_id}/cancel",
+            project.url_segment()
+        ))
+        .await
+        .map(drop)
+    }
+
+    /// `POST /projects/{project}/pipelines/{id}/retry`, which retries the
+    /// pipeline's failed and canceled jobs. A WRITE; see
+    /// [`CiClient::retry_pipeline`].
+    pub async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        self.post(&format!(
+            "/projects/{}/pipelines/{pipeline_id}/retry",
+            project.url_segment()
+        ))
+        .await
+        .map(drop)
+    }
+
     async fn job_action(
         &self,
         project: &ProjectRef,
         job_id: u64,
         verb: &str,
     ) -> Result<JobActionOutcome, ClientError> {
+        let body = self
+            .post(&format!(
+                "/projects/{}/jobs/{job_id}/{verb}",
+                project.url_segment()
+            ))
+            .await?;
+        Ok(JobActionOutcome::from_body(&body))
+    }
+
+    /// One write, and the body it was answered with.
+    async fn post(&self, path: &str) -> Result<String, ClientError> {
         // ⛔ Before anything is built, let alone sent.
         if !self.actions {
             return Err(ClientError::ActionsDisabled);
         }
-        let path = format!("/projects/{}/jobs/{job_id}/{verb}", project.url_segment());
-        let request = self.conn.request("POST", &path);
+        let request = self.conn.request("POST", path);
         let response = self
             .conn
-            .send(request, |r| write_status_error(r, &path))
+            .send(request, |r| write_status_error(r, path))
             .await?;
-        Ok(JobActionOutcome::from_body(&response.body))
+        Ok(response.body)
     }
 
     /// Follow `x-next-page` from `prefix` (which ends in `?` or `&`) for at
@@ -677,6 +728,30 @@ impl CiClient for GitLabClient {
         job_id: u64,
     ) -> Result<JobActionOutcome, ClientError> {
         GitLabClient::play_job(self, project, job_id).await
+    }
+
+    async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError> {
+        GitLabClient::cancel_job(self, project, job_id).await
+    }
+
+    async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        GitLabClient::cancel_pipeline(self, project, pipeline_id).await
+    }
+
+    async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        GitLabClient::retry_pipeline(self, project, pipeline_id).await
     }
 }
 

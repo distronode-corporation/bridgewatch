@@ -266,6 +266,33 @@ pub trait CiClient: Send + Sync + std::fmt::Debug {
         project: &ProjectRef,
         job_id: u64,
     ) -> Result<JobActionOutcome, ClientError>;
+
+    /// Stop one running or pending job: GitLab's job `cancel`. GitHub cancels
+    /// workflow runs, not jobs, so there it cancels the job's run. A WRITE,
+    /// guarded exactly as [`Self::retry_job`] is.
+    async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError>;
+
+    /// Stop a pipeline (a GitHub workflow run): GitLab's pipeline `cancel`,
+    /// GitHub's run `cancel`. That pipeline only, never a child behind one of
+    /// its bridges. A WRITE, guarded exactly as [`Self::retry_job`] is.
+    async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError>;
+
+    /// Run a pipeline's failed jobs again: GitLab's pipeline `retry`,
+    /// GitHub's `rerun-failed-jobs`. That pipeline only. A WRITE, guarded
+    /// exactly as [`Self::retry_job`] is.
+    async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError>;
 }
 
 /// Build the client an account's `provider` asks for.

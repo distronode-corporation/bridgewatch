@@ -2150,6 +2150,169 @@ fn retry_and_play_say_what_was_started_and_a_refusal_is_an_error() {
     );
 }
 
+#[test]
+fn cancel_and_retry_failed_refuse_in_order_before_any_token() {
+    let dir = TempDir::new("cancel-order");
+    let gitlab_pipeline = "https://gitlab.com/acme-corp/monorepo/-/pipelines/5";
+    let github_run = "https://github.com/acme-corp/monorepo/actions/runs/5";
+    let writes = [
+        vec!["cancel", GITLAB_JOB],
+        vec!["cancel", GITHUB_JOB],
+        vec!["cancel", gitlab_pipeline],
+        vec!["cancel", github_run],
+        vec!["retry", "--failed", gitlab_pipeline],
+        vec!["retry", "--failed", github_run],
+    ];
+    // No actions: a config error, whatever the URL.
+    let off = jobs_config(&dir, false);
+    for args in &writes {
+        let out = run(bin().arg("--config").arg(&off).args(args).arg("--yes"));
+        assert_eq!(code(&out), 78, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("actions = true"), "{}", stderr(&out));
+    }
+    let on = jobs_config(&dir, true);
+    for args in &writes {
+        // Nobody to ask and no --yes: a usage error.
+        let out = run(bin().arg("--config").arg(&on).args(args));
+        assert_eq!(code(&out), 64, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
+        // With --yes the next thing is the token, which is never set.
+        let out = run(bin().arg("--config").arg(&on).args(args).arg("--yes"));
+        assert_eq!(code(&out), 70, "{args:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("BRIDGEWATCH_TEST_TOKEN_NEVER_SET"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    // A job's page is not a pipeline's, and a page that is neither is refused.
+    for (args, expected) in [
+        (
+            vec!["retry", "--failed", "--yes", GITLAB_JOB],
+            "not a pipeline's page",
+        ),
+        (
+            vec![
+                "cancel",
+                "--yes",
+                "https://gitlab.com/acme-corp/monorepo/-/merge_requests/1",
+            ],
+            "not a job's page",
+        ),
+    ] {
+        let out = run(bin().arg("--config").arg(&on).args(&args));
+        assert_eq!(code(&out), 64, "{args:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains(expected),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+}
+
+#[test]
+fn cancel_and_retry_failed_say_what_was_done_on_gitlab() {
+    let (base, seen) = routed(vec![
+        (
+            "/jobs/7/cancel",
+            vec![ok(
+                r#"{"id":7,"status":"canceled","web_url":"https://gitlab.example/j/7"}"#,
+            )],
+        ),
+        ("/pipelines/5/cancel", vec![ok(r#"{"id":5}"#)]),
+        (
+            "/pipelines/5/retry",
+            vec![
+                ok(r#"{"id":5}"#),
+                (403, "", r#"{"message":"403 Forbidden"}"#.into()),
+            ],
+        ),
+    ]);
+    let dir = TempDir::new("loopback-cancel");
+    let config = loopback_config(&dir, &base, "");
+    let pipeline = format!("{base}/acme/web/-/pipelines/5");
+
+    let out =
+        run(against(&config, &dir).args(["cancel", "--yes", &format!("{base}/acme/web/-/jobs/7")]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        "canceled job 7: https://gitlab.example/j/7"
+    );
+
+    let out = run(against(&config, &dir).args(["cancel", "--yes", &pipeline]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim(), "canceled pipeline 5");
+
+    let out = run(against(&config, &dir).args(["retry", "--failed", "--yes", &pipeline]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        "retrying the failed jobs of pipeline 5"
+    );
+
+    let out = run(against(&config, &dir).args(["retry", "--failed", "--yes", &pipeline]));
+    assert_eq!(code(&out), 70, "{}", stderr(&out));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "POST /api/v4/projects/acme%2Fweb/jobs/7/cancel HTTP/1.1",
+            "POST /api/v4/projects/acme%2Fweb/pipelines/5/cancel HTTP/1.1",
+            "POST /api/v4/projects/acme%2Fweb/pipelines/5/retry HTTP/1.1",
+            "POST /api/v4/projects/acme%2Fweb/pipelines/5/retry HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
+fn cancel_on_github_cancels_the_jobs_run_and_retry_failed_reruns_a_run() {
+    let (base, seen) = routed(vec![
+        ("/actions/jobs/2 ", vec![ok(r#"{"id":2,"run_id":1}"#)]),
+        ("/actions/runs/1/cancel", vec![(202, "", "{}".into())]),
+        (
+            "/actions/runs/5/rerun-failed-jobs",
+            vec![(201, "", String::new())],
+        ),
+    ]);
+    let dir = TempDir::new("loopback-cancel-github");
+    let config = dir.write(
+        "config.toml",
+        &format!(
+            "[accounts.hub]\nprovider = \"github\"\nbase_url = \"{base}\"\napi_path = \"\"\nactions = true\n\
+             token = {{ env = \"BW_TEST_LOOPBACK_TOKEN\" }}\n\n\
+             [[watches]]\nid = \"w\"\naccount = \"hub\"\nproject = \"acme/web\"\nref = \"main\"\n"
+        ),
+    );
+
+    let out = run(against(&config, &dir).args([
+        "cancel",
+        "--yes",
+        &format!("{base}/acme/web/actions/runs/1/job/2"),
+    ]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim(), "canceled the workflow run of job 2");
+
+    let out = run(against(&config, &dir).args([
+        "retry",
+        "--failed",
+        "--yes",
+        &format!("{base}/acme/web/actions/runs/5/attempts/1"),
+    ]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        "retrying the failed jobs of workflow run 5"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "GET /repos/acme/web/actions/jobs/2 HTTP/1.1",
+            "POST /repos/acme/web/actions/runs/1/cancel HTTP/1.1",
+            "POST /repos/acme/web/actions/runs/5/rerun-failed-jobs HTTP/1.1",
+        ]
+    );
+}
+
 const LOOPBACK_PIPELINE: &str = r#"{"id":7,"iid":7,"project_id":1,"sha":"0123456789abcdef0123456789abcdef01234567","ref":"main","status":"failed","source":"push","web_url":"https://gitlab.example/p/7","created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:05:00Z"}"#;
 
 #[test]

@@ -49,6 +49,9 @@ bridgewatch log <job-url> [--account <name>] [--json] [--lines <n> | --all] [--s
 bridgewatch retry <job-url> [--account <name>] [--yes | -y]
 bridgewatch play <job-url> [--account <name>] [--yes | -y]
                                          # retry a job, or start a manual one (GitLab)
+bridgewatch cancel <job-url | pipeline-url> [--account <name>] [--yes | -y]
+bridgewatch retry --failed <pipeline-url> [--account <name>] [--yes | -y]
+                                         # cancel a job or a pipeline; retry a pipeline's failed jobs
 ```
 
 **`config validate --json`** prints `{"path", "ok", "problems"}` on stdout and nothing on
@@ -120,6 +123,18 @@ ask `Retry job ... ? [y/N]` on the terminal, and without a terminal refuse unles
 is given (exit 64). Answering no exits 1 and sends nothing. `play` on a GitHub account is
 a usage error.
 
+**`cancel`** and **`retry --failed`** are writes with the same rules. `cancel` takes a
+job's page URL or a pipeline's: `https://<host>/<group>/<project>/-/pipelines/<id>` on
+GitLab, `https://github.com/<owner>/<repo>/actions/runs/<run>` (with or without
+`/attempts/<n>`) on GitHub. GitLab cancels the one job. GitHub cancels workflow runs, not
+jobs, so `cancel` on a GitHub job's page cancels the job's whole run, and its question says
+so. `retry --failed` takes a pipeline's page URL and runs its failed jobs again: GitLab's
+pipeline retry (its failed and canceled jobs), GitHub's re-run of failed jobs (and the jobs
+that need them) as a new attempt. Both act on the pipeline named and nothing else: a child
+pipeline behind one of its bridges is not canceled or retried with it, so act on a child
+from its own URL. `retry` without `--failed` on a pipeline's page, or with it on a job's, is
+a usage error (64).
+
 `log` keeps the last 40 lines of the log's last 256 KiB. `--lines <n>` keeps the last
 `n` instead, reading 2 KiB of the log's end per line asked for (at least 256 KiB, at most
 4 MiB), and `--all` keeps every line of the last 4 MiB. Each log is read from its end only,
@@ -167,13 +182,13 @@ because a secondary watch must not be able to outvote a primary one.
 
 ```
   0   check/watch/wait: deployed or succeeded_no_deploy; any other command: success
-  1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play: answered no
+  1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play/cancel: answered no
   2   check/watch/wait: deployed_with_failure
   3   check/watch: running, parked_gate or canceled; wait: parked_gate or canceled, or interrupted
   4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, no pipeline after --no-pipeline-grace, or a refused request (401, 403, 404)
-  64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play with no terminal and no --yes
+  64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play/cancel with no terminal and no --yes
   70  any other error (token, fixture, recording, I/O, or a log or job request that failed)
-  78  the configuration is missing, unreadable or invalid, or retry/play on an account without actions = true
+  78  the configuration is missing, unreadable or invalid, or retry/play/cancel on an account without actions = true
   124 wait: --timeout ran out before the commit's pipeline had a verdict
 ```
 

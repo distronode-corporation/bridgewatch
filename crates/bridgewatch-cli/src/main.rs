@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use bridgewatch_core::actions::{self, JobAction, JobTarget};
+use bridgewatch_core::actions::{self, JobAction, JobTarget, PipelineAction, PipelineTarget};
 use bridgewatch_core::client::fixture::ScrubMode;
 use bridgewatch_core::client::{
     CiClient, ClientError, FixtureTransport, LogView, RequestRing, ReqwestTransport, Transport,
@@ -180,12 +180,19 @@ enum Command {
     /// (https://github.com/<owner>/<repo>/actions/runs/<run>/job/<id>), and
     /// is matched to a configured account by its host.
     Log(LogArgs),
-    /// Retry a failed or canceled job, from its page URL. A WRITE: the
-    /// account needs actions = true, and it asks first unless --yes.
-    Retry(JobActionArgs),
+    /// Retry a failed or canceled job, from its page URL; or, with --failed
+    /// and a pipeline's page URL, run that pipeline's failed jobs again. A
+    /// WRITE: the account needs actions = true, and it asks first unless --yes.
+    Retry(RetryArgs),
     /// Start a manual GitLab job, from its page URL. A WRITE: the account
     /// needs actions = true, and it asks first unless --yes.
     Play(JobActionArgs),
+    /// Cancel a running job, or a whole pipeline, from its page URL. On
+    /// GitHub a job's whole workflow run is canceled, since GitHub cancels
+    /// runs, not jobs. A pipeline's child pipelines are not touched: cancel
+    /// each from its own URL. A WRITE: the account needs actions = true, and
+    /// it asks first unless --yes.
+    Cancel(JobActionArgs),
     /// Print the config.toml the setup wizard would write, from flags.
     ///
     /// Non-interactive and offline: nothing is fetched, no token is read, and
@@ -329,8 +336,19 @@ struct LogArgs {
 }
 
 #[derive(Debug, Args)]
+struct RetryArgs {
+    #[command(flatten)]
+    target: JobActionArgs,
+    /// The URL is a pipeline's page: run its failed jobs again (GitLab's
+    /// pipeline retry, GitHub's re-run of failed jobs). That pipeline only,
+    /// never a child pipeline behind one of its bridges.
+    #[arg(long)]
+    failed: bool,
+}
+
+#[derive(Debug, Args)]
 struct JobActionArgs {
-    /// The job's page URL.
+    /// The job's page URL (or the pipeline's, for cancel and retry --failed).
     url: String,
     /// The account to use, when more than one is on the URL's host.
     #[arg(long)]
@@ -467,8 +485,12 @@ async fn run(cli: Cli) -> Outcome {
         Command::Init(args) => init(&config, *args, &SystemTokenProvider),
         Command::Auth { action } => auth_command(&config, action, &SystemTokenProvider).await,
         Command::Log(args) => job_log(&config, args).await,
-        Command::Retry(args) => job_action(&config, args, JobAction::Retry).await,
+        Command::Retry(args) if args.failed => {
+            pipeline_action(&config, args.target, PipelineAction::RetryFailed).await
+        }
+        Command::Retry(args) => job_action(&config, args.target, JobAction::Retry).await,
         Command::Play(args) => job_action(&config, args, JobAction::Play).await,
+        Command::Cancel(args) => cancel(&config, args).await,
     }
 }
 
@@ -489,10 +511,15 @@ fn job_client(
     config: &Config,
     target: &JobTarget,
 ) -> std::result::Result<Arc<dyn CiClient>, Failure> {
-    // `locate` names only accounts it found in this configuration.
-    let account = &config.accounts[&target.account];
+    account_client(config, &target.account)
+}
+
+/// [`job_client`] for the account `name`, which `locate` or
+/// `locate_pipeline` found in this configuration.
+fn account_client(config: &Config, name: &str) -> std::result::Result<Arc<dyn CiClient>, Failure> {
+    let account = &config.accounts[name];
     bridgewatch_core::poll::client_for_account(
-        &target.account,
+        name,
         account,
         None,
         Arc::new(SystemTokenProvider),
@@ -548,53 +575,154 @@ async fn job_action(config_args: &ConfigArgs, args: JobActionArgs, action: JobAc
     start_logging(&loaded);
     let config = loaded.config;
     let target = locate_job(&config, &args.url, args.account.as_deref())?;
-    let account = &config.accounts[&target.account];
-    if !account.actions {
-        return Err(Failure::new(
-            exit::CONFIG,
-            anyhow::anyhow!(
-                "account {:?}: {}",
-                target.account,
-                ClientError::ActionsDisabled
-            ),
-        ));
+    send_job_action(&config, target, args.yes, action).await
+}
+
+/// `bridgewatch cancel <url>`: a pipeline's page cancels that pipeline, a
+/// job's page that job (on GitHub, its run). The same order of refusals as
+/// [`job_action`].
+async fn cancel(config_args: &ConfigArgs, args: JobActionArgs) -> Outcome {
+    let loaded = load(config_args)?;
+    start_logging(&loaded);
+    let config = loaded.config;
+    let account = args.account.as_deref();
+    if let Ok(target) = actions::locate_pipeline(&config, &args.url, account) {
+        return send_pipeline_action(&config, target, args.yes, PipelineAction::Cancel).await;
     }
+    let target = locate_job(&config, &args.url, account)?;
+    send_job_action(&config, target, args.yes, JobAction::Cancel).await
+}
+
+/// `bridgewatch retry --failed <pipeline-url>`.
+async fn pipeline_action(
+    config_args: &ConfigArgs,
+    args: JobActionArgs,
+    action: PipelineAction,
+) -> Outcome {
+    let loaded = load(config_args)?;
+    start_logging(&loaded);
+    let config = loaded.config;
+    let target = actions::locate_pipeline(&config, &args.url, args.account.as_deref())
+        .map_err(|e| Failure::new(exit::USAGE, e))?;
+    send_pipeline_action(&config, target, args.yes, action).await
+}
+
+/// Refused as a config error (78), before any token is read, unless the
+/// account has `actions = true`.
+fn actions_allowed(config: &Config, name: &str) -> std::result::Result<(), Failure> {
+    if config.accounts[name].actions {
+        return Ok(());
+    }
+    Err(Failure::new(
+        exit::CONFIG,
+        anyhow::anyhow!("account {name:?}: {}", ClientError::ActionsDisabled),
+    ))
+}
+
+/// Ask on the terminal unless `yes`: `Ok(false)` when the answer was no.
+fn asked(question: &str, verb: &str, yes: bool) -> std::result::Result<bool, Failure> {
+    if yes {
+        return Ok(true);
+    }
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    confirmed(
+        question,
+        verb,
+        terminal,
+        &mut stdin.lock(),
+        &mut std::io::stderr(),
+    )
+}
+
+/// Cancel a pipeline or retry its failed jobs, once everything that can say
+/// no without a token has.
+async fn send_pipeline_action(
+    config: &Config,
+    target: PipelineTarget,
+    yes: bool,
+    action: PipelineAction,
+) -> Outcome {
+    actions_allowed(config, &target.account)?;
+    let noun = match target.provider {
+        config::Provider::Gitlab => "pipeline",
+        config::Provider::Github => "workflow run",
+    };
+    let question = format!(
+        "{} {noun} {} in {} (account {:?})?",
+        match action {
+            PipelineAction::Cancel => "Cancel",
+            PipelineAction::RetryFailed => "Retry the failed jobs of",
+        },
+        target.pipeline_id,
+        target.project,
+        target.account
+    );
+    let verb = match action {
+        PipelineAction::Cancel => "cancel",
+        PipelineAction::RetryFailed => "retry",
+    };
+    if !asked(&question, verb, yes)? {
+        return Ok(exit::FAILED);
+    }
+    let client = account_client(config, &target.account)?;
+    actions::perform_pipeline(client.as_ref(), &target, action)
+        .await
+        .map_err(|e| Failure::new(exit::ERROR, e))?;
+    match action {
+        PipelineAction::Cancel => println!("canceled {noun} {}", target.pipeline_id),
+        PipelineAction::RetryFailed => {
+            println!("retrying the failed jobs of {noun} {}", target.pipeline_id)
+        }
+    }
+    Ok(exit::OK)
+}
+
+/// Retry, play or cancel a job, once everything that can say no without a
+/// token has.
+async fn send_job_action(
+    config: &Config,
+    target: JobTarget,
+    yes: bool,
+    action: JobAction,
+) -> Outcome {
+    actions_allowed(config, &target.account)?;
     if action == JobAction::Play && target.provider == config::Provider::Github {
         return Err(Failure::new(
             exit::USAGE,
             anyhow::anyhow!("GitHub Actions has no manual jobs to start; play is a GitLab action"),
         ));
     }
+    let github_cancel = action == JobAction::Cancel && target.provider == config::Provider::Github;
     let question = format!(
-        "{} job {} in {} (account {:?})?",
+        "{} job {} in {} (account {:?}){}?",
         match action {
             JobAction::Retry => "Retry",
             JobAction::Play => "Start manual",
+            JobAction::Cancel if github_cancel => "Cancel the whole workflow run of",
+            JobAction::Cancel => "Cancel",
         },
         target.job_id,
         target.project,
-        target.account
-    );
-    if !args.yes {
-        let stdin = std::io::stdin();
-        let terminal = stdin.is_terminal();
-        if !confirmed(
-            &question,
-            action,
-            terminal,
-            &mut stdin.lock(),
-            &mut std::io::stderr(),
-        )? {
-            return Ok(exit::FAILED);
+        target.account,
+        if github_cancel {
+            ", since GitHub cancels runs, not jobs"
+        } else {
+            ""
         }
+    );
+    if !asked(&question, action.as_str(), yes)? {
+        return Ok(exit::FAILED);
     }
-    let client = job_client(&config, &target)?;
+    let client = job_client(config, &target)?;
     let outcome = actions::perform(client.as_ref(), &target, action)
         .await
         .map_err(|e| Failure::new(exit::ERROR, e))?;
     let done = match action {
         JobAction::Retry => "retried",
         JobAction::Play => "started",
+        JobAction::Cancel if github_cancel => "canceled the workflow run of",
+        JobAction::Cancel => "canceled",
     };
     match (outcome.job_id, outcome.web_url) {
         (_, Some(url)) => println!("{done} job {}: {url}", target.job_id),
@@ -609,7 +737,7 @@ async fn job_action(config_args: &ConfigArgs, args: JobActionArgs, action: JobAc
 /// error rather than a no. `main` passes the process's stdin and stderr.
 fn confirmed(
     question: &str,
-    action: JobAction,
+    verb: &str,
     terminal: bool,
     input: &mut dyn std::io::BufRead,
     err: &mut dyn std::io::Write,
@@ -618,9 +746,8 @@ fn confirmed(
         return Err(Failure::new(
             exit::USAGE,
             anyhow::anyhow!(
-                "not sending a {} without a confirmation: there is no terminal to ask on, \
-                 so pass --yes",
-                action.as_str()
+                "not sending a {verb} without a confirmation: there is no terminal to ask on, \
+                 so pass --yes"
             ),
         ));
     }
@@ -2214,7 +2341,7 @@ mod tests {
                 let mut err = Vec::new();
                 let got = confirmed(
                     "Retry job 7?",
-                    JobAction::Retry,
+                    JobAction::Retry.as_str(),
                     true,
                     &mut answer.as_bytes(),
                     &mut err,
@@ -2227,7 +2354,7 @@ mod tests {
             }
             let refused = confirmed(
                 "?",
-                JobAction::Play,
+                JobAction::Play.as_str(),
                 false,
                 &mut "y\n".as_bytes(),
                 &mut Vec::new(),
