@@ -73,6 +73,12 @@ describe("snapshot", () => {
     expect(() => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [job({ class: 3 })] }] }))).toThrow(
       "rows[0].bridges[0].jobs[0].class is not a string",
     );
+    expect(() => snapshot(bad({ eta: 600 }))).toThrow("rows[0].eta is not an object");
+    expect(() => snapshot(bad({ eta: { typical_secs: 600 } }))).toThrow("rows[0].eta.elapsed_secs is not a whole number");
+    expect(() => snapshot(bad({ eta: { typical_secs: -1, elapsed_secs: 3 } }))).toThrow("rows[0].eta.typical_secs is not a whole number");
+    expect(snapshot(bad({ eta: { typical_secs: 540, elapsed_secs: 300 } })).watches[0].rows[0].eta).toEqual({ typical_secs: 540, elapsed_secs: 300 });
+    expect(snapshot(bad({ eta: null })).watches[0].rows[0].eta).toBeNull();
+    expect(snapshot(bad({})).watches[0].rows[0].eta).toBeNull();
     for (const duration of ["12", -1, Number.POSITIVE_INFINITY]) {
       expect(() => snapshot(bad({ parent_jobs: [job({ duration })] }))).toThrow("rows[0].parent_jobs[0].duration is not a number of seconds");
     }

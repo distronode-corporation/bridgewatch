@@ -43,6 +43,14 @@ The status bar shows the verdict of the primary watches with the icon for its
 [state](verdicts.md): with one primary watch, that watch's; with several, the overall verdict
 the CLI computes across them, and the tooltip lists each. Click it to open the Watches view.
 
+While a primary watch is running toward a deploy and the CLI has an estimate for it (the
+`eta` it adds once the watch has deployed at least three times), the status bar says how
+long is left, `running, about 4m left`, or how far past the usual time it is, `running, 2m
+over`, and the tooltip adds how long its deploys usually take. The pipeline's row in the
+view says the same. Between snapshots the time ticks from your clock every 15 seconds, and
+it goes away when the pipeline settles. Whether there is an estimate is the CLI's call, as
+in the tray app.
+
 The view lists each watch, its pipelines newest first, and under each pipeline the failed
 jobs of the parent pipeline and then every bridge with its child pipeline. A pipeline shows
 its age and what started it (push, schedule, merge request), then its branch, which is left

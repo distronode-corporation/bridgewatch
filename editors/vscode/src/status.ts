@@ -6,7 +6,7 @@
 // so the status bar, the tree and the tests all read the same table.
 
 import type { Problem } from "./cli";
-import { type IconState, type JobView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
+import { type Eta, type IconState, type JobView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
 
 export type Look = {
   /** A codicon id, as `$(id)` takes it. */
@@ -93,6 +93,38 @@ export function jobSeconds(j: Pick<JobView, "class" | "started_at" | "finished_a
   return Number.isNaN(started) || Number.isNaN(finished) ? null : Math.max(0, (finished - started) / 1000);
 }
 
+/** "~45s", "~11m", "~1h 05m": a typical duration, as the popover and the CLI's `approx_duration` say it. */
+export function approxDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `~${s}s`;
+  // Rounded before the unit is chosen, so 59m 40s reads "~1h 00m", never "~60m".
+  const minutes = Math.floor((s + 30) / 60);
+  if (minutes < 60) return `~${minutes}m`;
+  return `~${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** "5m", "1h 05m": whole minutes, at least one. */
+function minutesWords(minutes: number): string {
+  const m = Math.max(1, minutes);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/**
+ * Seconds until a row usually deploys (negative once it is past that), ticking from the
+ * local clock: `elapsed_secs` is as of the poll that built the row, `sinceMs` ago.
+ */
+export function etaRemaining(e: Eta, sinceMs: number): number {
+  return e.typical_secs - (e.elapsed_secs + Math.max(0, sinceMs) / 1000);
+}
+
+/** "about 4m left", "under a minute left", "due now", "2m over". Whether there IS an estimate is the core's call. */
+export function etaWords(remaining: number): string {
+  if (remaining >= 60) return `about ${minutesWords(Math.ceil(remaining / 60))} left`;
+  if (remaining > 0) return "under a minute left";
+  if (remaining > -60) return "due now";
+  return `${minutesWords(Math.floor(-remaining / 60))} over`;
+}
+
 export type StatusBarView = {
   text: string;
   tooltip: string;
@@ -101,24 +133,31 @@ export type StatusBarView = {
 
 /**
  * The status bar for a snapshot: the tray icon's state (the worst among primary
- * watches), named after the primary watch when there is exactly one.
+ * watches), named after the primary watch when there is exactly one. While it runs, the
+ * time left to the usual deploy, from the first running primary watch that has an
+ * estimate; `received` is when the snapshot arrived, so the estimate ticks between them.
  */
-export function statusBar(s: Snapshot, now: number): StatusBarView {
+export function statusBar(s: Snapshot, now: number, received: number = now): StatusBarView {
   const look = LOOKS[s.icon_state];
   const primaries = primaryWatches(s);
   const name = primaries.length === 1 ? primaries[0].id : "bridgewatch";
+  let left = "";
   const lines = primaries.map((w) => {
     const row = newestRow(w);
     const state = w.icon_state ?? "unknown";
     const where = row === undefined ? "" : ` (${row.sha7} on ${row.ref}${row.source === null ? "" : `, ${row.source}`}${row.created_at === null ? "" : `, ${age(row.created_at, now)}`})`;
     const error = w.error === null ? "" : `: ${w.error}`;
-    return `${w.id}: ${LOOKS[state].words}${where}${error}`;
+    const e = state === "running" ? (row?.eta ?? null) : null;
+    const words = e === null ? "" : etaWords(etaRemaining(e, now - received));
+    if (left === "" && words !== "") left = `, ${words}`;
+    const usual = e === null ? "" : `, usually deploys in ${approxDuration(e.typical_secs)}, ${words}`;
+    return `${w.id}: ${LOOKS[state].words}${where}${usual}${error}`;
   });
   if (lines.length === 0) lines.push("No primary watch is configured, so nothing drives the verdict.");
   // Errors the CLI could not tie to one watch.
   lines.push(...s.errors.map((e) => `error: ${e}`));
   return {
-    text: `$(${look.icon}) ${name}: ${look.words}`,
+    text: `$(${look.icon}) ${name}: ${look.words}${s.icon_state === "running" ? left : ""}`,
     tooltip: [`Bridgewatch: ${look.words}`, ...lines, "", "Click to show the watches."].join("\n"),
     background: look.background,
   };

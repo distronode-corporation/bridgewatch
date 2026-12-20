@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { INSTALL_URL, SETUP_URL, SIGN_IN_URL, type Spawner } from "../src/cli";
-import { type Deps, WINDOWS_MESSAGE, activate, deactivate, describeWait, effectiveConfig, failureText, isWebUrl, shellQuote } from "../src/extension";
+import { type Deps, TICK_MS, WINDOWS_MESSAGE, activate, deactivate, describeWait, effectiveConfig, failureText, isWebUrl, shellQuote } from "../src/extension";
 import { snapshot, waitResult } from "../src/snapshot";
 import type { Node } from "../src/tree";
 import type { Timers } from "../src/watcher";
@@ -30,6 +30,31 @@ const SHA = "ca41ab285c888b276fb4fc798de9fd39f84ace41";
 
 /** Timers that never fire: a failed run is not retried during a test. */
 const idleTimers: Timers = { set: () => 0, clear: () => undefined };
+
+/** Timers a test fires by hand, by their delay. */
+function manualTimers() {
+  const pending = new Map<number, { fn: () => void; ms: number }>();
+  let next = 0;
+  const timers: Timers = {
+    set: (fn, ms) => {
+      next += 1;
+      pending.set(next, { fn, ms });
+      return next;
+    },
+    clear: (h) => void pending.delete(h as number),
+  };
+  return {
+    timers,
+    pending: (ms: number) => [...pending.values()].filter((t) => t.ms === ms).length,
+    fire(ms: number): void {
+      for (const [h, t] of [...pending]) {
+        if (t.ms !== ms) continue;
+        pending.delete(h);
+        t.fn();
+      }
+    },
+  };
+}
 
 /** A snapshot with one primary watch whose newest pipeline failed in a bridge, with a failure line. */
 function failedSnapshot(extra: Record<string, unknown>[] = []): Record<string, unknown> {
@@ -242,6 +267,49 @@ describe("activation", () => {
     await fake.state.commands.get("bridgewatch.restart")!();
     await until(() => rig.spawned.length === 4, 5000, "the third restart");
     expect(fake.state.statusBar!.text).toBe("$(sync~spin) bridgewatch");
+  });
+});
+
+describe("the deploy estimate", () => {
+  const running = (eta: Record<string, unknown> | null) =>
+    JSON.stringify({
+      icon_state: "running",
+      watches: [{ id: "main-push", role: "primary", icon_state: "running", rows: [row({ id: 42, state: "running", status: "running", deploy: "in_progress", live: true, created_at: "2026-12-16T11:55:00Z", eta })], error: null }],
+      errors: [],
+      last_poll: "2026-12-16T11:59:00Z",
+    });
+
+  it("ticks the time left in the status bar and the row between snapshots, and stops when the row settles", async () => {
+    const t = manualTimers();
+    let clock = NOW;
+    await start({ watch: { stdout: [`${running({ typical_secs: 540, elapsed_secs: 300 })}\n`], hang: true } }, { timers: t.timers, now: () => clock });
+    const bar = fake.state.statusBar!;
+    await until(() => bar.text.includes("main-push"), 5000, "the status bar");
+    expect(bar.text).toBe("$(sync~spin) main-push: running, about 4m left");
+    expect(bar.tooltip).toContain("usually deploys in ~9m, about 4m left");
+    expect(t.pending(TICK_MS)).toBe(1);
+    clock += 300_000;
+    t.fire(TICK_MS);
+    expect(bar.text).toBe("$(sync~spin) main-push: running, 1m over");
+    expect(roots()[0].children[0].description).toBe("10m ago · 1m over · push");
+    // Still ticking: one timer, re-armed.
+    expect(t.pending(TICK_MS)).toBe(1);
+    rig.set({ watch: { stdout: [`${running(null).replaceAll('"running"', '"deployed"')}\n`], hang: true } });
+    await fake.state.commands.get("bridgewatch.restart")!();
+    await until(() => bar.text.includes("deployed"), 5000, "the settled snapshot");
+    expect(t.pending(TICK_MS)).toBe(0);
+  });
+
+  it("does not draw over a problem the status bar shows, and stops with the extension", async () => {
+    const t = manualTimers();
+    await start({ watch: { runs: [{ stdout: [`${running({ typical_secs: 540, elapsed_secs: 300 })}\n`], exit: 70, stderr: "error: server error (502)\n" }] } }, { timers: t.timers });
+    const bar = fake.state.statusBar!;
+    await until(() => bar.text === "$(debug-disconnect) bridgewatch", 5000, "the problem");
+    t.fire(TICK_MS);
+    expect(bar.text).toBe("$(debug-disconnect) bridgewatch");
+    expect(roots()[0].children[0].description).toBe("5m ago · about 4m left · push");
+    await deactivate();
+    expect(t.pending(TICK_MS)).toBe(0);
   });
 });
 

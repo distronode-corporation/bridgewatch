@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { snapshot } from "../src/snapshot";
-import { type Node, buildTree } from "../src/tree";
+import { type Node, buildTree, ticks } from "../src/tree";
 import { job, recorded, row } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -165,6 +165,30 @@ describe("buildTree", () => {
     const jobs = w.children[0].children;
     expect(jobs.map((n) => n.description)).toEqual(["3m 07s · boom", "1h 02m · boom", "boom", "boom", "42s · boom"]);
     expect(jobs[0].tooltip).toBe("test\nstage test\nboom\nran 3m 07s");
+  });
+
+  it("puts the time left on a row with an estimate, ticking between snapshots, and the usual time in its tooltip", () => {
+    const s = snapshot({
+      icon_state: "running",
+      watches: [{ id: "w", role: "primary", icon_state: "running", rows: [row({ state: "running", created_at: "2026-12-16T11:55:00Z", eta: { typical_secs: 540, elapsed_secs: 300 } })], error: null }],
+      errors: [],
+      last_poll: "x",
+    });
+    const [p] = buildTree(s, NOW)[0].children;
+    expect(p.description).toBe("5m ago · about 4m left · push");
+    expect(p.tooltip.split("\n")[1]).toBe("usually deploys in ~9m: about 4m left");
+    expect(buildTree(s, NOW + 300_000, NOW)[0].children[0].description).toBe("10m ago · 1m over · push");
+  });
+
+  it("ticks only for an estimate or a running job that has started", () => {
+    const one = (r: Record<string, unknown>) => snapshot({ icon_state: "running", watches: [{ id: "w", role: "primary", icon_state: "running", rows: [row(r)], error: null }], errors: [], last_poll: "x" });
+    const bridge = (jobs: unknown[]) => ({ name: "b", status: "running", verdict: "running", verdict_jobs: [], jobs, bridges: [{ name: "c", status: "running", verdict: "running", verdict_jobs: [], jobs }] });
+    expect(ticks(one({}))).toBe(false);
+    expect(ticks(one({ eta: { typical_secs: 1, elapsed_secs: 0 } }))).toBe(true);
+    expect(ticks(one({ parent_jobs: [job({ class: "live", started_at: null })] }))).toBe(false);
+    expect(ticks(one({ parent_jobs: [job({ class: "live", started_at: "2026-12-16T11:00:00Z" })] }))).toBe(true);
+    expect(ticks(one({ bridges: [bridge([job({ class: "passed", started_at: "2026-12-16T11:00:00Z" }), job({ class: "live", started_at: "2026-12-16T11:00:00Z" })])] }))).toBe(true);
+    expect(ticks(one({ bridges: [bridge([job()])] }))).toBe(false);
   });
 
   it("lists the snapshot's own errors before the watches", () => {

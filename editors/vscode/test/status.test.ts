@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ICON_STATES, snapshot } from "../src/snapshot";
-import { LOOKS, STARTING, age, bridgeState, formatDuration, jobSeconds, problemStatusBar, statusBar, verdictWords } from "../src/status";
+import { LOOKS, STARTING, age, approxDuration, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, problemStatusBar, statusBar, verdictWords } from "../src/status";
 import { recorded, row } from "./helpers";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -56,6 +56,60 @@ describe("durations", () => {
     expect(jobSeconds({ ...j, started_at: "2026-12-16T11:02:00Z", finished_at: "2026-12-16T11:01:30Z" }, NOW)).toBe(0);
     expect(jobSeconds({ ...j, started_at: "2026-12-16T11:00:00Z" }, NOW)).toBeNull();
     expect(jobSeconds(j, NOW)).toBeNull();
+  });
+});
+
+describe("the deploy estimate", () => {
+  it("says a typical time as the popover does", () => {
+    expect([0, 45, 59, 60, 89, 90, 660, 3580, 3900, -5].map(approxDuration)).toEqual(["~0s", "~45s", "~59s", "~1m", "~1m", "~2m", "~11m", "~1h 00m", "~1h 05m", "~0s"]);
+  });
+
+  it("ticks the time left from the local clock, never backwards for a clock behind", () => {
+    const e = { typical_secs: 540, elapsed_secs: 300 };
+    expect(etaRemaining(e, 0)).toBe(240);
+    expect(etaRemaining(e, 15_000)).toBe(225);
+    expect(etaRemaining(e, -5_000)).toBe(240);
+  });
+
+  it("words the time left before the usual time, and how far over after it", () => {
+    expect([3900, 240, 225, 61, 60, 59, 1, 0, -59, -60, -125, -3900].map(etaWords)).toEqual([
+      "about 1h 05m left",
+      "about 4m left",
+      "about 4m left",
+      "about 2m left",
+      "about 1m left",
+      "under a minute left",
+      "under a minute left",
+      "due now",
+      "due now",
+      "1m over",
+      "2m over",
+      "1h 05m over",
+    ]);
+  });
+
+  it("puts the time left in the status bar of a running primary watch, and the usual time in its tooltip", () => {
+    const running = (eta: unknown, state = "running") =>
+      snapshot({
+        icon_state: state,
+        watches: [
+          { id: "side", role: "primary", icon_state: "running", rows: [row({ id: 3, state: "running" })], error: null },
+          { id: "main-push", role: "primary", icon_state: state, rows: [row({ state, eta })], error: null },
+          { id: "empty", role: "primary", icon_state: null, rows: [], error: null },
+        ],
+        errors: [],
+        last_poll: "x",
+      });
+    const s = running({ typical_secs: 540, elapsed_secs: 300 });
+    const at = statusBar(s, NOW);
+    expect(at.text).toBe("$(sync~spin) bridgewatch: running, about 4m left");
+    expect(at.tooltip).toContain("main-push: running (abcdef0 on main, push, 2h ago), usually deploys in ~9m, about 4m left");
+    expect(at.tooltip).toContain("side: running (abcdef0 on main, push, 2h ago)\n");
+    // Six minutes on, with no new snapshot: past the usual time.
+    expect(statusBar(s, NOW + 360_000, NOW).text).toBe("$(sync~spin) bridgewatch: running, 2m over");
+    // Settled, or no estimate: nothing new.
+    expect(statusBar(running({ typical_secs: 540, elapsed_secs: 300 }, "deployed"), NOW).text).toBe("$(rocket) bridgewatch: deployed");
+    expect(statusBar(running(undefined), NOW).text).toBe("$(sync~spin) bridgewatch: running");
   });
 });
 

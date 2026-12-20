@@ -8,7 +8,7 @@
 // vscode adapter in view.ts only turns these into TreeItems.
 
 import { type BridgeView, type JobView, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
-import { LOOKS, age, bridgeState, formatDuration, jobSeconds, verdictWords } from "./status";
+import { LOOKS, age, approxDuration, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, verdictWords } from "./status";
 
 export type Node = {
   /** Stable across snapshots, so the view keeps what is expanded. */
@@ -89,12 +89,15 @@ export type RowOptions = {
   newest: boolean;
   /** False when every row of the watch is on the same branch, which the watch's tooltip names instead. */
   showRef: boolean;
+  /** When the snapshot arrived, so an estimate ticks between snapshots. */
+  received: number;
 };
 
-export function pipelineNode(watchId: string, p: PipelineView, now: number, opts: RowOptions = { newest: false, showRef: true }): Node {
+export function pipelineNode(watchId: string, p: PipelineView, now: number, opts: RowOptions = { newest: false, showRef: true, received: now }): Node {
   const id = `watch:${watchId}/pipeline:${p.id}`;
   const look = LOOKS[p.state];
   const when = age(p.created_at, now);
+  const left = p.eta === null ? null : etaWords(etaRemaining(p.eta, now - opts.received));
   const children = [...failedJobs(id, p.parent_jobs, now), ...p.bridges.map((b, i) => bridgeNode(id, b, i, now))];
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
   return {
@@ -102,9 +105,10 @@ export function pipelineNode(watchId: string, p: PipelineView, now: number, opts
     label: `${number} ${p.sha7}${p.title === null ? "" : ` ${p.title}`}`,
     // Age first, then what started it: a narrow side bar cuts the end off, and the
     // branch is the least news when the watch pins one (then it is left out).
-    description: [when, p.source, opts.showRef ? p.ref : null].filter((x): x is string => x !== null && x !== "").join(" · "),
+    description: [when, left, p.source, opts.showRef ? p.ref : null].filter((x): x is string => x !== null && x !== "").join(" · "),
     tooltip: [
       `${look.words} (deploy: ${p.deploy})`,
+      p.eta === null ? "" : `usually deploys in ${approxDuration(p.eta.typical_secs)}: ${left}`,
       `commit ${p.sha}`,
       `branch ${p.ref}`,
       p.source === null ? "" : `source ${p.source}`,
@@ -137,13 +141,13 @@ function errorNode(id: string, error: string): Node {
   };
 }
 
-export function watchNode(w: WatchView, now: number): Node {
+export function watchNode(w: WatchView, now: number, received: number = now): Node {
   const state = rowState(w) ?? "unknown";
   const look = LOOKS[state];
   const refs = new Set(w.rows.map((r) => r.ref));
   const oneRef = refs.size === 1 ? [...refs][0] : null;
   const sorted = [...w.rows].sort((a, b) => b.id - a.id);
-  const rows = sorted.map((r, i) => pipelineNode(w.id, r, now, { newest: i === 0, showRef: oneRef === null }));
+  const rows = sorted.map((r, i) => pipelineNode(w.id, r, now, { newest: i === 0, showRef: oneRef === null, received }));
   const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
@@ -159,7 +163,13 @@ export function watchNode(w: WatchView, now: number): Node {
   };
 }
 
-/** The snapshot's own errors (not tied to one watch) first, then every watch. */
-export function buildTree(s: Snapshot, now: number): Node[] {
-  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now))];
+/** The snapshot's own errors (not tied to one watch) first, then every watch. `received` is when the snapshot arrived. */
+export function buildTree(s: Snapshot, now: number, received: number = now): Node[] {
+  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, received))];
+}
+
+/** Whether anything drawn from this snapshot changes with the clock alone: an estimate, or a running job's time. */
+export function ticks(s: Snapshot): boolean {
+  const live = (jobs: JobView[], bridges: BridgeView[]): boolean => jobs.some((j) => j.class === "live" && j.started_at !== null) || bridges.some((b) => live(b.jobs, b.bridges));
+  return s.watches.some((w) => w.rows.some((r) => r.eta !== null || live(r.parent_jobs, r.bridges)));
 }

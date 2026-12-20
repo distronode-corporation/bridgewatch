@@ -51,6 +51,9 @@ export type BridgeView = {
   bridges: BridgeView[];
 };
 
+/** `Eta` in the core: how long the watch's deploys usually take, and how far in this one is, at the poll that built the row. */
+export type Eta = { typical_secs: number; elapsed_secs: number };
+
 export type PipelineView = {
   id: number;
   iid: number | null;
@@ -69,6 +72,8 @@ export type PipelineView = {
   created_at: string | null;
   live: boolean;
   title: string | null;
+  /** Only on a row still on its way to a deploy, once the watch has enough history; else null. */
+  eta: Eta | null;
 };
 
 export type WatchView = {
@@ -210,6 +215,12 @@ function bridge(v: unknown, what: string): BridgeView {
   };
 }
 
+function eta(o: Json, key: string, what: string): Eta | null {
+  if (o[key] === undefined || o[key] === null) return null;
+  const e = object(o[key], `${what}.${key}`);
+  return { typical_secs: number(e, "typical_secs", `${what}.${key}`), elapsed_secs: number(e, "elapsed_secs", `${what}.${key}`) };
+}
+
 export function pipeline(v: unknown, what: string): PipelineView {
   const o = object(v, what);
   return {
@@ -229,6 +240,7 @@ export function pipeline(v: unknown, what: string): PipelineView {
     created_at: optString(o, "created_at", what),
     live: bool(o, "live", what),
     title: optString(o, "title", what),
+    eta: eta(o, "eta", what),
   };
 }
 

@@ -45,11 +45,14 @@ import {
   waitResult,
 } from "./snapshot";
 import { LOOKS, STARTING, type StatusBarView, problemStatusBar, statusBar } from "./status";
-import { type Node, buildTree } from "./tree";
+import { type Node, buildTree, ticks } from "./tree";
 import { WatchesProvider } from "./view";
 import { type Timers, Watcher, realTimers, terminate } from "./watcher";
 
 export const WINDOWS_MESSAGE = "Bridgewatch for VS Code is not supported on Windows yet.";
+
+/** How often the view and the status bar are redrawn between snapshots while a time in them ticks. */
+export const TICK_MS = 15_000;
 
 /** The seams a test replaces: the process spawner, the clock, the timers, the platform. */
 export type Deps = {
@@ -185,6 +188,11 @@ class Controller {
   private readonly provider = new WatchesProvider();
   private readonly watcher: Watcher;
   private snapshot: Snapshot | null = null;
+  /** When {@link snapshot} arrived, so an estimate ticks from the local clock between snapshots. */
+  private received = 0;
+  /** The status bar shows the snapshot (not a problem or "starting"), so a tick may redraw it. */
+  private barFromSnapshot = false;
+  private tick: unknown = null;
   /**
    * `bridgewatch.configPath` as the current watch was started with it, and the file that
    * names (see {@link configFor}); then as the run that printed the snapshot on show
@@ -256,12 +264,14 @@ class Controller {
 
   async restart(): Promise<void> {
     this.announced = null;
+    this.barFromSnapshot = false;
     this.show(STARTING);
     await this.watcher.start();
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.stopTicking();
     await Promise.all([this.watcher.stop(), ...[...this.runs].map((c) => terminate(c, this.timers))]);
     for (const d of this.disposables.splice(0)) d.dispose();
   }
@@ -299,10 +309,13 @@ class Controller {
 
   private onSnapshot(s: Snapshot): void {
     this.snapshot = s;
+    this.received = this.deps.now();
     // Only the current run's snapshots reach here, and the next run's setting is taken
     // only once this one has closed.
     this.snapshotSetting = this.watchSetting;
-    this.provider.set(buildTree(s, this.deps.now()));
+    this.provider.set(buildTree(s, this.received, this.received));
+    this.stopTicking();
+    if (ticks(s)) this.startTicking();
     // A watch that cannot sign in still produces a snapshot: its error says so.
     const signIn = s.watches.map((w) => (w.error === null ? null : signInProblem(w.error))).find((p) => p !== null) ?? null;
     if (signIn !== null) {
@@ -310,10 +323,31 @@ class Controller {
       return;
     }
     this.announced = null;
-    this.show(statusBar(s, this.deps.now()));
+    this.barFromSnapshot = true;
+    this.show(statusBar(s, this.received));
+  }
+
+  /**
+   * Redraw every {@link TICK_MS} from the last snapshot and the clock, while it holds a time
+   * that moves; the next snapshot decides again, so a settled row stops the ticking.
+   */
+  private startTicking(): void {
+    this.tick = this.timers.set(() => {
+      const s = this.snapshot as Snapshot;
+      const now = this.deps.now();
+      this.provider.set(buildTree(s, now, this.received));
+      if (this.barFromSnapshot) this.show(statusBar(s, now, this.received));
+      this.startTicking();
+    }, TICK_MS);
+  }
+
+  private stopTicking(): void {
+    if (this.tick !== null) this.timers.clear(this.tick);
+    this.tick = null;
   }
 
   private onProblem(p: Problem, config: string = this.watchConfig): void {
+    this.barFromSnapshot = false;
     this.show(problemStatusBar(p));
     this.output.warn(p.kind === "missing" ? "bridgewatch CLI not found" : p.message);
     // A failure the watcher retries on its own is in the output and the status bar; a
