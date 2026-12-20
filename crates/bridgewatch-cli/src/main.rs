@@ -609,10 +609,22 @@ async fn cancel(config_args: &ConfigArgs, args: JobActionArgs) -> Outcome {
 }
 
 /// Whether a URL's path has the shape of a pipeline's page rather than a
-/// job's: GitLab's `/-/pipelines/`, or GitHub's `/actions/runs/` without a
-/// `/job/` below it. For choosing which error to report only.
+/// job's: GitLab's `<project>/-/pipelines/<id>`, or GitHub's
+/// `<owner>/<repo>/actions/runs/<run>` (with or without `/attempts/<n>`). The
+/// shape is read where each provider puts it, so a project path that only
+/// contains those words is not taken for one. For choosing which error to
+/// report only.
 fn looks_like_pipeline_page(url: &str) -> bool {
-    url.contains("/-/pipelines/") || (url.contains("/actions/runs/") && !url.contains("/job/"))
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').skip(1).filter(|p| !p.is_empty()).collect();
+    let number = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    match parts.as_slice() {
+        [.., "-", "pipelines", id] => number(id),
+        [_, _, "actions", "runs", run] => number(run),
+        [_, _, "actions", "runs", run, "attempts", n] => number(run) && number(n),
+        _ => false,
+    }
 }
 
 /// `bridgewatch retry --failed <pipeline-url>`.
@@ -1896,7 +1908,32 @@ fn scrub_fixtures(dirs: &[PathBuf], check: bool) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{OWN_CRATES, exit, tracing_filter};
+    use super::{OWN_CRATES, exit, looks_like_pipeline_page, tracing_filter};
+
+    #[test]
+    fn a_pipeline_page_is_read_from_where_each_provider_puts_it() {
+        for url in [
+            "https://gitlab.com/acme/app/-/pipelines/5",
+            "https://gitlab.example/g/sub/app/-/pipelines/5/",
+            "https://github.com/o/r/actions/runs/5",
+            "https://github.com/o/r/actions/runs/5/attempts/2",
+            "https://github.com/o/r/actions/runs/5?check_suite_focus=true",
+        ] {
+            assert!(looks_like_pipeline_page(url), "{url}");
+        }
+        for url in [
+            "https://gitlab.com/actions/runs/-/jobs/7",
+            "https://gitlab.com/acme/app/-/jobs/7",
+            "https://gitlab.com/acme/app/-/pipelines/new",
+            "https://github.com/o/r/actions/runs/5/job/6",
+            "https://github.com/o/r/actions/runs/5/attempts/x",
+            "https://github.com/o/r/actions/runs/x",
+            "https://github.com/g/o/r/actions/runs/5",
+            "not a url",
+        ] {
+            assert!(!looks_like_pipeline_page(url), "{url}");
+        }
+    }
 
     mod fixture_record {
         use std::sync::Arc;

@@ -2216,16 +2216,20 @@ fn cancel_and_retry_failed_refuse_in_order_before_any_token() {
          [accounts.gl2]\nactions = true\ntoken = { env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }\n\n\
          [[watches]]\nid = \"w\"\naccount = \"gl\"\nproject = \"acme-corp/monorepo\"\n",
     );
-    let out = run(bin()
-        .arg("--config")
-        .arg(&two)
-        .args(["cancel", "--yes", gitlab_pipeline]));
-    assert_eq!(code(&out), 64, "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("more than one account (gl, gl2); name one with --account"),
-        "{}",
-        stderr(&out)
-    );
+    // So does a job's page whose project path happens to read like GitHub's
+    // run path: the shape is read from where the page's own path puts it.
+    for url in [gitlab_pipeline, "https://gitlab.com/actions/runs/-/jobs/7"] {
+        let out = run(bin()
+            .arg("--config")
+            .arg(&two)
+            .args(["cancel", "--yes", url]));
+        assert_eq!(code(&out), 64, "{url}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("more than one account (gl, gl2); name one with --account"),
+            "{url}: {}",
+            stderr(&out)
+        );
+    }
 }
 
 #[test]
