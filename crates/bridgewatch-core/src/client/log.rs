@@ -467,7 +467,7 @@ impl Sections {
     /// not yet closed, end at the line before `next`. An end with no open
     /// section (its start was before what was read) closes nothing.
     fn close(&mut self, marker: &str, next: usize) {
-        if self.named.get(marker).is_none_or(|n| *n == 0) {
+        if self.named.get(marker).copied().unwrap_or(0) == 0 {
             return;
         }
         // One is open under `marker`, so it is found.
@@ -487,9 +487,8 @@ impl Sections {
         let Some((marker, name, start, order)) = self.open.pop() else {
             return;
         };
-        if let Some(n) = self.named.get_mut(&marker) {
-            *n -= 1;
-        }
+        // It was counted when it opened.
+        self.named.entry(marker).and_modify(|n| *n -= 1);
         if next > start {
             self.done.push((
                 order,

@@ -273,6 +273,16 @@ fn a_section_a_continued_header_opens_starts_on_the_line_it_joins() {
     let tail = LogTail::from_view(body, Provider::Gitlab, false, &LogView::all());
     assert_eq!(tail.lines, ["prefixTitle", "body"]);
     assert_eq!(tail.sections, [section("Title", 0, 1)]);
+
+    // A continuation that is only the marker joins nothing: the section
+    // starts at the next line, named by its marker.
+    let bare = "2026-09-26T12:00:00.123456Z 01O prefix\n\
+                2026-09-26T12:00:00.123456Z 01O+ section_start:1:s\r\x1b[0K\n\
+                2026-09-26T12:00:00.123456Z 01O body\n\
+                2026-09-26T12:00:00.123456Z 01O section_end:2:s\r\x1b[0K\n";
+    let tail = LogTail::from_view(bare, Provider::Gitlab, false, &LogView::all());
+    assert_eq!(tail.lines, ["prefix", "body"]);
+    assert_eq!(tail.sections, [section("s", 1, 1)]);
 }
 
 #[test]
@@ -302,6 +312,13 @@ fn many_ends_with_no_open_section_are_answered_without_searching_the_stack() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert_eq!(tail.lines, ["x"]);
     assert_eq!(tail.sections.len(), n);
+
+    // A second end for a name already closed closes nothing more.
+    let twice = "section_start:1:a\r\x1b[0K\nsection_start:2:b\r\x1b[0K\nx\n\
+                 section_end:3:b\r\x1b[0K\nsection_end:4:b\r\x1b[0K\ny\n\
+                 section_end:5:a\r\x1b[0K\n";
+    let tail = LogTail::from_view(twice, Provider::Gitlab, false, &LogView::all());
+    assert_eq!(tail.sections, [section("a", 0, 1), section("b", 0, 0)]);
 }
 
 #[test]
