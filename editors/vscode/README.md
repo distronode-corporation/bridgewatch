@@ -9,7 +9,7 @@ It wraps the CLI: it runs `bridgewatch watch --json`, `wait --json` and `log --j
 their answers. It uses the CLI's own configuration file and sign-in, so a watch you set up
 for the tray app or the CLI shows here unchanged, and the extension holds no token of its own.
 
-![The Watches view: main-push deployed with a failure in its Android bridge, the failing job and its first failing line underneath, and the verdict in the status bar](https://raw.githubusercontent.com/distronode-corporation/bridgewatch/main/docs/images/vscode-watches.png)
+![The Watches view: main-push deployed with a failure in its Android bridge, opened to the failing stage with the failing job, how long it ran and its first failing line, the skipped and manual jobs beside it, and the verdict in the status bar](https://raw.githubusercontent.com/distronode-corporation/bridgewatch/main/docs/images/vscode-watches.png)
 
 ## Features
 

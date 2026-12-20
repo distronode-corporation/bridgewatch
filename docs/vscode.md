@@ -37,7 +37,7 @@ from the Dock or a desktop launcher often has a shorter `PATH` than your shell).
 
 ## The status bar and the Watches view
 
-![The Watches view: main-push deployed with a failure in its Android bridge, the failing job and its first failing line underneath, and the verdict in the status bar](images/vscode-watches.png)
+![The Watches view: main-push deployed with a failure in its Android bridge, opened to the failing stage with the failing job, how long it ran and its first failing line, the skipped and manual jobs beside it, and the verdict in the status bar](images/vscode-watches.png)
 
 The status bar shows the verdict of the primary watches with the icon for its
 [state](verdicts.md): with one primary watch, that watch's; with several, the overall verdict
@@ -106,6 +106,8 @@ until it is shown again, and a closed one is not read at all. A read that fails 
 after 5, 10, 20, 40, then every 60 seconds, and the header says why; it is never a
 notification. Each read is the same `bridgewatch log <job-url> --json`, one at a time per
 log, with the config of the run that reported the job.
+
+![A running pipeline opened with Expand All: each stage and job with its icon and time, the running test:unit job's log followed in an editor tab, and the time left to the usual deploy in the status bar](images/vscode-running.png)
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
 to.
 
