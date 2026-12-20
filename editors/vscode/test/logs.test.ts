@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { LOG_SCHEME, type LogRead, LogDocuments, MAX_LOOKS, backoffSeconds, followSeconds, look } from "../src/logs";
+import { FINAL_TRIES, LOG_SCHEME, type LogRead, LogDocuments, MAX_LOOKS, backoffSeconds, followSeconds, look } from "../src/logs";
 import type { LogTail, StyleSpan } from "../src/snapshot";
 import { DocumentSymbol, FakeDocument, FoldingRange, Range, ThemeColor, Uri, fake, window } from "./fake-vscode";
 import { manualTimers, until } from "./helpers";
@@ -174,11 +174,29 @@ describe("LogDocuments", () => {
     expect([r.t.armed(), r.text()]).toEqual([[], `# test:unit: ${URL1}\n\na\nb\n`]);
   });
 
-  it("ends with the read after the end even when it fails, keeping the failure in the header", async () => {
+  it("retries a failed read after the end with the back-off, and ends with the first that works", async () => {
     const r = rig();
     await r.docs.open(URL1, "test:unit", "", tail(["a"]));
     r.state.live = false;
     await r.step({ ok: false, message: "GitLab refused: 502" });
+    expect(r.t.armed()).toEqual([5000]);
+    expect(r.text()).toContain("The last read failed (GitLab refused: 502); trying again in 5s.");
+    await r.step({ ok: true, tail: tail(["a", "b"]) });
+    expect(r.t.armed()).toEqual([]);
+    expect(r.text()).toBe(`# test:unit: ${URL1}\n# The job finished; this is its log as it ended.\n\na\nb\n`);
+  });
+
+  it("ends after FINAL_TRIES failed reads after the end, keeping the failure in the header", async () => {
+    const r = rig();
+    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    r.state.live = false;
+    let wait = 5000;
+    for (let i = 1; i < FINAL_TRIES; i++) {
+      await r.step({ ok: false, message: "GitLab refused: 502" }, wait);
+      wait = backoffSeconds(i) * 1000;
+      expect(r.t.armed()).toEqual([wait]);
+    }
+    await r.step({ ok: false, message: "GitLab refused: 502" }, wait);
     expect(r.t.armed()).toEqual([]);
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# The job finished, and the last read failed (GitLab refused: 502); this is the log as last read. Refresh Log reads it again.\n\na\n`);
   });
@@ -215,9 +233,11 @@ describe("LogDocuments", () => {
   it("drops a follow read that an open overtook, and an open meanwhile shows the tab without a second read", async () => {
     const r = rig();
     await r.docs.open(URL1, "test:unit", "", tail(["a"]));
-    expect(await r.docs.showReading(URL1)).toBe(false);
+    expect(await r.docs.showReading(URL1, "")).toBe(false);
     r.t.fire(5000);
-    expect([await r.docs.showReading(URL1), await r.docs.showReading("https://gitlab.example/p/-/jobs/404")]).toEqual([true, false]);
+    expect([await r.docs.showReading(URL1, ""), await r.docs.showReading("https://gitlab.example/p/-/jobs/404", "")]).toEqual([true, false]);
+    // A read with another config is not the one asked for.
+    expect(await r.docs.showReading(URL1, "/home/u/b.toml")).toBe(false);
     await r.docs.open(URL1, "test:unit", "", tail(["a", "b", "c"]));
     r.state.reads[0].answer({ ok: true, tail: tail(["a", "b"]) });
     await Promise.resolve();

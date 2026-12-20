@@ -102,6 +102,13 @@ export function look(s: StyleSpan): vscode.DecorationRenderOptions {
 /** How often a log is read whose job the snapshot no longer lists: it may still run, but nothing says. */
 export const UNLISTED_SECONDS = 60;
 
+/**
+ * Reads after the job finished before a tab gives up on a failing one: with the back-off,
+ * about two minutes, so a passing 502 does not leave the log short, and a log that cannot
+ * be read is not tried forever.
+ */
+export const FINAL_TRIES = 5;
+
 /** The commands on a log's editor title, each taking the log's URI (or the active editor's). */
 export const LOG_COMMANDS = ["bridgewatch.refreshLog", "bridgewatch.scrollLogToBottom", "bridgewatch.openLogInBrowser", "bridgewatch.saveLogAs"] as const;
 
@@ -215,10 +222,11 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
    * Show the tab of `url` when a read of it is already on its way, and say so: that read
    * brings the log up to date, so an open meanwhile starts no second one.
    */
-  async showReading(url: string): Promise<boolean> {
+  async showReading(url: string, setting: string): Promise<boolean> {
     const key = this.byUrl.get(url);
     const e = key === undefined ? undefined : this.entries.get(key);
-    if (e === undefined || !e.reading) return false;
+    // A read with another config is not this one: the open reads again with its own.
+    if (e === undefined || !e.reading || e.setting !== setting) return false;
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(e.uri), { preview: true });
     return true;
   }
@@ -348,8 +356,9 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
       // One line, or each line after the first would move the tail down the document.
       e.error = r.message.replace(/\s*\n\s*/g, " ").trim();
     }
-    // The read after the end is the last, whether it worked or not.
-    if (settled) e.mode = "finished";
+    // The read after the end is the last once it works, or once it has failed FINAL_TRIES
+    // times in a row; until then it is retried with the back-off.
+    if (settled && (r.ok || e.failures >= FINAL_TRIES)) e.mode = "finished";
     e.stick = this.editors(e).some((ed) => atEnd(ed));
     this.changed.fire(e.uri);
     // The same text with other colours (a line redrawn after a carriage return) changes no

@@ -1078,11 +1078,14 @@ describe("Pipeline Actions from the status bar", () => {
     let answer: (a: string) => void = () => undefined;
     fake.state.quickPickAnswers.push(new Promise<string>((r) => (answer = r)));
     const picked = fake.state.commands.get("bridgewatch.pipelineActions")!() as Promise<void>;
-    // A new run, with another config, reports while the pick is open.
+    // A new run, with another config, reports while the pick is open: its snapshot, told
+    // apart by its watch, is in the view before the pick resolves.
     fake.state.config.set("bridgewatch.configPath", "/home/u/b.toml");
+    const other = failedSnapshot() as { watches: Record<string, unknown>[] };
+    other.watches[0] = { ...other.watches[0], id: "b-push" };
+    rig.set({ watch: { stdout: [`${JSON.stringify(other)}\n`], hang: true }, log: { stdout: [JSON.stringify({ lines: ["boom"], truncated: false })] } });
     await fake.state.commands.get("bridgewatch.restart")!();
-    await until(() => rig.calls().filter((c) => c.includes("watch")).length === 2, 5000, "the new run");
-    await until(() => roots().length === 1, 5000, "the new view");
+    await until(() => roots().length === 1 && roots()[0].id === "watch:b-push", 5000, "snapshot B in the view");
     answer("$(output) Open Log of test:unit");
     await picked;
     expect(rig.calls().find((c) => c.includes("log"))?.slice(0, 2)).toEqual(["--config", "/home/u/a.toml"]);
@@ -1348,6 +1351,27 @@ describe("Open Log and Open in Browser", () => {
     await until(() => rig.calls().filter((c) => c[0] === "log").length === 2, 5000, "the second log's read");
     await Promise.all([failing, open(node({ label: "x", jobUrl: K, url: K, step: { job: "lint", name: "x" } }))]);
     expect([rig.calls().filter((c) => c[0] === "log").length, fake.state.shown.length]).toEqual([2, 1]);
+  });
+
+  it("shares a log's first read only with an open under the same config", async () => {
+    const J = "https://gitlab.example/p/-/jobs/1";
+    fake.state.config.set("bridgewatch.configPath", "/home/u/a.toml");
+    const snap = `${JSON.stringify(failedSnapshot())}\n`;
+    await start({ watch: { stdout: [snap], hang: true }, log: { runs: [{ stdout: [JSON.stringify({ lines: ["a"], truncated: false })], delayMs: 300 }, { stdout: [JSON.stringify({ lines: ["b"], truncated: false })] }] } });
+    await until(() => roots().length === 1, 5000, "the view");
+    const open = fake.state.commands.get("bridgewatch.openLog")!;
+    const first = open(node({ jobUrl: J }));
+    await until(() => rig.calls().some((c) => c.includes("log")), 5000, "the first read");
+    // The view is now reported by a run with another config.
+    fake.state.config.set("bridgewatch.configPath", "/home/u/b.toml");
+    const other = failedSnapshot() as { watches: Record<string, unknown>[] };
+    other.watches[0] = { ...other.watches[0], id: "b-push" };
+    rig.set({ watch: { stdout: [`${JSON.stringify(other)}\n`], hang: true }, log: { stdout: [JSON.stringify({ lines: ["b"], truncated: false })] } });
+    await fake.state.commands.get("bridgewatch.restart")!();
+    await until(() => roots().length === 1 && roots()[0].id === "watch:b-push", 5000, "the new run's view");
+    await Promise.all([first, open(node({ jobUrl: J }))]);
+    const logs = rig.calls().filter((c) => c.includes("log"));
+    expect(logs.map((c) => c.slice(0, 2))).toEqual([["--config", "/home/u/a.toml"], ["--config", "/home/u/b.toml"]]);
   });
 
   it("opens only web pages", async () => {

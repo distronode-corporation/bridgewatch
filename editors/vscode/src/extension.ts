@@ -274,7 +274,7 @@ class Controller {
   private pauseTimer: unknown = null;
   /** Job and pipeline URLs with a write in flight: one request per target however often it is clicked. */
   private readonly busy = new Set<string>();
-  /** Logs whose first read is on its way, by job page: a second open waits for it. */
+  /** Logs whose first read is on its way, by config and job page: a second open waits for it. */
   private readonly opening = new Map<string, Promise<boolean>>();
   /** The commits checked out in the workspace's repositories, each with its folder's name when there are several. */
   private heads = new Map<string, string | null>();
@@ -931,20 +931,22 @@ class Controller {
   async openLog(url: string | null, name: string | null, setting: string, step?: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
     // The first read of this log is on its way: it opens the tab, so no second one.
-    const first = this.opening.get(url);
+    // Keyed by config too: an open under another config reads with its own.
+    const pending = `${setting}\n${url}`;
+    const first = this.opening.get(pending);
     if (first !== undefined) {
       if ((await first) && step !== undefined) this.logs.reveal(url, step);
       return;
     }
     // A follow read is on its way: it brings the tab up to date, and the step is
     // revealed again once it is shown.
-    if (await this.logs.showReading(url)) {
+    if (await this.logs.showReading(url, setting)) {
       if (step !== undefined) this.logs.reveal(url, step);
       return;
     }
     const opened = this.openFirst(url, name, setting);
-    this.opening.set(url, opened);
-    const shown = await opened.finally(() => this.opening.delete(url));
+    this.opening.set(pending, opened);
+    const shown = await opened.finally(() => this.opening.delete(pending));
     if (shown && step !== undefined) this.logs.reveal(url, step);
   }
 

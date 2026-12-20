@@ -125,7 +125,8 @@ once more. The header says it is following; a tab scrolled to the end stays at t
 lines arrive, and one scrolled up stays where it is. A tab in the background is not read
 until it is shown again, and a closed one is not read at all. A read that fails is retried
 after 5, 10, 20, 40, then every 60 seconds, and the header says why; it is never a
-notification. Each read is the same `bridgewatch log <job-url> --json`, one at a time per
+notification. The read after the job finished is retried the same way, up to 5 tries; if
+none works, the header says so and **Refresh Log** reads it again. Each read is the same `bridgewatch log <job-url> --json`, one at a time per
 log, with the config of the run that reported the job.
 
 ![A running pipeline opened with Expand All: each stage and job with its icon and time, the running test:unit job's log followed in an editor tab, and the time left to the usual deploy in the status bar](images/vscode-running.png)
