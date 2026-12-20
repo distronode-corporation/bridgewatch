@@ -18,13 +18,17 @@ const REVEAL_DEPTH = 3;
 export class WatchesProvider implements vscode.TreeDataProvider<Node> {
   private roots: Node[] = [];
   private parents = new Map<Node, Node>();
+  /** Every node of the current tree by its id, which stays the same across snapshots. */
+  private byId = new Map<string, Node>();
   private readonly changed = new vscode.EventEmitter<Node | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
 
   set(roots: Node[]): void {
     this.roots = roots;
     this.parents = new Map();
+    this.byId = new Map();
     const walk = (n: Node): void => {
+      this.byId.set(n.id, n);
       for (const c of n.children) {
         this.parents.set(c, n);
         walk(c);
@@ -44,17 +48,22 @@ export class WatchesProvider implements vscode.TreeDataProvider<Node> {
 
   /**
    * Every node with children, opened: `reveal` from each root and from every third level
-   * below it, then the first root revealed again so the view ends at the top.
+   * below it, then the first root revealed again so the view ends at the top. A snapshot
+   * that lands meanwhile replaces every node, so each is looked up again by its id before
+   * it is revealed, and one that is gone is skipped.
    */
   async expandAll(view: Pick<vscode.TreeView<Node>, "reveal">): Promise<void> {
-    const starts: Node[] = [];
+    const starts: string[] = [];
     const walk = (n: Node, depth: number): void => {
       if (n.children.length === 0) return;
-      if (depth % REVEAL_DEPTH === 0) starts.push(n);
+      if (depth % REVEAL_DEPTH === 0) starts.push(n.id);
       for (const c of n.children) walk(c, depth + 1);
     };
     for (const r of this.roots) walk(r, 0);
-    for (const n of starts) await view.reveal(n, { expand: REVEAL_DEPTH, select: false, focus: false });
+    for (const id of starts) {
+      const n = this.byId.get(id);
+      if (n !== undefined) await view.reveal(n, { expand: REVEAL_DEPTH, select: false, focus: false });
+    }
     if (this.roots.length > 0) await view.reveal(this.roots[0], { select: false, focus: false });
   }
 

@@ -8,7 +8,7 @@
 // job (grouped by stage when the provider has stages) or only the verdict's failures and
 // gates. The vscode adapter in view.ts only turns these into TreeItems.
 
-import { canCancel, canPlay, canRetry, failureMarkdown, isPipelinePage } from "./actions";
+import { canCancel, canPlay, canRetry, failureMarkdown, isPipelinePage, writeKey } from "./actions";
 import { type BridgeView, type JobStep, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
 import {
   JOB_SEVERITY,
@@ -141,7 +141,8 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
     provider: ctx.watch.provider,
     retry: !busy && canRetry(j, ctx.watch.actions),
     play: !busy && canPlay(j, ctx.watch.actions, ctx.watch.provider),
-    cancel: !busy && canCancel(j, ctx.watch.actions),
+    // On GitHub a job's cancel is its run's, so a cancel of the run in flight takes it away too.
+    cancel: !busy && !(ctx.watch.provider === "github" && j.web_url !== null && ctx.busy.has(writeKey(j.web_url))) && canCancel(j, ctx.watch.actions),
     markdown: j.status === "failed" ? failureMarkdown(j, ctx.where) : null,
   };
   return {
@@ -196,7 +197,7 @@ function stepNode(parent: string, j: JobView, s: JobStep, now: number): Node {
 }
 
 /** A stage takes the look of its most newsworthy job, as GitLab Workflow's stages do. */
-function stageNode(parent: string, name: string, jobs: JobView[], ctx: Ctx): Node {
+function stageNode(parent: string, stage: string | null, jobs: JobView[], ctx: Ctx): Node {
   const rank = (j: JobView): number => {
     const i = (JOB_SEVERITY as readonly string[]).indexOf(j.class);
     return i === -1 ? JOB_SEVERITY.indexOf("unknown") : i;
@@ -209,7 +210,9 @@ function stageNode(parent: string, name: string, jobs: JobView[], ctx: Ctx): Nod
     const w = jobLook(j).words;
     counts.set(w, (counts.get(w) ?? 0) + 1);
   }
-  const id = `${parent}/stage:${name}`;
+  // The jobs with no stage have an id of their own, so a stage really named NO_STAGE is a different row.
+  const id = stage === null ? `${parent}/nostage` : `${parent}/stage:${stage}`;
+  const name = stage ?? NO_STAGE;
   return {
     id,
     label: name,
@@ -234,14 +237,12 @@ function stageNode(parent: string, name: string, jobs: JobView[], ctx: Ctx): Nod
 function jobNodes(parent: string, jobs: JobView[], ctx: Ctx): Node[] {
   const list = shown(jobs, ctx.mode);
   if (ctx.mode === "failures" || list.every((j) => j.stage === null)) return failedFirst(list).map((j) => jobNode(parent, j, ctx));
-  const groups = new Map<string, JobView[]>();
-  for (const j of list) {
-    const name = j.stage ?? NO_STAGE;
-    groups.set(name, [...(groups.get(name) ?? []), j]);
-  }
+  // Keyed by the stage itself, so the jobs with none never merge with a stage named NO_STAGE.
+  const groups = new Map<string | null, JobView[]>();
+  for (const j of list) groups.set(j.stage, [...(groups.get(j.stage) ?? []), j]);
   // There is one no-stage group at most, so its Infinity is never compared with itself.
-  const order = ([name, g]: [string, JobView[]]): number => (name === NO_STAGE ? Number.POSITIVE_INFINITY : Math.min(...g.map((j) => j.id)));
-  return [...groups].sort((a, b) => order(a) - order(b)).map(([name, g]) => stageNode(parent, name, g, ctx));
+  const order = ([stage, g]: [string | null, JobView[]]): number => (stage === null ? Number.POSITIVE_INFINITY : Math.min(...g.map((j) => j.id)));
+  return [...groups].sort((a, b) => order(a) - order(b)).map(([stage, g]) => stageNode(parent, stage, g, ctx));
 }
 
 /** A bridge with a blocking failure in it, at any depth: it opens with its pipeline, so the failure shows. */
@@ -262,8 +263,12 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
   const where = ctx.watch.provider === "github" ? `workflow run ${b.name}` : b.child_id === null ? `child pipeline of ${b.name}` : `child pipeline #${b.child_id} of ${b.name}`;
   const children = [...bridgeNodes(id, b.bridges, ctx), ...jobNodes(id, b.jobs, { ...ctx, where })];
   const url = b.child_url ?? b.web_url;
-  const ref = pipelineRef(b.child_url, where, ctx, b.bridges.length > 0, b.verdict === "running", b.verdict === "failed" || b.verdict === "canceled");
-  const busy = b.child_url !== null && ctx.busy.has(b.child_url);
+  // From what the child's jobs did, not the verdict: a trigger allowed to fail reads as a
+  // warning while its child has failed jobs to retry.
+  const childRuns = b.verdict === "running" || b.jobs.some((j) => j.class === "live");
+  const childFailed = b.verdict === "failed" || b.verdict === "canceled" || b.jobs.some((j) => FAILED.has(j.status));
+  const ref = pipelineRef(b.child_url, where, ctx, b.bridges.length > 0, childRuns, childFailed);
+  const busy = b.child_url !== null && ctx.busy.has(writeKey(b.child_url));
   return {
     id,
     label: b.name,
@@ -280,12 +285,17 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
   };
 }
 
+/** The statuses (the core's words, for either provider) of a pipeline a cancel can stop. */
+const RUNNING = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled", "waiting_for_callback"]);
+/** The statuses of a pipeline, or a job, whose failed jobs a retry runs again. */
+const FAILED = new Set(["failed", "canceled"]);
+
 /**
  * Cancel and Retry Failed Jobs for a pipeline at `url`: offered only on an account that
  * allows writes, for a URL that is a pipeline's page, with nothing already in flight.
  */
 function pipelineRef(url: string | null, label: string, ctx: Ctx, children: boolean, running: boolean, failed: boolean): PipelineRef | null {
-  if (url === null || !ctx.watch.actions || !isPipelinePage(url) || ctx.busy.has(url)) return null;
+  if (url === null || !ctx.watch.actions || !isPipelinePage(url) || ctx.busy.has(writeKey(url))) return null;
   return { url, label, watch: ctx.watch.id, children, cancel: running, retry: !running && failed };
 }
 
@@ -317,8 +327,10 @@ function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptio
   const number = p.iid === null ? `#${p.id}` : `#${p.iid}`;
   const ctx: Ctx = { now, mode: w.jobs, watch: w, busy: opts.busy, where: `${w.provider === "github" ? "workflow run" : "pipeline"} ${number}` };
   const children = [...jobNodes(id, p.parent_jobs, ctx), ...bridgeNodes(id, p.bridges, ctx)];
-  const ref = pipelineRef(p.web_url, ctx.where, ctx, p.bridges.length > 0, p.live, p.failures.length > 0 || p.status === "failed" || p.status === "canceled");
-  const busy = p.web_url !== null && opts.busy.has(p.web_url);
+  // The pipeline's own status decides, not `live`, which also counts its children: a parent
+  // waiting on a child still runs, and one that has settled is not stopped by its child.
+  const ref = pipelineRef(p.web_url, ctx.where, ctx, p.bridges.length > 0, RUNNING.has(p.status), p.failures.length > 0 || FAILED.has(p.status));
+  const busy = p.web_url !== null && opts.busy.has(writeKey(p.web_url));
   return {
     id,
     label: `${number} ${p.sha7}${p.title === null ? "" : ` ${p.title}`}`,

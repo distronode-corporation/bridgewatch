@@ -25,8 +25,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
   failing line. A GitHub job lists its steps, and clicking one opens the job's log at the
   step. Click a job to read its log, in its colours, with its sections folded and
   in the outline, and Refresh, Scroll to Bottom, Open in Browser and Save Log As on the
-  tab; a running job's log is followed while its tab is visible. The watch's `jobs = "failures"`
-  setting lists only the failures and gates, as in the tray. **Expand All** opens
+  tab; a running job's log is followed while its tab is visible. A watch's `show.jobs = "failures"`
+  (or `[ui] jobs` for every watch) lists only the failures and gates, as in the tray. **Expand All** opens
   everything.
 - **Notifications.** When a primary watch fails, a notification names the first failing
   line, with **Open Log** and **Open in Browser**. Set `bridgewatch.notifications` to `all`
@@ -34,8 +34,8 @@ for the tray app or the CLI shows here unchanged, and the extension holds no tok
   Notifications** silences them for an hour or until resumed.
 - **Retry, Play, Cancel and Copy Failure.** On an account with `actions = true`, retry a
   failed job, start a manual one or cancel a running one from its row, and cancel a
-  running pipeline or retry the failed jobs of one that failed from its row or its child
-  pipeline's, each after a confirm, through `bridgewatch retry`, `play` and `cancel`. Copy
+  running pipeline or retry the failed jobs of one that failed or was canceled from its row
+  or its child pipeline's, each after a confirm, through `bridgewatch retry`, `play` and `cancel`. Copy
   a failure as the same Markdown the tray copies.
 - **Your commit.** The pipeline of the commit you have checked out is marked in the view,
   and named in the status bar when its state differs from the newest pipeline's.
@@ -75,7 +75,7 @@ guide, or `bridgewatch auth login` in a terminal.
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` (deploys, recoveries and manual gates too) or `off`. Token and sign-in warnings always show. |
 | `bridgewatch.logLines` | `2000` | How many of a log's last lines a log tab reads; `0` reads every line of its last 4 MiB. |
 | `bridgewatch.logColours` | `true` | Show a log's colours, bold, italic and underline. The 16 named colours follow the theme's terminal colours. |
-| `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
+| `bridgewatch.followLogSeconds` | `5` | How often, in seconds (2 to 300), an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
 `cliPath` and `configPath` are machine settings: they can be set in your user or remote
@@ -90,7 +90,8 @@ program the extension runs.
 - **Bridgewatch: Restart the Watch**
 - **Bridgewatch: Expand All**
 - **Bridgewatch: Open Configuration** and **Validate Configuration**: the config file, and
-  its problems in the Problems panel at their line and column (checked again on save)
+  its problems in the Problems panel at their line and column (checked again on save); a
+  problem with no place in the file, such as no file at all, is shown in a message
 - **Bridgewatch: Pause Notifications** and **Resume Notifications**
 - On a log tab: **Refresh Log**, **Scroll to Bottom**, **Open Job in Browser** and
   **Save Log As...**

@@ -17,7 +17,7 @@ const tail = (lines: string[], truncated = false, extra: Partial<LogTail> = {}):
 /** A LogDocuments with a job that is live while `state.live` says so, and reads a test answers by hand. */
 function rig(seconds = 5) {
   const t = manualTimers();
-  const state = { live: true, seconds, reads: [] as { url: string; setting: string; answer(r: LogRead): void }[] };
+  const state = { live: true as boolean | null, seconds, reads: [] as { url: string; setting: string; answer(r: LogRead): void }[] };
   const docs = new LogDocuments({
     read: (url, setting) => new Promise<LogRead>((answer) => void state.reads.push({ url, setting, answer })),
     live: () => state.live,
@@ -73,9 +73,12 @@ describe("LogDocuments", () => {
     const ed = fake.editor(r.uri)!;
     expect(ed.reveals).toEqual([new Range(5, 0, 5, 0)]);
     expect(r.t.armed()).toEqual([5000]);
+    // The reveal moved the view to the new end, so the next lines are followed too.
+    expect(ed.visibleRanges).toEqual([new Range(1, 0, 5, 0)]);
     r.state.live = false;
     await r.step({ ok: true, tail: tail(["$ npm test", "1 passed", "Job succeeded"]) });
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# The job finished; this is its log as it ended.\n\n$ npm test\n1 passed\nJob succeeded\n`);
+    expect(ed.reveals).toEqual([new Range(5, 0, 5, 0), new Range(6, 0, 6, 0)]);
     expect([r.state.reads.length, r.t.armed()]).toEqual([2, []]);
   });
 
@@ -160,6 +163,47 @@ describe("LogDocuments", () => {
     expect(r.t.armed()).toEqual([5000]);
   });
 
+  it("follows on, every minute, a job the snapshot stops listing, and starts following only a listed one", async () => {
+    const r = rig();
+    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    r.state.live = null;
+    await r.step({ ok: true, tail: tail(["a", "b"]) });
+    expect(r.t.armed()).toEqual([60_000]);
+    expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following: the watch no longer lists this job, so it is read again every 60s while this tab is visible.\n\na\nb\n`);
+    await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
+    expect([r.t.armed(), r.text()]).toEqual([[], `# test:unit: ${URL1}\n\na\nb\n`]);
+  });
+
+  it("ends with the read after the end even when it fails, keeping the failure in the header", async () => {
+    const r = rig();
+    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    r.state.live = false;
+    await r.step({ ok: false, message: "GitLab refused: 502" });
+    expect(r.t.armed()).toEqual([]);
+    expect(r.text()).toBe(`# test:unit: ${URL1}\n# The job finished, and the last read failed (GitLab refused: 502); this is the log as last read. Refresh Log reads it again.\n\na\n`);
+  });
+
+  it("puts a failed read's message on one header line, so the tail stays where the colours are", async () => {
+    const r = rig();
+    await r.docs.open(URL1, "test:unit", "", tail(["a"], false, { styles: [[{ start: 0, end: 1, fg: "red", bg: null, bold: false, italic: false, underline: false }]] }));
+    await r.step({ ok: false, message: "GitLab refused: 502\n  Bad Gateway\n" });
+    expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following the running job. The last read failed (GitLab refused: 502 Bad Gateway); trying again in 5s.\n\na\n`);
+    expect(fake.editor(r.uri)!.decorations.get(fake.state.decorationTypes[0])).toEqual([new Range(3, 0, 3, 1)]);
+  });
+
+  it("drops a follow read that an open overtook, and an open meanwhile shows the tab without a second read", async () => {
+    const r = rig();
+    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    expect(await r.docs.showReading(URL1)).toBe(false);
+    r.t.fire(5000);
+    expect([await r.docs.showReading(URL1), await r.docs.showReading("https://gitlab.example/p/-/jobs/404")]).toEqual([true, false]);
+    await r.docs.open(URL1, "test:unit", "", tail(["a", "b", "c"]));
+    r.state.reads[0].answer({ ok: true, tail: tail(["a", "b"]) });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(r.text()?.endsWith("a\nb\nc\n")).toBe(true);
+  });
+
   it("stops following when bridgewatch.followLogSeconds is set to 0, and never follows with it at 0", async () => {
     const r = rig();
     await r.docs.open(URL1, "test:unit", "", tail(["a"]));
@@ -169,6 +213,23 @@ describe("LogDocuments", () => {
     expect(r.text()).toBe(`# test:unit: ${URL1}\n\na\n`);
     await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
     expect(r.t.armed()).toEqual([]);
+    // Turned on again: the log of the running job follows again; another setting, or a
+    // job that is not running, changes nothing.
+    const changed = (key: string) => fake.state.configEvents.fire({ affectsConfiguration: (k: string) => k === key });
+    changed("bridgewatch.followLogSeconds");
+    expect(r.t.armed()).toEqual([]);
+    r.state.seconds = 5;
+    changed("bridgewatch.logLines");
+    expect(r.t.armed()).toEqual([]);
+    r.state.live = false;
+    changed("bridgewatch.followLogSeconds");
+    expect(r.t.armed()).toEqual([]);
+    r.state.live = true;
+    changed("bridgewatch.followLogSeconds");
+    expect(r.t.armed()).toEqual([5000]);
+    expect(r.text()).toContain("# Following the running job: read again every 5s");
+    changed("bridgewatch.followLogSeconds");
+    expect(r.t.armed()).toEqual([5000]);
   });
 
   it("opens a log opened again in the same tab, with what was read now, and its following as the job is now", async () => {
@@ -352,6 +413,15 @@ describe("LogDocuments", () => {
       expect(fake.state.decorationTypes).toHaveLength(2);
       r.docs.dispose();
       expect(fake.state.decorationTypes.every((t) => t.disposed)).toBe(true);
+    });
+
+    it("paints a read whose text is the same and whose colours are not", async () => {
+      const r = rig();
+      await r.docs.open(URL1, "test:unit", "", tail(["x"], false, { styles: [[span({ fg: "red" })]] }));
+      await r.step({ ok: true, tail: tail(["x"], false, { styles: [[span({ fg: "green" })]] }) });
+      const [redType, greenType] = fake.state.decorationTypes;
+      const ed = fake.editor(r.uri)!;
+      expect([ed.decorations.get(redType), ed.decorations.get(greenType)]).toEqual([[], [new Range(3, 0, 3, 1)]]);
     });
 
     it("gives at most MAX_LOOKS styles a decoration type, and shows the rest plain", async () => {

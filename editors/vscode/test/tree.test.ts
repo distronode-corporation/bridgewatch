@@ -138,6 +138,16 @@ describe("buildTree", () => {
     expect(newest.children.map((n) => n.label)).toEqual(["test", "(no stage)", "trigger:x"]);
     const lint = newest.children[1].children[0];
     expect([lint.description, lint.contextValue, lint.tooltip]).toEqual(["a.ts:1: nope", "job", "lint\nfailed\na.ts:1: nope"]);
+    expect(newest.children[1].id).toBe(`${newest.id}/nostage`);
+    // A stage really named "(no stage)" is its own row, not merged with the jobs that have none.
+    const named = buildTree(
+      snapshot({ ...s, watches: [{ ...s.watches[0], rows: [row({ id: 2, parent_jobs: [job({ id: 9, stage: null }), job({ id: 8, stage: "(no stage)", class: "blocking_failure", status: "failed" })] })] }] }),
+      NOW,
+    )[0].children[1].children;
+    expect(named.map((n) => [n.label, n.id.split("/").at(-1), n.children.length, n.icon.id])).toEqual([
+      ["(no stage)", "stage:(no stage)", 1, "error"],
+      ["(no stage)", "nostage", 1, "pass"],
+    ]);
     const x = newest.children[2];
     expect([x.description, x.contextValue, x.url]).toEqual(["running", "bridge", null]);
     // Open: the failure is a level further down.
@@ -491,6 +501,52 @@ describe("buildTree", () => {
       expect(ios.pipeline).toEqual({ url: `${PIPE}/9`, label: "child pipeline #9 of trigger:ios", watch: "w", children: false, cancel: false, retry: true });
       expect(busy.children[1].pipeline).toEqual({ url: `${PIPE}/1`, label: "pipeline #1", watch: "w", children: false, cancel: false, retry: true });
       expect(buildTree(s({ actions: true }), NOW)[0].children[0].pipeline?.children).toBe(true);
+    });
+
+    it("decides a pipeline's Cancel from its own status, and a child's from its jobs as well as its verdict", () => {
+      const PIPE = "https://gitlab.example/p/-/pipelines";
+      const bridge = (name: string, verdict: string, jobs: ReturnType<typeof job>[]) =>
+        ({ name, status: "success", verdict, verdict_jobs: [], child_id: jobs[0].id, child_url: `${PIPE}/${jobs[0].id}`, web_url: null, jobs, bridges: [] });
+      const tree = buildTree(
+        snapshot({
+          icon_state: "running",
+          watches: [
+            {
+              id: "w",
+              role: "primary",
+              icon_state: "running",
+              actions: true,
+              jobs: "all",
+              error: null,
+              rows: [
+                // Settled itself, though a child it started still runs: nothing of its own to cancel.
+                row({ id: 3, iid: 3, live: true, status: "success", state: "running", web_url: `${PIPE}/3`, bridges: [
+                  // An allowed-to-fail trigger reads as a warning while its child has failed jobs.
+                  bridge("warn", "warning", [job({ id: 5, name: "e2e", class: "warning_failure", status: "failed" })]),
+                  // A verdict not yet running, with a job already live in the child.
+                  bridge("busy", "pending", [job({ id: 6, name: "build", class: "live", status: "running" })]),
+                  bridge("done", "success", [job({ id: 7, name: "ok", class: "success", status: "success" })]),
+                ] }),
+                // Waiting on a schedule is not live, but a cancel stops it.
+                row({ id: 2, iid: 2, live: false, status: "scheduled", state: "pending", web_url: `${PIPE}/2` }),
+              ],
+            },
+          ],
+          errors: [],
+          last_poll: "x",
+        }),
+        NOW,
+      )[0];
+      const [parent, waiting] = tree.children;
+      const ref = (n: Node | undefined) => [n?.pipeline?.cancel, n?.pipeline?.retry];
+      const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
+      expect(ref(parent)).toEqual([false, false]);
+      expect(["warn", "busy", "done"].map((b) => ref(all(parent).find((n) => n.label === b)))).toEqual([
+        [false, true],
+        [true, false],
+        [false, false],
+      ]);
+      expect(ref(waiting)).toEqual([true, false]);
     });
 
     it("spins a job with a write in flight and offers it nothing more until it lands", () => {

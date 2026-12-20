@@ -13,7 +13,7 @@ import { basename, isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
-import { type JobAction, type PipelineAction, type PipelineWrite, confirmText, pipelineActions, pipelineConfirmText } from "./actions";
+import { type JobAction, type PipelineAction, type PipelineWrite, confirmText, pipelineActions, pipelineConfirmText, writeKey } from "./actions";
 import {
   ACTIONS_URL,
   EXIT,
@@ -321,7 +321,10 @@ class Controller {
         const r = await this.readTail(url, setting);
         return "lines" in r ? { ok: true, tail: r } : { ok: false, message: r.problem.kind === "missing" ? "bridgewatch CLI not found" : r.problem.message };
       },
-      live: (url) => (this.snapshot === null ? undefined : findJob(this.snapshot, url))?.class === "live",
+      live: (url) => {
+        const j = this.snapshot === null ? undefined : findJob(this.snapshot, url);
+        return j === undefined ? null : j.class === "live";
+      },
       seconds: () => followSeconds(vscode.workspace.getConfiguration("bridgewatch").get<unknown>("followLogSeconds", 5)),
       timers: this.timers,
     });
@@ -338,7 +341,11 @@ class Controller {
       events: {
         snapshot: (s) => this.onSnapshot(s),
         notify: (n, context) => void this.onNotify(n, context),
-        problem: (p) => this.onProblem(p),
+        // The watch has stopped answering: the view keeps its last snapshot, but its times stop moving.
+        problem: (p) => {
+          this.stopTicking();
+          this.onProblem(p);
+        },
         log: (line) => this.output.info(line),
       },
     });
@@ -452,6 +459,7 @@ class Controller {
   async restart(): Promise<void> {
     this.announced = null;
     this.barFromSnapshot = false;
+    this.stopTicking();
     this.show(STARTING);
     await this.watcher.start();
   }
@@ -569,12 +577,19 @@ class Controller {
    * `actions = true` check stays the safety net. The extension sends nothing itself. One
    * write per target (`key`, its page) at a time, with a spinner on its node meanwhile.
    */
-  private async write(key: string, question: string, verb: string, args: string[], quiet: string, watch: string): Promise<void> {
+  private async write(key: string, question: string, verb: string, args: string[], quiet: string, watch: string, still: { what: string; is: (n: Node) => boolean }): Promise<void> {
     if (this.busy.has(key)) return;
     const setting = this.snapshotSetting;
     const pick = await vscode.window.showWarningMessage(question, { modal: true }, verb);
     // Another click may have sent it while this one was asking.
     if (pick !== verb || this.disposed || this.busy.has(key)) return;
+    // A snapshot that came while the question was open decides: the job may have finished,
+    // started or lost its account's `actions`, and then the answer is to a question that no
+    // longer stands.
+    if (!this.inTree(still.is)) {
+      void vscode.window.showInformationMessage(`Bridgewatch: nothing was sent: ${still.what} changed while you were asked. Look again, and try once more if it still applies.`);
+      return;
+    }
     this.busy.add(key);
     this.drawTree();
     let result;
@@ -612,7 +627,11 @@ class Controller {
     if (job === null || url === null || !job[action]) return;
     const verb = { retry: "Retry", play: "Play", cancel: "Cancel Job" }[action];
     const done = { retry: "retried", play: "started", cancel: "canceled" }[action];
-    return this.write(url, confirmText(action, job.name, job.where, job.watch, job.provider), verb, [action, url, "--yes"], `${done} ${job.name}`, job.watch);
+    const is = (n: Node): boolean => n.jobUrl === url && n.job !== null && n.job[action];
+    // GitHub cancels a whole run, not one job: a cancel of any of its jobs is the run's write,
+    // in flight once with its Cancel Pipeline.
+    const key = action === "cancel" && job.provider === "github" ? writeKey(url) : url;
+    return this.write(key, confirmText(action, job.name, job.where, job.watch, job.provider), verb, [action, url, "--yes"], `${done} ${job.name}`, job.watch, { what: job.name, is });
   }
 
   /**
@@ -626,7 +645,14 @@ class Controller {
     const cancel = action === "cancel";
     const args = cancel ? ["cancel", p.url, "--yes"] : ["retry", p.url, "--failed", "--yes"];
     const quiet = cancel ? `canceled ${p.label}` : `retrying the failed jobs of ${p.label}`;
-    return this.write(p.url, pipelineConfirmText(action, p.label, p.watch, p.children), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch);
+    const is = (n: Node): boolean => n.pipeline !== null && n.pipeline.url === p.url && n.pipeline[action];
+    return this.write(writeKey(p.url), pipelineConfirmText(action, p.label, p.watch, p.children), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch, { what: p.label, is });
+  }
+
+  /** Whether the view as it is now has a node `is` accepts. */
+  private inTree(is: (n: Node) => boolean): boolean {
+    const any = (nodes: Node[]): boolean => nodes.some((n) => is(n) || any(n.children));
+    return any(this.provider.getChildren());
   }
 
   /** The node a watch's subtree draws for its pipeline `id`, which carries what its writes need. */
@@ -656,6 +682,9 @@ class Controller {
    */
   async pipelineActions(): Promise<void> {
     const s = this.snapshot;
+    // The config of the run that made this snapshot: the log below is read with it, even
+    // when a new run's snapshot lands while a pick is open.
+    const setting = this.snapshotSetting;
     const primaries = s === null ? [] : primaryWatches(s);
     const candidates = primaries.length > 0 || s === null ? primaries : s.watches;
     let w: WatchView | undefined = candidates[0];
@@ -683,13 +712,13 @@ class Controller {
     const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${w.id}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
     // Each item is offered only when what it needs is there: a failure for the log and the
     // retry, a row with a page for the browser.
-    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode);
+    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode, setting);
   }
 
-  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined, rowNode: Node | undefined): Promise<unknown> {
+  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined, rowNode: Node | undefined, setting: string): Promise<unknown> {
     switch (pick.action) {
       case "log":
-        return this.openLog(failed.job.web_url, failed.job.name, this.snapshotSetting);
+        return this.openLog(failed.job.web_url, failed.job.name, setting);
       case "retry":
         return this.jobAction("retry", node);
       case "cancelPipeline":
@@ -899,6 +928,11 @@ class Controller {
   /** `bridgewatch log <job-url> --json`, opened as a read-only document (nothing is written to disk), followed while the job runs. */
   async openLog(url: string | null, name: string | null, setting: string, step?: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
+    // A read of this log is already on its way: it brings the tab up to date, so no second one.
+    if (await this.logs.showReading(url)) {
+      if (step !== undefined) this.logs.reveal(url, step);
+      return;
+    }
     const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.readTail(url, setting));
     if (this.disposed) return;
     if (!("lines" in r)) return r.bar ? this.onProblem(r.problem) : void this.announce(r.problem, this.configFor(setting));

@@ -147,8 +147,15 @@ export class FakeEditor {
     if (type.disposed) throw new Error("a disposed decoration type");
     this.decorations.set(type, ranges);
   }
-  revealRange(range: Range): void {
+  /** Records the call and scrolls as the real one does: a line out of view comes into it, at the top when asked. */
+  revealRange(range: Range, type?: number): void {
     this.reveals.push(range);
+    const shown = this.visibleRanges[0];
+    if (shown === undefined) return;
+    const height = shown.end.line - shown.start.line;
+    const line = range.start.line;
+    const top = type === TextEditorRevealType.AtTop ? line : line < shown.start.line ? line : line > shown.end.line ? line - height : shown.start.line;
+    this.visibleRanges = [new Range(top, 0, top + height, 0)];
   }
 }
 

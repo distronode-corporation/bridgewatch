@@ -44,12 +44,15 @@ The status bar shows the verdict of the primary watches with the icon for its
 the CLI computes across them, and the tooltip lists each.
 
 Click it for **Bridgewatch: Pipeline Actions** (also in the Command Palette), a list built
-from the latest snapshot for the primary watch, asking first which watch when there are
-several:
+from the latest snapshot for the primary watch (or, in a config with no primary watch, for
+one of the others), asking first which watch when there are several:
 
-- when the newest pipeline failed, **Open Log** of its first failure (first in the list,
-  with the failing line underneath) and, on an account with `actions = true`, **Retry**
-  it, through the same confirm as the view's [Retry](#retry-play-and-cancel);
+- when the newest pipeline failed, or deployed with something failed beside it, **Open
+  Log** of its first failure (first in the list, with the failing line underneath) and, on
+  an account with `actions = true`, **Retry** it, through the same confirm as the view's
+  [Retry](#retry-play-and-cancel);
+- on an account with `actions = true`, **Cancel Pipeline** while the newest pipeline runs,
+  or **Retry Failed Jobs** once it has failed or was canceled, through the same confirm;
 - **Open Pipeline** in the browser, with its commit, branch, source and age underneath;
 - **Wait for This Commit** (not in a workspace you have not trusted), **Show Watches**
   and **Restart the Watch**.
@@ -85,8 +88,9 @@ show. Each job has its own icon and words, as GitLab Workflow draws them:
 | canceled | slash | canceled |
 | a status this version does not know | question mark | the status |
 
-A stage takes the icon of its most pressing job (a failure, then a running job, then a
-manual one), and failed jobs come first within their stage. A pipeline shows
+A stage takes the icon of its most pressing job: a failure that blocks, then a running job,
+then a manual one, then a failure allowed to fail, then anything else. Within a stage the
+failures that block come first, and the other jobs keep the pipeline's order. A pipeline shows
 its age and what started it (push, schedule, merge request), then its branch, which is left
 out when every pipeline of the watch is on the same one (the watch's tooltip names it
 instead); hover for the full commit and the failures. A job shows how long it ran first, so
@@ -285,7 +289,7 @@ secret (the arguments of a `token = { command = [...] }`, or a user and password
 | `bridgewatch.notifications` | `failures` | Which notifications to show: `failures`, `all` or `off` (see [Notifications](#notifications)). |
 | `bridgewatch.logLines` | `2000` | How many of a log's last lines a log tab reads; `0` reads every line of its last 4 MiB. |
 | `bridgewatch.logColours` | `true` | Show a log's colours, bold, italic and underline. The 16 named colours follow the theme's terminal colours. |
-| `bridgewatch.followLogSeconds` | `5` | How often an open log of a running job is read again while its tab is visible; `0` reads a log once. |
+| `bridgewatch.followLogSeconds` | `5` | How often, in seconds (2 to 300), an open log of a running job is read again while its tab is visible; `0` reads a log once. |
 | `bridgewatch.notifyOnFailure` | `true` | Deprecated: `false` reads as `notifications: off` while that is left at `failures`. |
 
 `cliPath` and `configPath` are machine-scoped: VS Code reads them from user or remote

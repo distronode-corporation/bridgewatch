@@ -76,8 +76,12 @@ export function stepLook(s: Pick<JobStep, "status" | "conclusion">): Look {
     case "timed_out":
     case "startup_failure":
       return look("error", "testing.iconFailed", s.conclusion === "failure" ? "failed" : s.conclusion.replaceAll("_", " "));
+    // As the core classifies a conclusion (status.rs): stale is a skip, action_required a manual gate.
     case "skipped":
+    case "stale":
       return look("debug-step-over", "disabledForeground", "skipped");
+    case "action_required":
+      return look("debug-pause", "list.warningForeground", "waiting for approval");
     case "cancelled":
       return look("circle-slash", "disabledForeground", "canceled");
     default:

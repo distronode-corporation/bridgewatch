@@ -23,12 +23,37 @@ describe("the extension holds no token and sends nothing itself", () => {
     expect(files.length).toBeGreaterThanOrEqual(9);
   });
 
-  it("opens no network connection of its own", () => {
+  // Every way a module is named, in either quote: `from "x"`, `import "x"`, `import("x")`, `require("x")`.
+  const MODULE = /\b(?:from|import|require)\s*\(?\s*["'`]([^"'`]+)["'`]/g;
+  // Every import of child_process, whatever its form, with what it imports.
+  const CHILD_PROCESS = /\bimport\s+([^;]*?)\s+from\s+["'`]node:child_process["'`]/g;
+  /** The names a child_process import takes, or null when it is not a plain named import. */
+  const imported = (clause: string): string[] | null => {
+    const braces = /^(?:type\s+)?\{([^}]*)\}$/.exec(clause.trim());
+    return braces === null ? null : braces[1].split(",").map((n) => n.trim().replace(/^type\s+/, "")).filter((n) => n !== "");
+  };
+
+  it("catches what it is meant to: either quote, and every form of import", () => {
+    const modules = (c: string) => [...c.matchAll(MODULE)].map((m) => m[1]);
+    expect(modules(`import { get } from 'node:https'; import "undici"; const n = require("net"); await import(\`tls\`);`)).toEqual(["node:https", "undici", "net", "tls"]);
+    const clauses = (c: string) => [...c.matchAll(CHILD_PROCESS)].map((m) => imported(m[1]));
+    expect(clauses(`import * as cp from "node:child_process"; import cp2 from 'node:child_process'; import { exec, type ChildProcess } from "node:child_process";`)).toEqual([null, null, ["exec", "ChildProcess"]]);
+  });
+
+  it("opens no network connection of its own: it loads only vscode, its own files and a few local node modules", () => {
+    const ALLOWED = new Set(["vscode", "node:child_process", "node:fs", "node:os", "node:path", "node:string_decoder"]);
+    let seen = 0;
     for (const f of files) {
       const c = code(f);
-      expect(c, f).not.toMatch(/from\s+"(node:)?(https?|http2|net|tls|dgram|undici)"/);
+      for (const [, m] of c.matchAll(MODULE)) {
+        seen += 1;
+        expect(m.startsWith("./") || ALLOWED.has(m), `${f}: ${m}`).toBe(true);
+      }
+      // Nothing loaded by a name made at run time.
+      expect(c, f).not.toMatch(/\b(?:require|import)\s*\(\s*[^"'`\s]/);
       expect(c, f).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket/);
     }
+    expect(seen).toBeGreaterThan(20);
   });
 
   it("keeps no secret: no SecretStorage, and no state saved through the extension context", () => {
@@ -39,15 +64,15 @@ describe("the extension holds no token and sends nothing itself", () => {
   });
 
   it("starts processes in one place only, cli.ts's spawner, never through a shell", () => {
-    const spawning = files.filter((f) => /from\s+"node:child_process"/.test(code(f)) && /import\s+\{[^}]*\bspawn\b/.test(code(f)));
-    expect(spawning).toEqual(["cli.ts"]);
-    // Nothing else is taken from child_process: no exec (a shell), no execFile, fork or sync runs.
-    for (const f of files) {
-      for (const m of code(f).matchAll(/import\s+(type\s+)?\{([^}]*)\}\s+from\s+"node:child_process"/g)) {
-        const names = m[2].split(",").map((n) => n.trim().replace(/^type\s+/, "")).filter((n) => n !== "");
-        expect(names.every((n) => n === "ChildProcess" || n === "spawn"), `${f}: ${names.join(", ")}`).toBe(true);
-      }
+    // Only named imports of child_process, and only these names.
+    const clauses = files.flatMap((f) => [...code(f).matchAll(CHILD_PROCESS)].map((m) => [f, m[1]] as const));
+    expect(clauses.length).toBeGreaterThan(0);
+    for (const [f, clause] of clauses) {
+      const names = imported(clause);
+      expect(names, `${f}: import ${clause}`).not.toBeNull();
+      expect(names!.every((n) => n === "ChildProcess" || n === "spawn"), `${f}: ${names!.join(", ")}`).toBe(true);
     }
+    expect(clauses.filter(([, clause]) => /\bspawn\b/.test(clause)).map(([f]) => f)).toEqual(["cli.ts"]);
     expect(code("cli.ts")).toMatch(/shell:\s*false/);
   });
 

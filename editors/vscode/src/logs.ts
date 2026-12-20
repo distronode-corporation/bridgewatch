@@ -42,8 +42,11 @@ export type LogRead = { ok: true; tail: LogTail } | { ok: false; message: string
 export type LogDeps = {
   /** Read the log's tail with the CLI, as the first read did. */
   read(url: string, setting: string): Promise<LogRead>;
-  /** Whether the job is still running in the newest snapshot. */
-  live(url: string): boolean;
+  /**
+   * Whether the job is still running in the newest snapshot; null when the snapshot no
+   * longer lists it (its pipeline scrolled off the watch's rows), so nobody knows.
+   */
+  live(url: string): boolean | null;
   /** `bridgewatch.followLogSeconds`, through {@link followSeconds}. */
   seconds(): number;
   timers: Timers;
@@ -69,6 +72,8 @@ type Entry = {
   error: string;
   timer: unknown;
   reading: boolean;
+  /** Counts the opens: a read that started before the latest open is dropped, since the open had newer text. */
+  generation: number;
   /** Scrolled to the end before the last read, so the next change scrolls there again. */
   stick: boolean;
 };
@@ -91,6 +96,9 @@ export function look(s: StyleSpan): vscode.DecorationRenderOptions {
   if (s.underline) options.textDecoration = "underline";
   return options;
 }
+
+/** How often a log is read whose job the snapshot no longer lists: it may still run, but nothing says. */
+export const UNLISTED_SECONDS = 60;
 
 /** The commands on a log's editor title, each taking the log's URI (or the active editor's). */
 export const LOG_COMMANDS = ["bridgewatch.refreshLog", "bridgewatch.scrollLogToBottom", "bridgewatch.openLogInBrowser", "bridgewatch.saveLogAs"] as const;
@@ -117,12 +125,15 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
       vscode.commands.registerCommand(LOG_COMMANDS[1], (uri?: vscode.Uri) => this.scrollToBottom(uri)),
       vscode.commands.registerCommand(LOG_COMMANDS[2], (uri?: vscode.Uri) => this.openInBrowser(uri)),
       vscode.commands.registerCommand(LOG_COMMANDS[3], (uri?: vscode.Uri) => this.saveAs(uri)),
+      vscode.workspace.onDidChangeConfiguration((c) => {
+        if (c.affectsConfiguration("bridgewatch.followLogSeconds")) this.followAgain();
+      }),
     ];
   }
 
   provideTextDocumentContent(uri: vscode.Uri): string {
     const e = this.byUri(uri);
-    return e === undefined ? CLOSED : render(e, this.deps.seconds());
+    return e === undefined ? CLOSED : render(e, this.deps.seconds(), this.deps.live(e.url));
   }
 
   /** One fold per section of more than one line. */
@@ -166,14 +177,17 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
       this.next += 1;
       const key = String(this.next);
       const file = name.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "job";
-      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, stick: false };
+      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false };
       this.entries.set(key, e);
       this.byUrl.set(url, key);
     }
     e.tail = tail;
     e.setting = setting;
     e.failures = 0;
-    e.mode = this.deps.live(url) && this.deps.seconds() > 0 ? "following" : "still";
+    e.generation += 1;
+    // Only a job the snapshot says runs is followed from the start; one that drops out of the
+    // snapshot later is followed on, more slowly, since it may still run.
+    e.mode = this.deps.live(url) === true && this.deps.seconds() > 0 ? "following" : "still";
     // A read armed for the log as it was is replaced by one for the log as it is now.
     this.deps.timers.clear(e.timer);
     e.timer = null;
@@ -192,6 +206,29 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     for (const l of this.looks.values()) l.dispose();
     this.looks.clear();
     this.changed.dispose();
+  }
+
+  /**
+   * Show the tab of `url` when a read of it is already on its way, and say so: that read
+   * brings the log up to date, so an open meanwhile starts no second one.
+   */
+  async showReading(url: string): Promise<boolean> {
+    const key = this.byUrl.get(url);
+    const e = key === undefined ? undefined : this.entries.get(key);
+    if (e === undefined || !e.reading) return false;
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(e.uri), { preview: true });
+    return true;
+  }
+
+  /** `bridgewatch.followLogSeconds` turned on again: a log left still because it was off follows its running job again. */
+  private followAgain(): void {
+    if (this.deps.seconds() === 0) return;
+    for (const e of this.entries.values()) {
+      if (e.mode !== "still" || this.deps.live(e.url) !== true) continue;
+      e.mode = "following";
+      this.changed.fire(e.uri);
+      this.schedule(e);
+    }
   }
 
   /**
@@ -253,7 +290,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
   async saveAs(uri?: vscode.Uri): Promise<void> {
     const e = this.byUri(uri);
     if (e === undefined) return;
-    const text = render(e, this.deps.seconds());
+    const text = render(e, this.deps.seconds(), this.deps.live(e.url));
     const target = await vscode.window.showSaveDialog({ saveLabel: "Save Log", filters: { Log: ["log", "txt"] } });
     if (target !== undefined) await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(text));
   }
@@ -265,7 +302,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
   /** Arm the next read: only while following and visible, and never beside one already armed or running. */
   private schedule(e: Entry): void {
     if (e.mode !== "following" || e.timer !== null || e.reading || this.editors(e).length === 0) return;
-    const seconds = e.failures === 0 ? this.deps.seconds() : backoffSeconds(e.failures);
+    const seconds = e.failures > 0 ? backoffSeconds(e.failures) : this.deps.live(e.url) === null ? UNLISTED_SECONDS : this.deps.seconds();
     e.timer = this.deps.timers.set(() => void this.read(e), seconds * 1000);
   }
 
@@ -276,21 +313,29 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
       return this.changed.fire(e.uri);
     }
     // Settled before this read started, so this read is the one after the end.
-    const settled = !this.deps.live(e.url);
+    const settled = this.deps.live(e.url) === false;
+    const generation = e.generation;
     e.reading = true;
     const r = await this.deps.read(e.url, e.setting);
     e.reading = false;
-    if (this.entries.get(e.key) !== e) return;
+    // Closed meanwhile, or opened again with a newer read: this one has nothing to add.
+    if (this.entries.get(e.key) !== e || e.generation !== generation) return;
+    const before = render(e, this.deps.seconds(), this.deps.live(e.url));
     if (r.ok) {
       e.tail = r.tail;
       e.failures = 0;
-      if (settled) e.mode = "finished";
     } else {
       e.failures += 1;
-      e.error = r.message;
+      // One line, or each line after the first would move the tail down the document.
+      e.error = r.message.replace(/\s*\n\s*/g, " ").trim();
     }
+    // The read after the end is the last, whether it worked or not.
+    if (settled) e.mode = "finished";
     e.stick = this.editors(e).some((ed) => atEnd(ed));
     this.changed.fire(e.uri);
+    // The same text with other colours (a line redrawn after a carriage return) changes no
+    // document, so nothing else would paint it.
+    if (render(e, this.deps.seconds(), this.deps.live(e.url)) === before) this.paint(e);
     this.schedule(e);
   }
 
@@ -370,19 +415,24 @@ function sections(tail: LogTail): LogSection[] {
 
 /** The document line of the tail's first line: after the header and its blank line. */
 function offset(e: Entry, seconds: number): number {
-  return header(e, seconds).length + 1;
+  // Every following header is one line, so how many there are does not depend on `live`.
+  return header(e, seconds, true).length + 1;
 }
 
-function render(e: Entry, seconds: number): string {
-  return [...header(e, seconds), "", ...e.tail.lines].join("\n") + "\n";
+function render(e: Entry, seconds: number, live: boolean | null): string {
+  return [...header(e, seconds, live), "", ...e.tail.lines].join("\n") + "\n";
 }
 
-function header(e: Entry, seconds: number): string[] {
+function header(e: Entry, seconds: number, live: boolean | null): string[] {
   const header = [`# ${e.name}: ${e.url}`];
   if (e.mode === "following" && e.failures > 0) {
     header.push(`# Following the running job. The last read failed (${e.error}); trying again in ${backoffSeconds(e.failures)}s.`);
+  } else if (e.mode === "following" && live === null) {
+    header.push(`# Following: the watch no longer lists this job, so it is read again every ${UNLISTED_SECONDS}s while this tab is visible.`);
   } else if (e.mode === "following") {
     header.push(`# Following the running job: read again every ${seconds}s while this tab is visible.`);
+  } else if (e.mode === "finished" && e.failures > 0) {
+    header.push(`# The job finished, and the last read failed (${e.error}); this is the log as last read. Refresh Log reads it again.`);
   } else if (e.mode === "finished") {
     header.push("# The job finished; this is its log as it ended.");
   }

@@ -48,7 +48,31 @@ describe("WatchesProvider", () => {
       ["l3", { expand: 3, select: false, focus: false }],
       ["a", { select: false, focus: false }],
     ]);
+    // A snapshot landing during the first reveal: the rest reveal the new tree's nodes, and one gone is skipped.
     calls.length = 0;
+    const a2 = node("a", [node("l1", [node("l2", [node("l3", [node("l4", [node("l5", [node("job")])])])])])]);
+    const seen: Node[] = [];
+    await p.expandAll({
+      reveal: (n: Node) => {
+        seen.push(n);
+        if (seen.length === 1) p.set([a2]);
+        return Promise.resolve();
+      },
+    });
+    expect(seen.map((n) => n.id)).toEqual(["a", "l3", "a"]);
+    expect(seen[1]).toBe(a2.children[0].children[0].children[0]);
+    expect(seen[2]).toBe(a2);
+    calls.length = 0;
+    const gone: string[] = [];
+    p.set([a, b]);
+    await p.expandAll({
+      reveal: (n: Node) => {
+        gone.push(n.id);
+        p.set([b]);
+        return Promise.resolve();
+      },
+    });
+    expect(gone).toEqual(["a", "b"]);
     p.set([]);
     await p.expandAll({ reveal: (n: Node, o?: unknown) => Promise.resolve(void calls.push([n.id, o])) });
     expect(calls).toEqual([]);

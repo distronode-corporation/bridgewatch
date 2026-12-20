@@ -99,7 +99,9 @@ describe("GitHub steps", () => {
     expect(words("completed", "startup_failure")).toEqual(["error", "testing.iconFailed", "startup failure", null]);
     expect(words("completed", "skipped")).toEqual(["debug-step-over", "disabledForeground", "skipped", null]);
     expect(words("completed", "cancelled")).toEqual(["circle-slash", "disabledForeground", "canceled", null]);
-    expect(words("completed", "action_required")).toEqual(["question", "disabledForeground", "action required", null]);
+    expect(words("completed", "stale")).toEqual(["debug-step-over", "disabledForeground", "skipped", null]);
+    expect(words("completed", "action_required")).toEqual(["debug-pause", "list.warningForeground", "waiting for approval", null]);
+    expect(words("completed", "neutral")).toEqual(["question", "disabledForeground", "neutral", null]);
     expect(words("completed", null)).toEqual(["question", "disabledForeground", "finished", null]);
   });
 

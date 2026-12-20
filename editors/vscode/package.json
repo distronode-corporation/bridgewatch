@@ -444,7 +444,7 @@
           ],
           "default": "failures",
           "scope": "machine",
-          "markdownDescription": "Which of the CLI's notifications to show. Warnings about a token or sign-in show whatever this says. **Bridgewatch: Pause Notifications** silences the rest for an hour or until resumed."
+          "markdownDescription": "Which of the CLI's notifications to show. Warnings about a token or sign-in always show, even with `off`. **Bridgewatch: Pause Notifications** silences the rest for an hour or until resumed."
         },
         "bridgewatch.notifyOnFailure": {
           "type": "boolean",
@@ -471,7 +471,7 @@
           "default": 5,
           "minimum": 0,
           "maximum": 300,
-          "markdownDescription": "How often, in seconds, an open log of a running job is read again while its tab is visible, until the job finishes. `0` reads a log once and never follows it."
+          "markdownDescription": "How often, in seconds, an open log of a running job is read again while its tab is visible, until the job finishes. `0` reads a log once and never follows it; anything between 0 and 2 is read as 2."
         },
         "bridgewatch.logLines": {
           "type": "number",

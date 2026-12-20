@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { canCancel, canPlay, canRetry, codeSpan, confirmText, failureMarkdown, isPipelinePage, pipelineActions, pipelineConfirmText, projectOf } from "../src/actions";
+import { canCancel, canPlay, canRetry, codeSpan, confirmText, failureMarkdown, isPipelinePage, pipelineActions, pipelineConfirmText, projectOf, writeKey } from "../src/actions";
 
 describe("Copy Failure", () => {
   // The same three cases, inputs and outputs as the tray's own tests
@@ -110,6 +110,19 @@ describe("Cancel and Retry Failed Jobs", () => {
       "https://github.com/o/r/actions",
     ]) {
       expect(isPipelinePage(url), String(url)).toBe(false);
+    }
+  });
+
+  it("keys a write on its page, and every page of a GitHub run on the run", () => {
+    for (const [url, key] of [
+      ["https://github.com/o/r/actions/runs/5/job/6", "https://github.com/o/r/actions/runs/5"],
+      ["https://github.com/o/r/actions/runs/5/attempts/2", "https://github.com/o/r/actions/runs/5"],
+      ["https://github.com/o/r/actions/runs/5", "https://github.com/o/r/actions/runs/5"],
+      ["https://gitlab.example/g/p/-/pipelines/42", "https://gitlab.example/g/p/-/pipelines/42"],
+      ["https://gitlab.example/g/p/-/jobs/42", "https://gitlab.example/g/p/-/jobs/42"],
+      ["not a url", "not a url"],
+    ]) {
+      expect(writeKey(url), url).toBe(key);
     }
   });
 

@@ -51,6 +51,22 @@ export function isPipelinePage(url: string | null): boolean {
   return /\/-\/pipelines\/\d+\/?$/.test(u.pathname) || /^\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\/attempts\/\d+)?\/?$/.test(u.pathname);
 }
 
+/**
+ * What a write is in flight on, one at a time: the URL itself, except that every page of a
+ * GitHub workflow run (a job's, an attempt's) is that run's, since GitHub cancels a run
+ * whole. A URL that does not parse is its own key.
+ */
+export function writeKey(url: string): string {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return url;
+  }
+  const run = /^\/[^/]+\/[^/]+\/actions\/runs\/\d+/.exec(u.pathname);
+  return run === null ? url : `${u.origin}${run[0]}`;
+}
+
 /** The longest run of backticks in `text`. */
 function longestBacktickRun(text: string): number {
   let longest = 0;
