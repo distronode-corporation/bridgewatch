@@ -8,7 +8,9 @@ name: CodeQL
 # languages and the same `security-extended` suite: `actions` (these workflow files),
 # `javascript-typescript` (the Svelte frontend, the npm launcher and the VS Code
 # extension), `python` (the scripts) and `rust` (the workspace). Every language runs with
-# `build-mode: none`, so nothing is built and no project code runs in this workflow.
+# `build-mode: none`: CodeQL reads the source without a full build of the project. For
+# Rust that is not the same as running none of its code, since rust-analyzer still
+# compiles and runs build scripts and procedural macros to resolve the source.
 #
 # Why not default setup: it does not analyse a pull request from a fork, so the `main`
 # ruleset's code scanning rule waits for CodeQL results that never come and the pull
