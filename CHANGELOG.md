@@ -13,6 +13,14 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Changed
+
+- Code scanning moves from GitHub's default setup to `.github/workflows/codeql.yml`, with
+  the same languages (actions, JavaScript and TypeScript, Python and Rust) and the same
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so the code scanning rule on `main` held every such pull request; the workflow analyses
+  them like any other.
+
 ## [2.3.0] - 2026-12-18
 
 bridgewatch 2.3 brings the verdict into VS Code. Bridgewatch for VS Code (preview) runs the

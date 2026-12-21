@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: Distronode Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: CodeQL
+
+# Code scanning in ADVANCED setup, replacing GitHub's default setup with the same four
+# languages and the same `security-extended` suite: `actions` (these workflow files),
+# `javascript-typescript` (the Svelte frontend, the npm launcher and the VS Code
+# extension), `python` (the scripts) and `rust` (the workspace). Every language runs with
+# `build-mode: none`, so nothing is built and no project code runs in this workflow.
+#
+# Why not default setup: it does not analyse a pull request from a fork, so the `main`
+# ruleset's code scanning rule waits for CodeQL results that never come and the pull
+# request cannot be merged. A workflow in the repository runs on every pull request,
+# fork or not. The job names are the ones default setup used, `Analyze (<language>)`,
+# and so are the categories, `/language:<language>`, so the alert history carries on.
+#
+# The `!github.event.repository.private` guard matters only if the repository is ever
+# private again: code scanning is not available to a private repository on the free plan,
+# so the upload would fail. `schedule` carries `repository` in its payload too, so the
+# weekly run is guarded the same way.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  schedule:
+    # Weekly, so new queries in a CodeQL release reach code that has not changed.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+# Nothing at the top level; the job below asks for exactly what it uses.
+permissions: {}
+
+# Per ref and per trigger. Pull requests and merge-queue runs cancel in flight: a superseded
+# PR analysis is waste, a superseded main or weekly analysis is the record for that commit.
+# A re-queued entry reuses its queue ref, so without this its new run waits behind the dead
+# run of the removed entry.
+concurrency:
+  group: codeql-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    # The Rust analysis is the long one, at about eight minutes.
+    timeout-minutes: 30
+    permissions:
+      security-events: write # upload the results
+      contents: read # check out the code
+      actions: read # read this run's workflow details
+    strategy:
+      # One language failing says nothing about the others; let each finish.
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript, python, rust]
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: '/language:${{ matrix.language }}'
