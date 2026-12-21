@@ -149,6 +149,14 @@ def self_test() -> int:
         "packaging/npm/package.json": "1.2.3",
         "editors/vscode/package.json": "1.2.3",
     }
+    # Written out again rather than read from TAURI_CONFIGS: a config dropped
+    # from that tuple would otherwise drop its case here too, and the self-test
+    # would keep passing without the rule. Listed here, its case fails instead.
+    tauri_configs = (
+        "src-tauri/tauri.conf.json",
+        "src-tauri/tauri.linux.conf.json",
+        "src-tauri/tauri.licenses.conf.json",
+    )
     # (name, literal overrides, Tauri configs given a version, tag, exit, output)
     cases = [
         (
@@ -164,7 +172,7 @@ def self_test() -> int:
         cases.append(
             (f"{name} bumped alone fails", {name: "9.9.9"}, {}, None, 1, "disagree")
         )
-    for name in TAURI_CONFIGS:
+    for name in tauri_configs:
         cases.append(
             (
                 f"version in {name} fails",
@@ -180,7 +188,7 @@ def self_test() -> int:
         ("matching bare tag passes", {}, {}, "1.2.3", 0, "agrees with tag"),
         ("mismatched v-prefixed tag fails", {}, {}, "v9.9.9", 1, "but the tag says"),
         ("mismatched bare tag fails", {}, {}, "9.9.9", 1, "but the tag says"),
-        ("double-v tag fails", {}, {}, "vv1.2.3", 1, "but the tag says"),       
+        ("double-v tag fails", {}, {}, "vv1.2.3", 1, "but the tag says"),
         ("empty tag fails", {}, {}, "", 1, "but the tag says"),
     ]
 
@@ -206,7 +214,7 @@ def self_test() -> int:
                 path.write_text(
                     json.dumps({"version": versions[literal]}), encoding="utf-8"
                 )
-            for config in TAURI_CONFIGS:
+            for config in tauri_configs:
                 path = root / config
                 path.parent.mkdir(parents=True, exist_ok=True)
                 data = (
