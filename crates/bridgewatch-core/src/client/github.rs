@@ -20,6 +20,7 @@
 //! | `Job.*` | the run's `/jobs`, `filter=latest` |
 //! | `Job.stage` | the caller of a `caller / callee` job name, else none |
 //! | `Job.allow_failure` | always `false`: the API has no such field |
+//! | `Job.steps` | the job's `steps`; GitLab jobs have none |
 //! | `Bridge` | **none.** A run has no trigger jobs |
 //!
 //! ⛔ [`CiClient::pipeline_bridges`] therefore answers with an empty list and
@@ -78,7 +79,7 @@ use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
-use super::log::{self as joblog, JobActionOutcome, LOG_TAIL_LINES, LogTail};
+use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::github as wire;
 use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
 use crate::config::{Account, ProjectRef, Provider};
@@ -510,13 +511,16 @@ impl GitHubClient {
     /// GitHub answers with a `302` to a signed blob URL, which is followed
     /// ONCE, by hand, without the token (see [`super::log`]). An instance that
     /// answers `200` with the log itself is read the same way, tail only.
-    pub async fn job_log_tail(
+    ///
+    /// As much of its end read and as many lines kept as `view` asks, with
+    /// its sections and, when asked, its styles.
+    pub async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        let max_bytes = max_bytes.max(1);
+        let max_bytes = view.max_bytes.max(1);
         let path = format!(
             "/repos/{}/actions/jobs/{job_id}/logs",
             repo_segment(project)?
@@ -541,11 +545,11 @@ impl GitHubClient {
         } else {
             first
         };
-        Ok(LogTail::from_body(
+        Ok(LogTail::from_view(
             &response.body,
             Provider::Github,
             response.truncated,
-            LOG_TAIL_LINES,
+            view,
         ))
     }
 
@@ -557,19 +561,68 @@ impl GitHubClient {
         project: &ProjectRef,
         job_id: u64,
     ) -> Result<JobActionOutcome, ClientError> {
+        self.post(project, &format!("jobs/{job_id}/rerun")).await?;
+        Ok(JobActionOutcome::default())
+    }
+
+    /// Cancel the workflow run job `job_id` belongs to, since GitHub cancels
+    /// runs and not jobs: `GET /repos/{owner}/{repo}/actions/jobs/{id}` for its
+    /// `run_id`, then [`Self::cancel_pipeline`]. A WRITE; see
+    /// [`CiClient::cancel_job`]. Refused before the read, too, when the
+    /// account has no `actions = true`.
+    pub async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError> {
+        if !self.actions {
+            return Err(ClientError::ActionsDisabled);
+        }
+        #[derive(serde::Deserialize)]
+        struct Job {
+            run_id: u64,
+        }
+        let path = format!("/repos/{}/actions/jobs/{job_id}", repo_segment(project)?);
+        let (job, _) = self.get_json::<Job>(&path).await?;
+        self.cancel_pipeline(project, job.run_id).await?;
+        Ok(JobActionOutcome::default())
+    }
+
+    /// `POST /repos/{owner}/{repo}/actions/runs/{id}/cancel`, answered `202`.
+    /// A WRITE; see [`CiClient::cancel_pipeline`].
+    pub async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        run_id: u64,
+    ) -> Result<(), ClientError> {
+        self.post(project, &format!("runs/{run_id}/cancel")).await
+    }
+
+    /// `POST /repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs`,
+    /// answered `201`: the run's failed jobs, and the jobs that need them, run
+    /// again as a new attempt. A WRITE; see [`CiClient::retry_pipeline`].
+    pub async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        run_id: u64,
+    ) -> Result<(), ClientError> {
+        self.post(project, &format!("runs/{run_id}/rerun-failed-jobs"))
+            .await
+    }
+
+    /// One write below `/repos/{owner}/{repo}/actions/`. Its answer has no
+    /// body worth reading.
+    async fn post(&self, project: &ProjectRef, rest: &str) -> Result<(), ClientError> {
         // ⛔ Before anything is built, let alone sent.
         if !self.actions {
             return Err(ClientError::ActionsDisabled);
         }
-        let path = format!(
-            "/repos/{}/actions/jobs/{job_id}/rerun",
-            repo_segment(project)?
-        );
+        let path = format!("/repos/{}/actions/{rest}", repo_segment(project)?);
         let request = self.request("POST", &path);
         self.conn
             .send(request, |r| write_status_error(r, &path))
             .await?;
-        Ok(JobActionOutcome::default())
+        Ok(())
     }
 
     /// A request to this account's API, credential and GitHub's two pinned
@@ -1037,13 +1090,13 @@ impl CiClient for GitHubClient {
         GitHubClient::project(self, project).await
     }
 
-    async fn job_log_tail(
+    async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        GitHubClient::job_log_tail(self, project, job_id, max_bytes).await
+        GitHubClient::job_log(self, project, job_id, view).await
     }
 
     async fn retry_job(
@@ -1066,6 +1119,30 @@ impl CiClient for GitHubClient {
             message: "GitHub Actions has no manual jobs to start; play is a GitLab action"
                 .to_string(),
         })
+    }
+
+    async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError> {
+        GitHubClient::cancel_job(self, project, job_id).await
+    }
+
+    async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        GitHubClient::cancel_pipeline(self, project, pipeline_id).await
+    }
+
+    async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        GitHubClient::retry_pipeline(self, project, pipeline_id).await
     }
 }
 

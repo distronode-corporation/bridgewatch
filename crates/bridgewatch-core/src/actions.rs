@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! One job, named by its URL: which account and project it belongs to, the end
-//! of its log, and the two things that can be done to it (retry, play).
+//! One job or pipeline, named by its URL: which account and project it
+//! belongs to, the end of a job's log, and what can be done to each (a job's
+//! retry, play and cancel; a pipeline's cancel and retry of its failed jobs).
 //!
 //! The tray and the CLI both start from a job's page URL, because that is what
 //! a person has: the popover's job rows link to it, and it is what gets pasted
@@ -12,12 +13,12 @@
 //! `base_url`, or for a github account the web host it implies), so a URL on a
 //! host no account names is refused rather than guessed at.
 //!
-//! [`perform`] is the one place a write is sent from and the one place it is
-//! logged: at `info`, with the account, the project, the job, the action and
-//! how it ended. Never a token: nothing here holds one, and every error's
+//! [`perform`] and [`perform_pipeline`] are the only places a write is sent
+//! from and the only places one is logged: at `info`, with the account, the
+//! project, the job or pipeline, the action and how it ended. Never a token: nothing here holds one, and every error's
 //! `Display` is built without one.
 
-use crate::client::{CiClient, ClientError, JobActionOutcome, LOG_TAIL_BYTES, LogTail};
+use crate::client::{CiClient, ClientError, JobActionOutcome, LogTail, LogView};
 use crate::config::{Account, Config, ProjectRef, Provider};
 
 /// A job, resolved against the configuration.
@@ -41,6 +42,9 @@ pub enum JobAction {
     Retry,
     /// Start a manual job (GitLab only).
     Play,
+    /// Stop a running or pending job. GitHub cancels workflow runs, not jobs,
+    /// so there it cancels the run the job belongs to.
+    Cancel,
 }
 
 impl JobAction {
@@ -49,6 +53,43 @@ impl JobAction {
         match self {
             JobAction::Retry => "retry",
             JobAction::Play => "play",
+            JobAction::Cancel => "cancel",
+        }
+    }
+}
+
+/// A pipeline (a GitLab pipeline, a GitHub workflow run), resolved against
+/// the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineTarget {
+    /// The `[accounts.*]` key it belongs to.
+    pub account: String,
+    /// That account's provider.
+    pub provider: Provider,
+    /// The project (`group/project`) or repository (`owner/repo`).
+    pub project: ProjectRef,
+    /// The pipeline's id, or the workflow run's.
+    pub pipeline_id: u64,
+}
+
+/// What can be done to a whole pipeline. Each acts on that pipeline only: a
+/// child pipeline behind a bridge is acted on from its own URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineAction {
+    /// Stop every job of it still running or pending.
+    Cancel,
+    /// Run its failed jobs again: GitLab's pipeline retry, GitHub's
+    /// re-run of failed jobs.
+    RetryFailed,
+}
+
+impl PipelineAction {
+    /// The word for a log line and a sentence.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PipelineAction::Cancel => "cancel",
+            PipelineAction::RetryFailed => "retry_failed",
         }
     }
 }
@@ -71,10 +112,77 @@ pub struct LocateError(pub String);
 ///   `base_url` served under a path prefix included);
 /// - GitHub: `<web host>/<owner>/<repo>/actions/runs/<run>/job/<id>`.
 pub fn locate(config: &Config, url: &str, account: Option<&str>) -> Result<JobTarget, LocateError> {
+    let (account, provider, project, job_id) = find(
+        config,
+        url,
+        account,
+        Page {
+            what: "a job's page",
+            shapes: "<host>/<group>/<project>/-/jobs/<id> on GitLab, or \
+                     https://github.com/<owner>/<repo>/actions/runs/<run>/job/<id> on GitHub",
+            parse: parse_path,
+        },
+    )?;
+    Ok(JobTarget {
+        account,
+        provider,
+        project,
+        job_id,
+    })
+}
+
+/// Resolve a pipeline's page URL against the configuration, by the rules of
+/// [`locate`]. Recognised shapes:
+///
+/// - GitLab: `<base_url>/<group>/<project>/-/pipelines/<id>`;
+/// - GitHub: `<web host>/<owner>/<repo>/actions/runs/<run>`, with or without
+///   `/attempts/<n>` (a job's page is not a run's).
+pub fn locate_pipeline(
+    config: &Config,
+    url: &str,
+    account: Option<&str>,
+) -> Result<PipelineTarget, LocateError> {
+    let (account, provider, project, pipeline_id) = find(
+        config,
+        url,
+        account,
+        Page {
+            what: "a pipeline's page",
+            shapes: "<host>/<group>/<project>/-/pipelines/<id> on GitLab, or \
+                     https://github.com/<owner>/<repo>/actions/runs/<run> on GitHub",
+            parse: parse_pipeline_path,
+        },
+    )?;
+    Ok(PipelineTarget {
+        account,
+        provider,
+        project,
+        pipeline_id,
+    })
+}
+
+/// The kind of page a URL must be, for [`find`].
+struct Page {
+    /// "a job's page", for the messages.
+    what: &'static str,
+    /// The shapes it may take, for the message when it takes none.
+    shapes: &'static str,
+    /// `(project, id)` out of the path below an account's root.
+    parse: fn(Provider, &str) -> Option<(ProjectRef, u64)>,
+}
+
+/// The account, provider, project and id a URL names, by [`locate`]'s rules.
+fn find(
+    config: &Config,
+    url: &str,
+    account: Option<&str>,
+    page: Page,
+) -> Result<(String, Provider, ProjectRef, u64), LocateError> {
+    let what = page.what;
     let url = url.trim();
     let Some(url_origin) = crate::oauth::origin_of(url) else {
         return Err(LocateError(format!(
-            "{url:?} is not an http(s) URL of a job's page"
+            "{url:?} is not an http(s) URL of {what}"
         )));
     };
     if let Some(name) = account
@@ -85,7 +193,7 @@ pub fn locate(config: &Config, url: &str, account: Option<&str>) -> Result<JobTa
         )));
     }
     let mut on_host = 0usize;
-    let mut found: Vec<JobTarget> = Vec::new();
+    let mut found: Vec<(String, Provider, ProjectRef, u64)> = Vec::new();
     for (name, acct) in &config.accounts {
         if account.is_some_and(|wanted| wanted != name) {
             continue;
@@ -94,20 +202,15 @@ pub fn locate(config: &Config, url: &str, account: Option<&str>) -> Result<JobTa
             continue;
         };
         on_host += 1;
-        if let Some((project, job_id)) = parse_path(acct.provider, &rest) {
-            found.push(JobTarget {
-                account: name.clone(),
-                provider: acct.provider,
-                project,
-                job_id,
-            });
+        if let Some((project, id)) = (page.parse)(acct.provider, &rest) {
+            found.push((name.clone(), acct.provider, project, id));
         }
     }
     match found.len() {
         1 => Ok(found.remove(0)),
         0 if on_host > 0 => Err(LocateError(format!(
-            "{url:?} is not a job's page: expected <host>/<group>/<project>/-/jobs/<id> on \
-             GitLab, or https://github.com/<owner>/<repo>/actions/runs/<run>/job/<id> on GitHub"
+            "{url:?} is not {what}: expected {}",
+            page.shapes
         ))),
         0 => Err(LocateError(match account {
             Some(name) => format!("{url:?} is not on the host of account {name:?}"),
@@ -120,7 +223,7 @@ pub fn locate(config: &Config, url: &str, account: Option<&str>) -> Result<JobTa
             "{url:?} is on the host of more than one account ({}); name one with --account",
             found
                 .iter()
-                .map(|t| t.account.as_str())
+                .map(|t| t.0.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),
@@ -189,6 +292,39 @@ fn parse_path(provider: Provider, rest: &str) -> Option<(ProjectRef, u64)> {
     }
 }
 
+/// `(project, pipeline or run id)` out of the path below an account's root.
+fn parse_pipeline_path(provider: Provider, rest: &str) -> Option<(ProjectRef, u64)> {
+    let rest = rest.trim_matches('/');
+    match provider {
+        Provider::Gitlab => {
+            let (project, after) = rest.split_once("/-/pipelines/")?;
+            let id = after.split('/').next()?.parse::<u64>().ok()?;
+            let project = project.trim_matches('/');
+            if !project.contains('/') || !project.split('/').all(is_path_segment) {
+                return None;
+            }
+            Some((ProjectRef::Path(project.to_string()), id))
+        }
+        Provider::Github => {
+            let parts: Vec<&str> = rest.split('/').collect();
+            let (owner, repo, run) = match parts.as_slice() {
+                [owner, repo, "actions", "runs", run] => (owner, repo, run),
+                [owner, repo, "actions", "runs", run, "attempts", n]
+                    if n.parse::<u64>().is_ok() =>
+                {
+                    (owner, repo, run)
+                }
+                _ => return None,
+            };
+            if !is_path_segment(owner) || !is_path_segment(repo) {
+                return None;
+            }
+            let id = run.parse::<u64>().ok()?;
+            Some((ProjectRef::Path(format!("{owner}/{repo}")), id))
+        }
+    }
+}
+
 /// A group, project, owner or repository name: the characters GitLab and
 /// GitHub allow in one, and nothing that could escape a path segment.
 fn is_path_segment(segment: &str) -> bool {
@@ -200,11 +336,18 @@ fn is_path_segment(segment: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// The end of a job's log, [`LOG_TAIL_BYTES`] at most read.
+/// The end of a job's log, as the tray shows it: [`LogView::tail`].
 pub async fn log_tail(client: &dyn CiClient, target: &JobTarget) -> Result<LogTail, ClientError> {
-    client
-        .job_log_tail(&target.project, target.job_id, LOG_TAIL_BYTES)
-        .await
+    log(client, target, &LogView::tail()).await
+}
+
+/// A job's log, as much of it as `view` asks for.
+pub async fn log(
+    client: &dyn CiClient,
+    target: &JobTarget,
+    view: &LogView,
+) -> Result<LogTail, ClientError> {
+    client.job_log(&target.project, target.job_id, view).await
 }
 
 /// Retry or play one job, and log that it was done.
@@ -224,6 +367,7 @@ pub async fn perform(
     let result = match action {
         JobAction::Retry => client.retry_job(&target.project, target.job_id).await,
         JobAction::Play => client.play_job(&target.project, target.job_id).await,
+        JobAction::Cancel => client.cancel_job(&target.project, target.job_id).await,
     };
     match &result {
         Ok(outcome) => tracing::info!(
@@ -243,6 +387,47 @@ pub async fn perform(
             outcome = "refused",
             error = %e,
             "job action"
+        ),
+    }
+    result
+}
+
+/// Cancel a pipeline or retry its failed jobs, and log that it was done, as
+/// [`perform`] does for a job. Guarded in the client by `actions = true`.
+pub async fn perform_pipeline(
+    client: &dyn CiClient,
+    target: &PipelineTarget,
+    action: PipelineAction,
+) -> Result<(), ClientError> {
+    let result = match action {
+        PipelineAction::Cancel => {
+            client
+                .cancel_pipeline(&target.project, target.pipeline_id)
+                .await
+        }
+        PipelineAction::RetryFailed => {
+            client
+                .retry_pipeline(&target.project, target.pipeline_id)
+                .await
+        }
+    };
+    match &result {
+        Ok(()) => tracing::info!(
+            account = %target.account,
+            project = %target.project,
+            pipeline = target.pipeline_id,
+            action = action.as_str(),
+            outcome = "done",
+            "pipeline action"
+        ),
+        Err(e) => tracing::info!(
+            account = %target.account,
+            project = %target.project,
+            pipeline = target.pipeline_id,
+            action = action.as_str(),
+            outcome = "refused",
+            error = %e,
+            "pipeline action"
         ),
     }
     result

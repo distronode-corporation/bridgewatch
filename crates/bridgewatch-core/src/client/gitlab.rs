@@ -8,9 +8,10 @@
 //! The setup wizard adds four more, also `GET`: `/user`,
 //! `/personal_access_tokens/self`, `/projects` and `/projects/{project}`.
 //! On demand only, never polled: one job's log (`GET .../jobs/{id}/trace`),
-//! and the two writes, `POST .../jobs/{id}/retry` and `POST .../jobs/{id}/play`,
-//! which are refused before they are sent unless the account has
-//! `actions = true`.
+//! and the five writes, `POST .../jobs/{id}/retry`, `.../jobs/{id}/play` and
+//! `.../jobs/{id}/cancel`, and `POST .../pipelines/{id}/cancel` and
+//! `.../pipelines/{id}/retry`, which are refused before they are sent unless
+//! the account has `actions = true`.
 //! Pagination follows `x-next-page`, which is the only paging header GitLab
 //! guarantees for these collections.
 //!
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpResponse, RequestRing, Transport};
-use super::log::{self as joblog, JobActionOutcome, LOG_TAIL_LINES, LogTail};
+use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::gitlab as wire;
 use super::{CiClient, ClientError};
 use crate::config::{Account, ProjectRef, Provider};
@@ -407,13 +408,16 @@ impl GitLabClient {
     /// (there is no last N bytes of nothing). A redirect (an archived log in
     /// object storage) is followed ONCE, without the token; see
     /// [`super::log`].
-    pub async fn job_log_tail(
+    ///
+    /// As much of its end read and as many lines kept as `view` asks, with
+    /// its sections and, when asked, its styles.
+    pub async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        let max_bytes = max_bytes.max(1);
+        let max_bytes = view.max_bytes.max(1);
         let path = format!("/projects/{}/jobs/{job_id}/trace", project.url_segment());
         let mut request = self.conn.request("GET", &path);
         request
@@ -445,16 +449,13 @@ impl GitLabClient {
             first
         };
         if response.status == 416 {
-            return Ok(LogTail {
-                lines: Vec::new(),
-                truncated: false,
-            });
+            return Ok(LogTail::empty());
         }
-        Ok(LogTail::from_body(
+        Ok(LogTail::from_view(
             &response.body,
             Provider::Gitlab,
             response.truncated,
-            LOG_TAIL_LINES,
+            view,
         ))
     }
 
@@ -478,23 +479,74 @@ impl GitLabClient {
         self.job_action(project, job_id, "play").await
     }
 
+    /// `POST /projects/{project}/jobs/{id}/cancel`. A WRITE; see
+    /// [`CiClient::cancel_job`].
+    pub async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError> {
+        self.job_action(project, job_id, "cancel").await
+    }
+
+    /// `POST /projects/{project}/pipelines/{id}/cancel`. A WRITE; see
+    /// [`CiClient::cancel_pipeline`].
+    pub async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        self.post(&format!(
+            "/projects/{}/pipelines/{pipeline_id}/cancel",
+            project.url_segment()
+        ))
+        .await
+        .map(drop)
+    }
+
+    /// `POST /projects/{project}/pipelines/{id}/retry`, which retries the
+    /// pipeline's failed and canceled jobs. A WRITE; see
+    /// [`CiClient::retry_pipeline`].
+    pub async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        self.post(&format!(
+            "/projects/{}/pipelines/{pipeline_id}/retry",
+            project.url_segment()
+        ))
+        .await
+        .map(drop)
+    }
+
     async fn job_action(
         &self,
         project: &ProjectRef,
         job_id: u64,
         verb: &str,
     ) -> Result<JobActionOutcome, ClientError> {
+        let body = self
+            .post(&format!(
+                "/projects/{}/jobs/{job_id}/{verb}",
+                project.url_segment()
+            ))
+            .await?;
+        Ok(JobActionOutcome::from_body(&body))
+    }
+
+    /// One write, and the body it was answered with.
+    async fn post(&self, path: &str) -> Result<String, ClientError> {
         // ⛔ Before anything is built, let alone sent.
         if !self.actions {
             return Err(ClientError::ActionsDisabled);
         }
-        let path = format!("/projects/{}/jobs/{job_id}/{verb}", project.url_segment());
-        let request = self.conn.request("POST", &path);
+        let request = self.conn.request("POST", path);
         let response = self
             .conn
-            .send(request, |r| write_status_error(r, &path))
+            .send(request, |r| write_status_error(r, path))
             .await?;
-        Ok(JobActionOutcome::from_body(&response.body))
+        Ok(response.body)
     }
 
     /// Follow `x-next-page` from `prefix` (which ends in `?` or `&`) for at
@@ -654,13 +706,13 @@ impl CiClient for GitLabClient {
         GitLabClient::project(self, project).await
     }
 
-    async fn job_log_tail(
+    async fn job_log(
         &self,
         project: &ProjectRef,
         job_id: u64,
-        max_bytes: usize,
+        view: &LogView,
     ) -> Result<LogTail, ClientError> {
-        GitLabClient::job_log_tail(self, project, job_id, max_bytes).await
+        GitLabClient::job_log(self, project, job_id, view).await
     }
 
     async fn retry_job(
@@ -677,6 +729,30 @@ impl CiClient for GitLabClient {
         job_id: u64,
     ) -> Result<JobActionOutcome, ClientError> {
         GitLabClient::play_job(self, project, job_id).await
+    }
+
+    async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError> {
+        GitLabClient::cancel_job(self, project, job_id).await
+    }
+
+    async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        GitLabClient::cancel_pipeline(self, project, pipeline_id).await
+    }
+
+    async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError> {
+        GitLabClient::retry_pipeline(self, project, pipeline_id).await
     }
 }
 

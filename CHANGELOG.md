@@ -13,6 +13,66 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Breaking
+
+- **`bridgewatch-core`'s Rust API**, for anyone building on the library (it is not
+  published to crates.io): `CiClient` gains `job_log` (which takes a `LogView`;
+  `job_log_tail` is now a provided method over it), `cancel_job`, `cancel_pipeline` and
+  `retry_pipeline`; `LogTail` gains the log's sections and styles, and `Job` gains `steps`.
+  The app and the command line are unaffected, and the JSON the CLI prints only gains keys
+  (#208, #212, #213).
+
+### Added
+
+- **VS Code: every job, by stage, with its own icon.** The Watches view lists every job of
+  a pipeline, grouped by stage in run order, each with its own icon (passed, running,
+  failed, allowed to fail, manual, skipped, canceled) and how long it ran; a watch with
+  `show.jobs = "failures"` lists only the failures and gates, as the tray does. **Expand All**
+  opens everything; only the newest pipeline opens by itself (#201, #204).
+- **VS Code: how long a deploy has left.** A pipeline on its way to a deploy shows "about
+  4m left" in the view and the status bar, from the watch's own history (#202).
+- **VS Code: more notifications, and a pause.** `bridgewatch.notifications` picks
+  `failures` (the default), `all` (deploys, recoveries and manual gates too) or `off`, and
+  **Bridgewatch: Pause Notifications** silences them for an hour or until resumed. Token
+  and sign-in warnings always show (#203).
+- **VS Code: Retry, Play and Copy Failure.** On an account with `actions = true`, a failed
+  job can be retried and a manual one started from its row, after a confirm, through
+  `bridgewatch retry` and `play`; the extension still holds no token and calls no API
+  itself. **Copy Failure** copies the same Markdown the tray copies (#205).
+- **VS Code: Pipeline Actions from the status bar.** A click on the status bar offers the
+  newest pipeline's page, the first failure's log and retry, Wait for This Commit, Show
+  Watches and Restart; `bridgewatch.statusBarClick` set to `view` keeps the old click
+  (#206).
+- **VS Code: your commit.** The pipeline of the commit checked out in the workspace is
+  marked in the view, and named in the status bar when its state differs from the newest
+  pipeline's (#207).
+- **VS Code: a running job's log is followed.** A log opens read-only, named after its job,
+  and while the job runs it is read again every 5 seconds (`bridgewatch.followLogSeconds`)
+  as long as its tab is visible, staying at the end if it was there (#209).
+- **The whole log, with its sections and colours.** `bridgewatch log` takes `--lines N`
+  (and `--all`, up to the log's last 4 MiB) instead of only the last 40 lines, and `--json`
+  adds the log's sections (GitLab's collapsible sections, GitHub's groups) and how many
+  earlier lines were left out; `--styles` adds each line's colours, bold, italic and
+  underline. Each line is still cut after 500 characters, in the output and in a saved
+  log alike. In VS Code a log tab reads the last 2000 lines (`bridgewatch.logLines`),
+  folds its sections and lists them in the outline, shows its colours in the theme's
+  terminal palette (`bridgewatch.logColours`), and has Refresh, Scroll to Bottom, Open in
+  Browser and Save Log As on its title bar (#208, #211).
+- **`bridgewatch config validate --json`, and config problems in VS Code.** The JSON lists
+  every problem with its severity, key path, line and column. VS Code has **Open
+  Configuration** and **Validate Configuration**, puts each problem on its line in the
+  Problems panel, and checks again when the file is saved (#210).
+- **Cancel, and retry a pipeline's failed jobs.** `bridgewatch cancel <job-or-pipeline-url>`
+  and `bridgewatch retry <pipeline-url> --failed`, on an account with `actions = true` and
+  after the same confirm as `retry` and `play` (`--yes` skips it). On GitHub a job's cancel
+  cancels its workflow run, since GitHub cancels runs, not jobs, and the confirm says so.
+  VS Code adds **Cancel Job**, **Cancel Pipeline** and **Retry Failed Jobs** to the rows
+  they apply to, each after a modal confirm and through the CLI (#212).
+- **GitHub steps.** A GitHub job's entry in `check --json` and `watch --json` carries its
+  steps, and VS Code lists them under the job: a failed job opens on its steps, names the
+  failing one in its tooltip, and a click on a step opens the job's log at its section
+  (#213).
+
 ### Changed
 
 - Code scanning moves from GitHub's default setup to `.github/workflows/codeql.yml`, with
@@ -20,6 +80,12 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `security-extended` queries. Default setup does not analyse a pull request from a fork,
   so the code scanning rule on `main` held every such pull request; the workflow analyses
   them like any other.
+
+### Deprecated
+
+- **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
+  next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
+  `failures` (#203).
 
 ## [2.3.0] - 2026-12-18
 

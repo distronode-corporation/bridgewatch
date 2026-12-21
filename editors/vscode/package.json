@@ -40,7 +40,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In a workspace you have not trusted, Wait for This Commit is off, because it reads the commit from the workspace's git repository."
+      "description": "In a workspace you have not trusted, Wait for This Commit is off and the checked-out commit is not marked, because both read the workspace's git repository."
     },
     "virtualWorkspaces": false
   },
@@ -86,6 +86,11 @@
         "category": "Bridgewatch"
       },
       {
+        "command": "bridgewatch.pipelineActions",
+        "title": "Pipeline Actions",
+        "category": "Bridgewatch"
+      },
+      {
         "command": "bridgewatch.waitForHead",
         "title": "Wait for This Commit",
         "category": "Bridgewatch",
@@ -97,6 +102,12 @@
         "title": "Restart the Watch",
         "category": "Bridgewatch",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "bridgewatch.expandAll",
+        "title": "Expand All",
+        "category": "Bridgewatch",
+        "icon": "$(expand-all)"
       },
       {
         "command": "bridgewatch.openLog",
@@ -111,9 +122,89 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "bridgewatch.retryJob",
+        "title": "Retry Job",
+        "category": "Bridgewatch",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "bridgewatch.playJob",
+        "title": "Play Job",
+        "category": "Bridgewatch",
+        "icon": "$(play)"
+      },
+      {
+        "command": "bridgewatch.cancelJob",
+        "title": "Cancel Job",
+        "category": "Bridgewatch",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "bridgewatch.cancelPipeline",
+        "title": "Cancel Pipeline",
+        "category": "Bridgewatch",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "bridgewatch.retryFailedJobs",
+        "title": "Retry Failed Jobs",
+        "category": "Bridgewatch",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "bridgewatch.copyFailure",
+        "title": "Copy Failure as Markdown",
+        "category": "Bridgewatch",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "bridgewatch.pauseNotifications",
+        "title": "Pause Notifications",
+        "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.resumeNotifications",
+        "title": "Resume Notifications",
+        "category": "Bridgewatch"
+      },
+      {
         "command": "bridgewatch.showOutput",
         "title": "Show Output",
         "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.openConfiguration",
+        "title": "Open Configuration",
+        "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.validateConfiguration",
+        "title": "Validate Configuration",
+        "category": "Bridgewatch"
+      },
+      {
+        "command": "bridgewatch.refreshLog",
+        "title": "Refresh Log",
+        "category": "Bridgewatch",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "bridgewatch.scrollLogToBottom",
+        "title": "Scroll to Bottom",
+        "category": "Bridgewatch",
+        "icon": "$(fold-down)"
+      },
+      {
+        "command": "bridgewatch.openLogInBrowser",
+        "title": "Open Job in Browser",
+        "category": "Bridgewatch",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "bridgewatch.saveLogAs",
+        "title": "Save Log As...",
+        "category": "Bridgewatch",
+        "icon": "$(save-as)"
       }
     ],
     "menus": {
@@ -127,6 +218,11 @@
           "command": "bridgewatch.restart",
           "when": "view == bridgewatch.watches",
           "group": "navigation@2"
+        },
+        {
+          "command": "bridgewatch.expandAll",
+          "when": "view == bridgewatch.watches",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -139,11 +235,80 @@
           "command": "bridgewatch.openInBrowser",
           "when": "view == bridgewatch.watches && viewItem =~ /\\blink\\b/",
           "group": "inline@2"
+        },
+        {
+          "command": "bridgewatch.retryJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bretryable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.playJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bplayable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.cancelJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bcancellable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.cancelPipeline",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bstoppable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.retryFailedJobs",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\brerunnable\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "bridgewatch.retryJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bretryable\\b/",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "bridgewatch.playJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bplayable\\b/",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "bridgewatch.cancelJob",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bcancellable\\b/",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "bridgewatch.cancelPipeline",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bstoppable\\b/",
+          "group": "1_actions@4"
+        },
+        {
+          "command": "bridgewatch.retryFailedJobs",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\brerunnable\\b/",
+          "group": "1_actions@5"
+        },
+        {
+          "command": "bridgewatch.openLog",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\blog\\b/",
+          "group": "2_open@1"
+        },
+        {
+          "command": "bridgewatch.openInBrowser",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\blink\\b/",
+          "group": "2_open@2"
+        },
+        {
+          "command": "bridgewatch.copyFailure",
+          "when": "view == bridgewatch.watches && viewItem =~ /\\bcopyable\\b/",
+          "group": "3_copy@1"
         }
       ],
       "commandPalette": [
         {
           "command": "bridgewatch.showWatches",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.pipelineActions",
           "when": "!isWindows"
         },
         {
@@ -155,6 +320,10 @@
           "when": "!isWindows"
         },
         {
+          "command": "bridgewatch.expandAll",
+          "when": "!isWindows"
+        },
+        {
           "command": "bridgewatch.openLog",
           "when": "false"
         },
@@ -163,8 +332,86 @@
           "when": "false"
         },
         {
+          "command": "bridgewatch.retryJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.playJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.cancelJob",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.cancelPipeline",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.retryFailedJobs",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.copyFailure",
+          "when": "false"
+        },
+        {
+          "command": "bridgewatch.pauseNotifications",
+          "when": "!isWindows && !bridgewatch.notificationsPaused"
+        },
+        {
+          "command": "bridgewatch.resumeNotifications",
+          "when": "!isWindows && bridgewatch.notificationsPaused"
+        },
+        {
           "command": "bridgewatch.showOutput",
           "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.openConfiguration",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.validateConfiguration",
+          "when": "!isWindows"
+        },
+        {
+          "command": "bridgewatch.refreshLog",
+          "when": "resourceScheme == bridgewatch-log"
+        },
+        {
+          "command": "bridgewatch.scrollLogToBottom",
+          "when": "resourceScheme == bridgewatch-log"
+        },
+        {
+          "command": "bridgewatch.openLogInBrowser",
+          "when": "resourceScheme == bridgewatch-log"
+        },
+        {
+          "command": "bridgewatch.saveLogAs",
+          "when": "resourceScheme == bridgewatch-log"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "bridgewatch.refreshLog",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bridgewatch.scrollLogToBottom",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "navigation@2"
+        },
+        {
+          "command": "bridgewatch.openLogInBrowser",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "navigation@3"
+        },
+        {
+          "command": "bridgewatch.saveLogAs",
+          "when": "resourceScheme == bridgewatch-log",
+          "group": "1_log@1"
         }
       ]
     },
@@ -183,11 +430,60 @@
           "scope": "machine",
           "markdownDescription": "A `config.toml` to use instead of the one `bridgewatch config path` prints, passed to the CLI as `--config`. Empty uses the CLI's own lookup (`$BRIDGEWATCH_CONFIG`, then the platform config directory)."
         },
+        "bridgewatch.notifications": {
+          "type": "string",
+          "enum": [
+            "failures",
+            "all",
+            "off"
+          ],
+          "enumDescriptions": [
+            "A notification when a primary watch fails, naming the first failing line, with **Open Log**.",
+            "Every notification the CLI decides is news under the config's `notify` rules: failures as errors, deploys, recoveries and other updates as information, a manual gate as a warning.",
+            "None. The status bar and the view still show everything."
+          ],
+          "default": "failures",
+          "scope": "machine",
+          "markdownDescription": "Which of the CLI's notifications to show. Warnings about a token or sign-in always show, even with `off`. **Bridgewatch: Pause Notifications** silences the rest for an hour or until resumed."
+        },
         "bridgewatch.notifyOnFailure": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Show a notification when a primary watch fails, naming the first failing line, with **Open Log**."
+          "markdownDescription": "Show a notification when a primary watch fails, naming the first failing line, with **Open Log**.",
+          "markdownDeprecationMessage": "Use `bridgewatch.notifications`. Until the next release, `false` here still reads as `\"off\"` while `bridgewatch.notifications` is left at `\"failures\"`."
+        },
+        "bridgewatch.statusBarClick": {
+          "type": "string",
+          "enum": [
+            "actions",
+            "view"
+          ],
+          "enumDescriptions": [
+            "Open **Bridgewatch: Pipeline Actions**: the newest pipeline's page, the first failure's log and retry, Wait for This Commit, Show Watches and Restart.",
+            "Show the Watches view."
+          ],
+          "default": "actions",
+          "markdownDescription": "What a click on the Bridgewatch status bar item does."
+        },
+        "bridgewatch.followLogSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 300,
+          "markdownDescription": "How often, in seconds, an open log of a running job is read again while its tab is visible, until the job finishes. `0` reads a log once and never follows it; anything between 0 and 2 is read as 2."
+        },
+        "bridgewatch.logLines": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 0,
+          "maximum": 100000,
+          "markdownDescription": "How many of a log's last lines Open Log reads (`bridgewatch log --lines`). `0` reads every line of the log's last 4 MiB (`--all`). The header says when earlier lines were left out."
+        },
+        "bridgewatch.logColours": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show a log's ANSI colours, bold, italic and underline (`bridgewatch log --styles`). The 16 named colours follow the colour theme's terminal colours; other colours are shown as the log gives them. Takes effect on the next read."
         }
       }
     }

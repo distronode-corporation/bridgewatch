@@ -199,6 +199,16 @@ dead bridge.
 duplicates, empty entries and entries that are not `.yml` or `.yaml` file names, about an
 entry that `workflow` rules out, and about `expect` with an empty `sources`.
 
+## Steps
+
+GitHub reports each job's steps, which GitLab has no twin for. A job's entry in
+`check --json` and `watch --json` carries them as `steps`, a list of objects with the keys
+`number`, `name`, `status`, `conclusion`, `started_at` and `completed_at`, in GitHub's own
+words (`status` is `queued`, `in_progress` or `completed`; `conclusion` is `success`,
+`failure`, `skipped`, `cancelled` and so on, `null` until it completes). A job that reported no steps, and every
+GitLab job, has no `steps` key, so their JSON is the same as before. The VS Code extension
+shows them under the job; see [Steps](vscode.md#github-steps).
+
 ## What GitHub does not have
 
 - **No `allow_failure`.** `continue-on-error` does not appear in GitHub's jobs API, so

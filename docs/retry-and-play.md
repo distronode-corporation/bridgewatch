@@ -21,7 +21,13 @@ actions = true
   id, the action and how it ended. Never the token.
 - **GitHub has no manual jobs**, so there is no play there. Retry is GitHub's re-run of
   one job, which runs again under the same id as a new attempt of its run.
-- **The CLI:** `bridgewatch retry <job-url>` and `bridgewatch play <job-url>`, see [CLI](cli.md).
+- **The CLI:** `bridgewatch retry <job-url>` and `bridgewatch play <job-url>`, and with the
+  same rules `bridgewatch cancel <job-url | pipeline-url>` and `bridgewatch retry --failed
+  <pipeline-url>`, see [CLI](cli.md). The popover does not offer cancel or the pipeline
+  writes.
+- **VS Code:** the extension offers the same writes on its rows for the same accounts, plus
+  cancel and a pipeline's retry of its failed jobs, asks in a dialog, then runs the CLI with
+  `--yes`; see [Retry, play and cancel in VS Code](vscode.md#retry-play-and-cancel).
 
 What the token needs:
 
