@@ -1,6 +1,17 @@
 # Contributing to bridgewatch
 
 New here? Issues labelled [good first issue](https://github.com/distronode-corporation/bridgewatch/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) are small, well scoped and need no access beyond this repository.
+Issues labelled [help wanted](https://github.com/distronode-corporation/bridgewatch/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22)
+are bigger but well defined. Comment on an issue before you start, so two people do not do the
+same work; a maintainer will assign it to you.
+
+## What to expect
+
+A maintainer gives a first reply to a new issue or pull request within 5 calendar days, and
+reviews a pull request again within 5 calendar days of each push that answers the review. Our
+target for both is 2 business days. If you have heard nothing after 5 days, a comment on the
+thread is welcome. Security reports follow the separate times in [SECURITY.md](SECURITY.md).
+
 
 ## Layout
 
@@ -21,7 +32,7 @@ editors/vscode/            The VS Code extension (TypeScript): wraps the CLI's `
                            a fake CLI in test/fixtures/, and an esbuild bundle.
 examples/                  The shipped example configs: distronode.toml (GitLab) and
                            github.toml (GitHub).
-scripts/                   record-fixture.sh, check-version.py and
+scripts/                   record-fixture.sh, check-version.py, check-coverage.py and
                            third-party-licenses-npm.mjs.
 tools/real-device/         The release checks on real devices (CHECKS.md) and the Linux
                            harness that runs the real app on a private X display with a
