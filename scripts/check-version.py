@@ -117,7 +117,7 @@ def check(root: Path, tag: str | None) -> int:
 
     version = distinct.pop()
 
-    if tag:
+    if tag is not None:
         # Accept `v0.1.2` and `0.1.2`. A tag with any other shape is a mistake
         # worth stopping on rather than normalising away: release.yml only fires
         # on `v*.*.*`, so anything else here means the caller is not the tag.
@@ -180,7 +180,8 @@ def self_test() -> int:
         ("matching bare tag passes", {}, {}, "1.2.3", 0, "agrees with tag"),
         ("mismatched v-prefixed tag fails", {}, {}, "v9.9.9", 1, "but the tag says"),
         ("mismatched bare tag fails", {}, {}, "9.9.9", 1, "but the tag says"),
-        ("double-v tag fails", {}, {}, "vv1.2.3", 1, "but the tag says"),
+        ("double-v tag fails", {}, {}, "vv1.2.3", 1, "but the tag says"),       
+        ("empty tag fails", {}, {}, "", 1, "but the tag says"),
     ]
 
     failures = 0
