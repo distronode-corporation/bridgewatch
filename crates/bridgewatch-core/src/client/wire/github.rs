@@ -173,10 +173,8 @@ pub struct Job {
     /// ⚠️ **Absent entirely on a job that never ran**, which is why this is an
     /// `Option<Vec<_>>` rather than a `Vec<_>` with a default: the two states
     /// are different facts, and a job with `Some([])` has not been seen in the
-    /// wild. Nothing above the client reads steps yet; they are decoded here
-    /// because they are the only place GitHub says WHICH part of a job failed,
-    /// and because a type that exists is how the next packet's job detail can
-    /// be reviewed against this allow-list rather than around it.
+    /// wild. They are the only place GitHub says WHICH part of a job failed,
+    /// and reach the job's view as [`model::JobStep`]s.
     #[serde(default)]
     pub steps: Option<Vec<Step>>,
 }
@@ -217,6 +215,20 @@ impl From<Job> for model::Job {
             // a failed run's first failed job only (see `pipeline_jobs`).
             failure_reason: None,
             annotation: None,
+            steps: j
+                .steps
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| model::JobStep {
+                    number: s.number.unwrap_or(i as u64 + 1),
+                    name: s.name,
+                    status: s.status,
+                    conclusion: s.conclusion,
+                    started_at: s.started_at,
+                    completed_at: s.completed_at,
+                })
+                .collect(),
         }
     }
 }

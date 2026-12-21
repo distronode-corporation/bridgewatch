@@ -13,7 +13,7 @@ mod support;
 
 use std::sync::Arc;
 
-use bridgewatch_core::actions::{self, JobAction, JobTarget};
+use bridgewatch_core::actions::{self, JobAction, JobTarget, PipelineAction, PipelineTarget};
 use bridgewatch_core::client::{HttpResponse, RequestRing, ScriptTransport, client_for};
 use bridgewatch_core::config::{Account, ProjectRef, Provider};
 use bridgewatch_core::token::Secret;
@@ -109,5 +109,56 @@ fn a_log_tails_request_lines_carry_neither_the_token_nor_the_signature() {
         "the second leg was not logged:\n{log}"
     );
     assert!(!log.contains("SIGNATURE-SECRET"), "{log}");
+    assert!(!log.contains("TOKEN-SECRET"), "{log}");
+}
+
+#[test]
+fn every_pipeline_write_is_logged_at_info_too() {
+    let runtime = support::runtime();
+    let t = Arc::new(ScriptTransport::new());
+    t.reply("/pipelines/5/retry", 201, "{}");
+    let on = client(Provider::Gitlab, true, t);
+    let off = client(Provider::Github, false, Arc::new(ScriptTransport::new()));
+    let pipeline = |provider| PipelineTarget {
+        account: "work".into(),
+        provider,
+        project: ProjectRef::Path("acme-corp/monorepo".into()),
+        pipeline_id: 5,
+    };
+    let (results, log) = support::with_log(|| {
+        runtime.block_on(async {
+            (
+                actions::perform_pipeline(
+                    on.as_ref(),
+                    &pipeline(Provider::Gitlab),
+                    PipelineAction::RetryFailed,
+                )
+                .await,
+                actions::perform_pipeline(
+                    off.as_ref(),
+                    &pipeline(Provider::Github),
+                    PipelineAction::Cancel,
+                )
+                .await,
+            )
+        })
+    });
+    assert!(results.0.is_ok() && results.1.is_err());
+    let done = log
+        .lines()
+        .find(|l| l.contains("pipeline action") && l.contains("outcome=\"done\""))
+        .unwrap_or_else(|| panic!("no audit line for the retry:\n{log}"));
+    assert_eq!(
+        support::level_of(done, "pipeline action").as_deref(),
+        Some("INFO")
+    );
+    for field in ["account=work", "pipeline=5", "action=\"retry_failed\""] {
+        assert!(done.contains(field), "{field} missing from {done}");
+    }
+    let refused = log
+        .lines()
+        .find(|l| l.contains("pipeline action") && l.contains("outcome=\"refused\""))
+        .unwrap_or_else(|| panic!("a refused write was not logged:\n{log}"));
+    assert!(refused.contains("action=\"cancel\""), "{refused}");
     assert!(!log.contains("TOKEN-SECRET"), "{log}");
 }

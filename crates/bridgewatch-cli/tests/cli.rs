@@ -625,6 +625,95 @@ fn config_validate_reports_every_error_with_a_position() {
     assert!(err.contains("watches.0.ref"), "{err}");
 }
 
+/// `config validate --json` carries the same verdicts for an editor: every
+/// problem with its severity, key and 1-based position, on stdout, with the
+/// same exit codes. Nothing goes to stderr.
+#[test]
+fn config_validate_json_lists_every_problem_with_its_position() {
+    let dir = TempDir::new("validatejson");
+    let validate = |path: &std::path::Path| {
+        let out = run(bin()
+            .arg("--config")
+            .arg(path)
+            .args(["config", "validate", "--json"]));
+        assert_eq!(stderr(&out), "", "the verdict is the JSON alone");
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("JSON");
+        assert_eq!(v["path"], path.display().to_string());
+        (code(&out), v)
+    };
+
+    // A warning: ok, exit 0, the unknown key at line 3.
+    let warned = dir.write(
+        "warned.toml",
+        &MINIMAL.replacen(
+            "[accounts.gitlab]\n",
+            "[accounts.gitlab]\ncolour = \"red\"\n",
+            1,
+        ),
+    );
+    let (exit, v) = validate(&warned);
+    assert_eq!(exit, 0);
+    assert_eq!(v["ok"], true);
+    let problems = v["problems"].as_array().expect("problems");
+    assert_eq!(problems.len(), 1, "{v}");
+    assert_eq!(problems[0]["severity"], "warning");
+    assert_eq!(problems[0]["line"], 3);
+    assert!(problems[0]["column"].as_u64().expect("column") >= 1);
+    assert!(
+        problems[0]["path"]
+            .as_str()
+            .expect("key")
+            .contains("colour"),
+        "{v}"
+    );
+
+    // Two errors: not ok, exit 78, each located.
+    let invalid = dir.write(
+        "invalid.toml",
+        &MINIMAL
+            .replace(r#"account = "gitlab""#, r#"account = "elsewhere""#)
+            .replace(r#"ref = "main""#, r#"ref = "re:[unclosed""#),
+    );
+    let (exit, v) = validate(&invalid);
+    assert_eq!(exit, 78);
+    assert_eq!(v["ok"], false);
+    let errors: Vec<&serde_json::Value> = v["problems"]
+        .as_array()
+        .expect("problems")
+        .iter()
+        .filter(|p| p["severity"] == "error")
+        .collect();
+    assert!(errors.len() >= 2, "{v}");
+    for key in ["watches.0.account", "watches.0.ref"] {
+        let p = errors
+            .iter()
+            .find(|p| p["path"] == key)
+            .unwrap_or_else(|| panic!("{key}: {v}"));
+        assert!(p["line"].as_u64().expect("line") >= 1, "{v}");
+    }
+
+    // A syntax error: one problem, no key, at line 3.
+    let broken = dir.write(
+        "broken.toml",
+        "[accounts.gl]\ntoken = { env = \"T\" }\nbase_url = \n",
+    );
+    let (exit, v) = validate(&broken);
+    assert_eq!(exit, 78);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["problems"][0]["severity"], "error");
+    assert_eq!(v["problems"][0]["path"], "");
+    assert_eq!(v["problems"][0]["line"], 3);
+
+    // No file at all: not ok, the reason, and no position.
+    let missing = dir.0.join("missing.toml");
+    let (exit, v) = validate(&missing);
+    assert_eq!(exit, 78);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["problems"].as_array().map(Vec::len), Some(1));
+    assert!(v["problems"][0]["line"].is_null(), "{v}");
+    assert!(v["problems"][0]["column"].is_null(), "{v}");
+}
+
 // ---------------------------------------------------------------------------
 // config schema
 // ---------------------------------------------------------------------------
@@ -1974,6 +2063,58 @@ fn log_prints_the_tail_and_says_when_it_is_long_empty_or_unreadable() {
 }
 
 #[test]
+fn log_reads_more_lines_with_its_sections_and_styles_when_asked() {
+    let mut body =
+        String::from("section_start:1:step_script\r\x1b[0K\x1b[32;1mExecuting step\x1b[0;m\n");
+    for i in 0..48 {
+        body.push_str(&format!("line {i}\n"));
+    }
+    body.push_str("\x1b[31mERROR: boom\x1b[0m\nsection_end:2:step_script\r\x1b[0K\n");
+    let (base, _) = routed(vec![("/jobs/7/trace", vec![ok(&body)])]);
+    let dir = TempDir::new("loopback-log-view");
+    let config = loopback_config(&dir, &base, "");
+    let job = format!("{base}/acme/web/-/jobs/7");
+
+    let out = run(against(&config, &dir).args(["log", "--json", "--lines", "45", &job]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["lines"].as_array().unwrap().len(), 45);
+    assert_eq!(json["omitted"], 5);
+    assert_eq!(
+        json["sections"],
+        serde_json::json!([{"name": "Executing step", "start": 0, "end": 44}])
+    );
+    assert!(json.get("styles").is_none(), "{json}");
+
+    let out = run(against(&config, &dir).args(["log", "--all", "--json", "--styles", &job]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["lines"].as_array().unwrap().len(), 50);
+    assert_eq!(
+        json["styles"][49],
+        serde_json::json!([{"start": 0, "end": 11, "fg": "red"}])
+    );
+
+    let out = run(against(&config, &dir).args(["log", "--lines", "3", &job]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "line 46\nline 47\nERROR: boom\n");
+    assert!(
+        stderr(&out).contains("47 earlier lines are left out; --all shows them"),
+        "{}",
+        stderr(&out)
+    );
+
+    for bad in [
+        vec!["log", "--styles", job.as_str()],
+        vec!["log", "--lines", "0", job.as_str()],
+        vec!["log", "--lines", "3", "--all", job.as_str()],
+    ] {
+        let out = run(against(&config, &dir).args(&bad));
+        assert_eq!(code(&out), 64, "{bad:?}: {}", stderr(&out));
+    }
+}
+
+#[test]
 fn retry_and_play_say_what_was_started_and_a_refusal_is_an_error() {
     let (base, seen) = routed(vec![
         (
@@ -2006,6 +2147,191 @@ fn retry_and_play_say_what_was_started_and_a_refusal_is_an_error() {
         seen.lock().unwrap().iter().all(|l| l.starts_with("POST ")),
         "{:?}",
         seen.lock().unwrap()
+    );
+}
+
+#[test]
+fn cancel_and_retry_failed_refuse_in_order_before_any_token() {
+    let dir = TempDir::new("cancel-order");
+    let gitlab_pipeline = "https://gitlab.com/acme-corp/monorepo/-/pipelines/5";
+    let github_run = "https://github.com/acme-corp/monorepo/actions/runs/5";
+    let writes = [
+        vec!["cancel", GITLAB_JOB],
+        vec!["cancel", GITHUB_JOB],
+        vec!["cancel", gitlab_pipeline],
+        vec!["cancel", github_run],
+        vec!["retry", "--failed", gitlab_pipeline],
+        vec!["retry", "--failed", github_run],
+    ];
+    // No actions: a config error, whatever the URL.
+    let off = jobs_config(&dir, false);
+    for args in &writes {
+        let out = run(bin().arg("--config").arg(&off).args(args).arg("--yes"));
+        assert_eq!(code(&out), 78, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("actions = true"), "{}", stderr(&out));
+    }
+    let on = jobs_config(&dir, true);
+    for args in &writes {
+        // Nobody to ask and no --yes: a usage error.
+        let out = run(bin().arg("--config").arg(&on).args(args));
+        assert_eq!(code(&out), 64, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
+        // With --yes the next thing is the token, which is never set.
+        let out = run(bin().arg("--config").arg(&on).args(args).arg("--yes"));
+        assert_eq!(code(&out), 70, "{args:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("BRIDGEWATCH_TEST_TOKEN_NEVER_SET"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    // A job's page is not a pipeline's, and a page that is neither is refused.
+    for (args, expected) in [
+        (
+            vec!["retry", "--failed", "--yes", GITLAB_JOB],
+            "not a pipeline's page",
+        ),
+        (
+            vec![
+                "cancel",
+                "--yes",
+                "https://gitlab.com/acme-corp/monorepo/-/merge_requests/1",
+            ],
+            "not a job's page",
+        ),
+    ] {
+        let out = run(bin().arg("--config").arg(&on).args(&args));
+        assert_eq!(code(&out), 64, "{args:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains(expected),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+    // A pipeline's page on the host of two accounts asks which, rather than
+    // saying it is not a job's page.
+    let two = dir.write(
+        "two.toml",
+        "[accounts.gl]\nactions = true\ntoken = { env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }\n\n\
+         [accounts.gl2]\nactions = true\ntoken = { env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }\n\n\
+         [[watches]]\nid = \"w\"\naccount = \"gl\"\nproject = \"acme-corp/monorepo\"\n",
+    );
+    // So does a job's page whose project path happens to read like GitHub's
+    // run path: the shape is read from where the page's own path puts it.
+    for url in [gitlab_pipeline, "https://gitlab.com/actions/runs/-/jobs/7"] {
+        let out = run(bin()
+            .arg("--config")
+            .arg(&two)
+            .args(["cancel", "--yes", url]));
+        assert_eq!(code(&out), 64, "{url}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("more than one account (gl, gl2); name one with --account"),
+            "{url}: {}",
+            stderr(&out)
+        );
+    }
+}
+
+#[test]
+fn cancel_and_retry_failed_say_what_was_done_on_gitlab() {
+    let (base, seen) = routed(vec![
+        (
+            "/jobs/7/cancel",
+            vec![ok(
+                r#"{"id":7,"status":"canceled","web_url":"https://gitlab.example/j/7"}"#,
+            )],
+        ),
+        ("/pipelines/5/cancel", vec![ok(r#"{"id":5}"#)]),
+        (
+            "/pipelines/5/retry",
+            vec![
+                ok(r#"{"id":5}"#),
+                (403, "", r#"{"message":"403 Forbidden"}"#.into()),
+            ],
+        ),
+    ]);
+    let dir = TempDir::new("loopback-cancel");
+    let config = loopback_config(&dir, &base, "");
+    let pipeline = format!("{base}/acme/web/-/pipelines/5");
+
+    let out =
+        run(against(&config, &dir).args(["cancel", "--yes", &format!("{base}/acme/web/-/jobs/7")]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        "canceled job 7: https://gitlab.example/j/7"
+    );
+
+    let out = run(against(&config, &dir).args(["cancel", "--yes", &pipeline]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim(), "canceled pipeline 5");
+
+    let out = run(against(&config, &dir).args(["retry", "--failed", "--yes", &pipeline]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        "retrying the failed jobs of pipeline 5"
+    );
+
+    let out = run(against(&config, &dir).args(["retry", "--failed", "--yes", &pipeline]));
+    assert_eq!(code(&out), 70, "{}", stderr(&out));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "POST /api/v4/projects/acme%2Fweb/jobs/7/cancel HTTP/1.1",
+            "POST /api/v4/projects/acme%2Fweb/pipelines/5/cancel HTTP/1.1",
+            "POST /api/v4/projects/acme%2Fweb/pipelines/5/retry HTTP/1.1",
+            "POST /api/v4/projects/acme%2Fweb/pipelines/5/retry HTTP/1.1",
+        ]
+    );
+}
+
+#[test]
+fn cancel_on_github_cancels_the_jobs_run_and_retry_failed_reruns_a_run() {
+    let (base, seen) = routed(vec![
+        ("/actions/jobs/2 ", vec![ok(r#"{"id":2,"run_id":1}"#)]),
+        ("/actions/runs/1/cancel", vec![(202, "", "{}".into())]),
+        (
+            "/actions/runs/5/rerun-failed-jobs",
+            vec![(201, "", String::new())],
+        ),
+    ]);
+    let dir = TempDir::new("loopback-cancel-github");
+    let config = dir.write(
+        "config.toml",
+        &format!(
+            "[accounts.hub]\nprovider = \"github\"\nbase_url = \"{base}\"\napi_path = \"\"\nactions = true\n\
+             token = {{ env = \"BW_TEST_LOOPBACK_TOKEN\" }}\n\n\
+             [[watches]]\nid = \"w\"\naccount = \"hub\"\nproject = \"acme/web\"\nref = \"main\"\n"
+        ),
+    );
+
+    let out = run(against(&config, &dir).args([
+        "cancel",
+        "--yes",
+        &format!("{base}/acme/web/actions/runs/1/job/2"),
+    ]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim(), "canceled the workflow run of job 2");
+
+    let out = run(against(&config, &dir).args([
+        "retry",
+        "--failed",
+        "--yes",
+        &format!("{base}/acme/web/actions/runs/5/attempts/1"),
+    ]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        "retrying the failed jobs of workflow run 5"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "GET /repos/acme/web/actions/jobs/2 HTTP/1.1",
+            "POST /repos/acme/web/actions/runs/1/cancel HTTP/1.1",
+            "POST /repos/acme/web/actions/runs/5/rerun-failed-jobs HTTP/1.1",
+        ]
     );
 }
 
@@ -2276,17 +2602,20 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
     let config = loopback_config(&dir, &base, "");
     // Quoted for the shell, so a checkout path with a space in it still works.
     let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
-    let command = format!(
-        "{} --config {} retry {base}/acme/web/-/jobs/7",
-        quote(env!("CARGO_BIN_EXE_bridgewatch")),
-        quote(&config.display().to_string())
-    );
-    let answer = |reply: &[u8]| -> String {
+    let command_for = |args: &str| {
+        format!(
+            "{} --config {} {args}",
+            quote(env!("CARGO_BIN_EXE_bridgewatch")),
+            quote(&config.display().to_string())
+        )
+    };
+    let retry = command_for(&format!("retry {base}/acme/web/-/jobs/7"));
+    let answer_to = |command: &str, reply: &[u8]| -> String {
         let mut script = Command::new("script");
         if cfg!(target_os = "macos") {
-            script.args(["-q", "/dev/null", "sh", "-c", &command]);
+            script.args(["-q", "/dev/null", "sh", "-c", command]);
         } else {
-            script.args(["-q", "-e", "-c", &command, "/dev/null"]);
+            script.args(["-q", "-e", "-c", command, "/dev/null"]);
         }
         let mut child = script
             .env("BW_TEST_LOOPBACK_TOKEN", "glpat-LOOPBACK")
@@ -2309,13 +2638,18 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
         drop(stdin);
         String::from_utf8_lossy(&said).into_owned()
     };
-    let said = answer(b"n\n");
+    let said = answer_to(&retry, b"n\n");
+    assert!(said.contains("nothing sent"), "{said}");
+    // A pipeline's cancel asks the same way, and a no sends nothing either.
+    let cancel = command_for(&format!("cancel {base}/acme/web/-/pipelines/9"));
+    let said = answer_to(&cancel, b"n\n");
+    assert!(said.contains("Cancel pipeline 9"), "{said}");
     assert!(said.contains("nothing sent"), "{said}");
     assert!(
         seen.lock().unwrap().is_empty(),
         "a declined write sends nothing"
     );
-    let said = answer(b"y\n");
+    let said = answer_to(&retry, b"y\n");
     assert!(said.contains("retried job 7"), "{said}");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }

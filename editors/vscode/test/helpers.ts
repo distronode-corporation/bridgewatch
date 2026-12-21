@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Spawner } from "../src/cli";
+import type { Timers } from "../src/watcher";
 
 export const FAKE_CLI = fileURLToPath(new URL("./fixtures/fake-bridgewatch.mjs", import.meta.url));
 // The fixture is committed executable; a checkout that lost the bit still runs.
@@ -108,5 +109,32 @@ export function row(over: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 export function job(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return { id: 1, name: "test", class: "passed", status: "success", stage: "test", web_url: "https://gitlab.example/p/-/jobs/1", failure: null, ...over };
+  return { id: 1, name: "test", class: "passed", status: "success", allow_failure: false, stage: "test", web_url: "https://gitlab.example/p/-/jobs/1", started_at: null, finished_at: null, duration: null, failure: null, ...over };
+}
+
+/** Timers a test fires by hand, by their delay. */
+export function manualTimers() {
+  const pending = new Map<number, { fn: () => void; ms: number }>();
+  let next = 0;
+  const timers: Timers = {
+    set: (fn, ms) => {
+      next += 1;
+      pending.set(next, { fn, ms });
+      return next;
+    },
+    clear: (h) => void pending.delete(h as number),
+  };
+  return {
+    timers,
+    pending: (ms: number) => [...pending.values()].filter((t) => t.ms === ms).length,
+    /** Every timer armed and not yet fired or cleared, by delay. */
+    armed: () => [...pending.values()].map((t) => t.ms),
+    fire(ms: number): void {
+      for (const [h, t] of [...pending]) {
+        if (t.ms !== ms) continue;
+        pending.delete(h);
+        t.fn();
+      }
+    },
+  };
 }

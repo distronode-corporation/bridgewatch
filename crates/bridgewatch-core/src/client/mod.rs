@@ -30,7 +30,10 @@ pub use http::{
     HttpRequest, HttpResponse, InFlight, MAX_IN_FLIGHT, RequestLog, RequestRing, ReqwestTransport,
     Transport, in_order, in_order2,
 };
-pub use log::{JobActionOutcome, LOG_TAIL_BYTES, LOG_TAIL_LINES, LogTail};
+pub use log::{
+    JobActionOutcome, LOG_ALL_BYTES, LOG_TAIL_BYTES, LOG_TAIL_LINES, LogSection, LogTail, LogView,
+    StyleSpan,
+};
 pub use script::ScriptTransport;
 
 use crate::config::{Account, ProjectRef, Provider};
@@ -213,18 +216,37 @@ pub trait CiClient: Send + Sync + std::fmt::Debug {
     /// One project by id or path.
     async fn project(&self, project: &ProjectRef) -> Result<Project, ClientError>;
 
-    /// The end of one job's log: at most `max_bytes` of it read, the last
-    /// [`LOG_TAIL_LINES`] lines kept, cleaned for display as plain text (see
-    /// [`log`]).
+    /// The end of one job's log: at most `view.max_bytes` of it read, the
+    /// last `view.max_lines` lines kept, cleaned for display as plain text,
+    /// with its sections and, when `view` asks, its styles (see [`log`]).
     ///
     /// Read on demand only, never by the poller: a log is the most expensive
     /// thing a provider serves, and nothing about a verdict depends on one.
+    async fn job_log(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+        view: &LogView,
+    ) -> Result<LogTail, ClientError>;
+
+    /// [`Self::job_log`] as the tray reads it ([`LogView::tail`]), with at
+    /// most `max_bytes` read.
     async fn job_log_tail(
         &self,
         project: &ProjectRef,
         job_id: u64,
         max_bytes: usize,
-    ) -> Result<LogTail, ClientError>;
+    ) -> Result<LogTail, ClientError> {
+        self.job_log(
+            project,
+            job_id,
+            &LogView {
+                max_bytes,
+                ..LogView::tail()
+            },
+        )
+        .await
+    }
 
     /// Retry one job: GitLab's `retry`, GitHub's `rerun`. A WRITE.
     ///
@@ -244,6 +266,33 @@ pub trait CiClient: Send + Sync + std::fmt::Debug {
         project: &ProjectRef,
         job_id: u64,
     ) -> Result<JobActionOutcome, ClientError>;
+
+    /// Stop one running or pending job: GitLab's job `cancel`. GitHub cancels
+    /// workflow runs, not jobs, so there it cancels the job's run. A WRITE,
+    /// guarded exactly as [`Self::retry_job`] is.
+    async fn cancel_job(
+        &self,
+        project: &ProjectRef,
+        job_id: u64,
+    ) -> Result<JobActionOutcome, ClientError>;
+
+    /// Stop a pipeline (a GitHub workflow run): GitLab's pipeline `cancel`,
+    /// GitHub's run `cancel`. That pipeline only, never a child behind one of
+    /// its bridges. A WRITE, guarded exactly as [`Self::retry_job`] is.
+    async fn cancel_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError>;
+
+    /// Run a pipeline's failed jobs again: GitLab's pipeline `retry`,
+    /// GitHub's `rerun-failed-jobs`. That pipeline only. A WRITE, guarded
+    /// exactly as [`Self::retry_job`] is.
+    async fn retry_pipeline(
+        &self,
+        project: &ProjectRef,
+        pipeline_id: u64,
+    ) -> Result<(), ClientError>;
 }
 
 /// Build the client an account's `provider` asks for.

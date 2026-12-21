@@ -612,6 +612,7 @@ fn a_tolerated_trigger_job_is_a_warning_not_a_failure() {
         web_url: None,
         failure_reason: None,
         annotation: None,
+        steps: Vec::new(),
     }];
     let mut trigger = Bridge {
         id: 1,
@@ -797,6 +798,7 @@ fn job(
         web_url: None,
         failure_reason: None,
         annotation: None,
+        steps: Vec::new(),
     }
 }
 

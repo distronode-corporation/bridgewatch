@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ShapeError,
+  findJob,
   findPipeline,
   firstFailure,
   iconState,
@@ -73,6 +74,38 @@ describe("snapshot", () => {
     expect(() => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [job({ class: 3 })] }] }))).toThrow(
       "rows[0].bridges[0].jobs[0].class is not a string",
     );
+    expect(() => snapshot(bad({ eta: 600 }))).toThrow("rows[0].eta is not an object");
+    expect(() => snapshot(bad({ eta: { typical_secs: 600 } }))).toThrow("rows[0].eta.elapsed_secs is not a whole number");
+    expect(() => snapshot(bad({ eta: { typical_secs: -1, elapsed_secs: 3 } }))).toThrow("rows[0].eta.typical_secs is not a whole number");
+    expect(snapshot(bad({ eta: { typical_secs: 540, elapsed_secs: 300 } })).watches[0].rows[0].eta).toEqual({ typical_secs: 540, elapsed_secs: 300 });
+    expect(snapshot(bad({ eta: null })).watches[0].rows[0].eta).toBeNull();
+    expect(snapshot(bad({})).watches[0].rows[0].eta).toBeNull();
+    expect(() => snapshot(bad({ parent_jobs: [job({ allow_failure: undefined })] }))).toThrow("rows[0].parent_jobs[0].allow_failure is not a boolean");
+    const mode = (jobs: unknown) => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: null, jobs }] }).watches[0].jobs;
+    expect([mode(undefined), mode("all"), mode("failures"), mode("newer")]).toEqual(["all", "all", "failures", "all"]);
+    expect(() => mode(3)).toThrow("snapshot.watches[0].jobs is not a string");
+    const w = (over: Record<string, unknown>) => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: null, ...over }] }).watches[0];
+    expect([w({}).actions, w({}).provider, w({ actions: true }).actions, w({ provider: "github" }).provider]).toEqual([false, "gitlab", true, "github"]);
+    expect(() => w({ actions: "yes" })).toThrow("snapshot.watches[0].actions is not a boolean");
+    expect(() => w({ provider: 1 })).toThrow("snapshot.watches[0].provider is not a string");
+    const b = (child_id: unknown) => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [], child_id }] })).watches[0].rows[0].bridges[0].child_id;
+    expect([b(undefined), b(null), b(9)]).toEqual([null, null, 9]);
+    expect(() => b("9")).toThrow("bridges[0].child_id is not a whole number");
+    for (const duration of ["12", -1, Number.POSITIVE_INFINITY]) {
+      expect(() => snapshot(bad({ parent_jobs: [job({ duration })] }))).toThrow("rows[0].parent_jobs[0].duration is not a number of seconds");
+    }
+    expect(snapshot(bad({ parent_jobs: [job({ duration: 1.5, started_at: "s", finished_at: "f" })] })).watches[0].rows[0].parent_jobs[0]).toMatchObject({ duration: 1.5, started_at: "s", finished_at: "f" });
+    // A GitHub job's steps: absent reads as none; each step is checked like any other field.
+    const steps = (v: unknown) => snapshot(bad({ parent_jobs: [job({ steps: v })] })).watches[0].rows[0].parent_jobs[0].steps;
+    expect(steps(undefined)).toEqual([]);
+    const done = { number: 2, name: "Run tests", status: "completed", conclusion: "failure", started_at: "s", completed_at: "c" };
+    expect(steps([done, { number: 3, name: "Post", status: "queued" }])).toEqual([done, { number: 3, name: "Post", status: "queued", conclusion: null, started_at: null, completed_at: null }]);
+    expect(() => steps("x")).toThrow("rows[0].parent_jobs[0].steps is not a list");
+    expect(() => steps([{ ...done, number: "2" }])).toThrow("rows[0].parent_jobs[0].steps[0].number is not a whole number");
+    expect(() => steps([{ ...done, name: 1 }])).toThrow("steps[0].name is not a string");
+    expect(() => steps([{ ...done, status: null }])).toThrow("steps[0].status is not a string");
+    expect(() => steps([{ ...done, conclusion: 1 }])).toThrow("steps[0].conclusion is not a string");
+    expect(() => steps([7])).toThrow("steps[0] is not an object");
   });
 
   it("reads optional fields as null and a missing nested bridge list as empty", () => {
@@ -114,7 +147,25 @@ describe("notification, log and wait", () => {
   });
 
   it("reads a log tail", () => {
-    expect(logTail({ lines: ["a", "b"], truncated: true })).toEqual({ lines: ["a", "b"], truncated: true });
+    expect(logTail({ lines: ["a", "b"], truncated: true })).toEqual({ lines: ["a", "b"], truncated: true, sections: [], omitted: 0, styles: null });
+    const full = logTail({
+      lines: ["a", "b"],
+      truncated: false,
+      sections: [{ name: "s", start: 0, end: 1 }],
+      omitted: 7,
+      styles: [[{ start: 0, end: 1, fg: "bright_red", bg: "#00ff00", bold: true, italic: true, underline: true }], [{ start: 0, end: 1, fg: "url(x)", bg: null }]],
+    });
+    expect(full).toEqual({
+      lines: ["a", "b"],
+      truncated: false,
+      sections: [{ name: "s", start: 0, end: 1 }],
+      omitted: 7,
+      styles: [[{ start: 0, end: 1, fg: "bright_red", bg: "#00ff00", bold: true, italic: true, underline: true }], [{ start: 0, end: 1, fg: null, bg: null, bold: false, italic: false, underline: false }]],
+    });
+    expect(logTail({ lines: [], truncated: false, styles: null }).styles).toBeNull();
+    expect(() => logTail({ lines: [], truncated: false, styles: ["x"] })).toThrow("log.styles[0] is not a list");
+    expect(() => logTail({ lines: [], truncated: false, styles: [[{ start: 0, end: 1, bold: "yes" }]] })).toThrow("log.styles[0][0].bold is not a boolean");
+    expect(() => logTail({ lines: [], truncated: false, sections: [{ name: "s", start: -1, end: 0 }] })).toThrow("log.sections[0].start is not a whole number");
     expect(() => logTail({ lines: "a", truncated: false })).toThrow("log.lines is not a list");
     expect(() => logTail({ truncated: false })).toThrow("log.lines is not a list");
   });
@@ -155,6 +206,27 @@ describe("helpers", () => {
     expect(findPipeline(s, "a", 3)?.state).toBe("running");
     expect(findPipeline(s, "a", 99)).toBeUndefined();
     expect(findPipeline(s, "nope", 3)).toBeUndefined();
+  });
+
+  it("finds a job by its URL in a parent's jobs or any bridge, however deep", () => {
+    const jobUrl = (id: number) => `https://gitlab.example/p/-/jobs/${id}`;
+    const bridge = (name: string, jobs: Record<string, unknown>[], bridges: Record<string, unknown>[] = []) => ({ name, status: "running", verdict: "running", verdict_jobs: [], jobs, bridges });
+    const deep = snapshot({
+      icon_state: "running",
+      watches: [
+        { id: "a", role: "primary", icon_state: "running", rows: [row({ id: 1 })], error: null },
+        {
+          id: "b",
+          role: "secondary",
+          icon_state: null,
+          rows: [row({ id: 2, parent_jobs: [job({ id: 3, web_url: jobUrl(3) })], bridges: [bridge("x", [], [bridge("y", [job({ id: 5, class: "live", web_url: jobUrl(5) })])])] })],
+          error: null,
+        },
+      ],
+      errors: [],
+      last_poll: "2026-12-16T10:00:00Z",
+    });
+    expect([findJob(deep, jobUrl(3))?.id, findJob(deep, jobUrl(5))?.class, findJob(deep, jobUrl(9))]).toEqual([3, "live", undefined]);
   });
 
   it("offers watches to wait on only when the CLI would not choose", () => {

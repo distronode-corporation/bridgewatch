@@ -1217,6 +1217,81 @@ async fn a_github_watch_produces_a_row_whose_verdict_follows_the_deploy_markers(
     );
 }
 
+/// A GitHub job's steps reach its view in order, numbered, in GitHub's own
+/// words; a job that reported none serialises with no `steps` key at all, so
+/// every snapshot without steps is byte-identical to before.
+#[tokio::test]
+async fn a_github_jobs_steps_reach_its_view_and_a_job_without_steps_has_no_key() {
+    let with_steps = job_body(
+        9001,
+        "build",
+        "failure",
+        "2026-09-18T09:00:30Z",
+        "2026-09-18T09:01:00Z",
+    )
+    .replacen(
+        r#""id":9001,"#,
+        r#""id":9001,"steps":[
+            {"name":"Set up job","number":1,"status":"completed","conclusion":"success",
+             "started_at":"2026-09-18T09:00:30Z","completed_at":"2026-09-18T09:00:32Z"},
+            {"name":"cargo test","status":"completed","conclusion":"failure",
+             "started_at":"2026-09-18T09:00:32Z","completed_at":"2026-09-18T09:01:00Z"},
+            {"name":"Post checkout","number":7,"status":"queued"}],"#,
+        1,
+    );
+    let jobs = jobs_body(&[
+        with_steps,
+        job_body(
+            9002,
+            "publish",
+            "skipped",
+            "2026-09-18T09:01:00Z",
+            "2026-09-18T09:01:00Z",
+        ),
+    ]);
+    let transport = Scripted::new(vec![
+        Reply::ok(&runs_body("completed", "failure")),
+        Reply::ok(&jobs),
+        Reply::ok("[]"),
+    ]);
+    let config = github_config("");
+    let mut poller = github_poller(&config, transport);
+    let snapshot = poller.tick().await.snapshot;
+    let row = &snapshot.watches[0].rows[0];
+
+    let build = &row.parent_jobs[0];
+    assert_eq!(
+        build
+            .steps
+            .iter()
+            .map(|s| (
+                s.number,
+                s.name.as_str(),
+                s.status.as_str(),
+                s.conclusion.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (1, "Set up job", "completed", Some("success")),
+            (2, "cargo test", "completed", Some("failure")),
+            (7, "Post checkout", "queued", None),
+        ],
+        "a step GitHub did not number takes its place in the list"
+    );
+    assert_eq!(
+        build.steps[1].completed_at.as_deref(),
+        Some("2026-09-18T09:01:00Z")
+    );
+    let json = serde_json::to_value(build).unwrap();
+    assert_eq!(
+        json["steps"][2],
+        serde_json::json!({"number": 7, "name": "Post checkout", "status": "queued",
+                           "conclusion": null, "started_at": null, "completed_at": null})
+    );
+    let publish = serde_json::to_string(&row.parent_jobs[1]).unwrap();
+    assert!(!publish.contains("steps"), "{publish}");
+}
+
 /// The same watch, with the marker job failed: `failed`, and the failing job is
 /// named. The marker is what decides, not the run's own conclusion.
 #[tokio::test]

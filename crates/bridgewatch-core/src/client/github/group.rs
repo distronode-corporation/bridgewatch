@@ -331,6 +331,7 @@ fn build(
                 web_url: url(file),
                 failure_reason: None,
                 annotation: None,
+                steps: Vec::new(),
             })
             .collect();
         (waiting, Vec::new())

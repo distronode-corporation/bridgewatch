@@ -28,11 +28,23 @@ export type JobView = {
   /** `JobClass`: `passed`, `live`, `blocking_failure`, `warning_failure`, `gate`, ... */
   class: string;
   status: string;
+  /** Whether the provider tolerates a failure of this job. */
+  allow_failure: boolean;
   stage: string | null;
   web_url: string | null;
+  /** When the job started and finished (RFC 3339), null for one that has not. */
+  started_at: string | null;
+  finished_at: string | null;
+  /** Seconds the job ran, as the provider reported it; null for a job that never started. */
+  duration: number | null;
   /** The first failing line of a failed job, or null. */
   failure: string | null;
+  /** A GitHub job's steps; absent (empty) for GitLab and for a job that reported none. */
+  steps: JobStep[];
 };
+
+/** One step of a GitHub job (`JobStep` in the core), in GitHub's own words. */
+export type JobStep = { number: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null };
 
 export type BridgeView = {
   name: string;
@@ -40,11 +52,16 @@ export type BridgeView = {
   /** `passed`, `failed`, `dead`, `awaiting_gate`, `running`, ... */
   verdict: string;
   verdict_jobs: string[];
+  /** The child pipeline's id, when one was created. */
+  child_id: number | null;
   child_url: string | null;
   web_url: string | null;
   jobs: JobView[];
   bridges: BridgeView[];
 };
+
+/** `Eta` in the core: how long the watch's deploys usually take, and how far in this one is, at the poll that built the row. */
+export type Eta = { typical_secs: number; elapsed_secs: number };
 
 export type PipelineView = {
   id: number;
@@ -64,6 +81,8 @@ export type PipelineView = {
   created_at: string | null;
   live: boolean;
   title: string | null;
+  /** Only on a row still on its way to a deploy, once the watch has enough history; else null. */
+  eta: Eta | null;
 };
 
 export type WatchView = {
@@ -73,7 +92,16 @@ export type WatchView = {
   icon_state: IconState | null;
   rows: PipelineView[];
   error: string | null;
+  /** Which jobs to draw (`show.jobs`, else `ui.jobs`, resolved by the core): every one, or only the verdict's. */
+  jobs: JobsMode;
+  /** The account's provider, `gitlab` (omitted by the core) or `github`. Play is GitLab's alone. */
+  provider: string;
+  /** The account has `actions = true`, so retry and play may be offered (omitted when false). The CLI refuses a write regardless. */
+  actions: boolean;
 };
+
+/** `JobsMode` in the core. Every job is in the rows either way; this says which to draw. */
+export type JobsMode = "all" | "failures";
 
 export type Snapshot = {
   icon_state: IconState;
@@ -92,7 +120,22 @@ export type Notification = {
   url: string | null;
 };
 
-export type LogTail = { lines: string[]; truncated: boolean };
+/** A named run of lines of a log (`LogSection`): a GitLab section or a GitHub group, `end` included. */
+export type LogSection = { name: string; start: number; end: number };
+
+/** A styled run of one log line (`StyleSpan`), in UTF-16 code units, `end` excluded. A colour is an ANSI name or `#rrggbb`. */
+export type StyleSpan = { start: number; end: number; fg: string | null; bg: string | null; bold: boolean; italic: boolean; underline: boolean };
+
+export type LogTail = {
+  lines: string[];
+  truncated: boolean;
+  /** Absent reads as none: the core omits an empty list. */
+  sections: LogSection[];
+  /** Lines above these left out by `--lines`; 0 when the core says nothing. */
+  omitted: number;
+  /** Per line, only with `--styles`; null otherwise. */
+  styles: StyleSpan[][] | null;
+};
 
 export type WaitResult = {
   watch: string;
@@ -103,6 +146,12 @@ export type WaitResult = {
   reason: string | null;
   pipeline: PipelineView | null;
 };
+
+/** One problem of `config validate --json`; `line` and `column` are 1-based, null when it has no place in the file. */
+export type ConfigProblem = { severity: "error" | "warning"; path: string; message: string; line: number | null; column: number | null };
+
+/** `bridgewatch config validate --json`: the file it read, whether it can be used, and every problem. */
+export type ConfigCheck = { path: string; ok: boolean; problems: ConfigProblem[] };
 
 /** Thrown for anything that is not the shape the CLI documents. */
 export class ShapeError extends Error {}
@@ -131,6 +180,14 @@ function optString(o: Json, key: string, what: string): string | null {
 function number(o: Json, key: string, what: string): number {
   const v = o[key];
   if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw new ShapeError(`${what}.${key} is not a whole number`);
+  return v;
+}
+
+/** A measured quantity (seconds): any finite number, at least 0, or absent. */
+function optSeconds(o: Json, key: string, what: string): number | null {
+  const v = o[key];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new ShapeError(`${what}.${key} is not a number of seconds`);
   return v;
 }
 
@@ -174,9 +231,26 @@ function job(v: unknown, what: string): JobView {
     name: string(o, "name", what),
     class: string(o, "class", what),
     status: string(o, "status", what),
+    allow_failure: bool(o, "allow_failure", what),
     stage: optString(o, "stage", what),
     web_url: optString(o, "web_url", what),
+    started_at: optString(o, "started_at", what),
+    finished_at: optString(o, "finished_at", what),
+    duration: optSeconds(o, "duration", what),
     failure: optString(o, "failure", what),
+    steps: defaultList(o, "steps", what, step),
+  };
+}
+
+function step(v: unknown, what: string): JobStep {
+  const o = object(v, what);
+  return {
+    number: number(o, "number", what),
+    name: string(o, "name", what),
+    status: string(o, "status", what),
+    conclusion: optString(o, "conclusion", what),
+    started_at: optString(o, "started_at", what),
+    completed_at: optString(o, "completed_at", what),
   };
 }
 
@@ -187,11 +261,18 @@ function bridge(v: unknown, what: string): BridgeView {
     status: string(o, "status", what),
     verdict: string(o, "verdict", what),
     verdict_jobs: list(o, "verdict_jobs", what, str),
+    child_id: optNumber(o, "child_id", what),
     child_url: optString(o, "child_url", what),
     web_url: optString(o, "web_url", what),
     jobs: list(o, "jobs", what, job),
     bridges: defaultList(o, "bridges", what, bridge),
   };
+}
+
+function eta(o: Json, key: string, what: string): Eta | null {
+  if (o[key] === undefined || o[key] === null) return null;
+  const e = object(o[key], `${what}.${key}`);
+  return { typical_secs: number(e, "typical_secs", `${what}.${key}`), elapsed_secs: number(e, "elapsed_secs", `${what}.${key}`) };
 }
 
 export function pipeline(v: unknown, what: string): PipelineView {
@@ -213,6 +294,7 @@ export function pipeline(v: unknown, what: string): PipelineView {
     created_at: optString(o, "created_at", what),
     live: bool(o, "live", what),
     title: optString(o, "title", what),
+    eta: eta(o, "eta", what),
   };
 }
 
@@ -220,6 +302,12 @@ export function pipeline(v: unknown, what: string): PipelineView {
 function role(v: unknown, what: string): "primary" | "secondary" {
   if (v !== "primary" && v !== "secondary") throw new ShapeError(`${what} is not "primary" or "secondary"`);
   return v;
+}
+
+/** Absent (`#[serde(default)]`) reads as the core's default, `all`; a mode this build does not know draws everything too. */
+function jobsMode(o: Json, what: string): JobsMode {
+  if (o.jobs === undefined) return "all";
+  return string(o, "jobs", what) === "failures" ? "failures" : "all";
 }
 
 function watch(v: unknown, what: string): WatchView {
@@ -230,6 +318,9 @@ function watch(v: unknown, what: string): WatchView {
     icon_state: o.icon_state === null || o.icon_state === undefined ? null : iconState(o.icon_state),
     rows: list(o, "rows", what, pipeline),
     error: optString(o, "error", what),
+    jobs: jobsMode(o, what),
+    provider: o.provider === undefined ? "gitlab" : string(o, "provider", what),
+    actions: o.actions === undefined ? false : bool(o, "actions", what),
   };
 }
 
@@ -256,9 +347,58 @@ export function notification(v: unknown): Notification {
   };
 }
 
+function logSection(v: unknown, what: string): LogSection {
+  const o = object(v, what);
+  return { name: string(o, "name", what), start: number(o, "start", what), end: number(o, "end", what) };
+}
+
+/** A colour the core writes: an ANSI name (`red`, `bright_red`) or `#rrggbb`; anything else reads as none. */
+function colour(o: Json, key: string, what: string): string | null {
+  const v = optString(o, key, what);
+  return v !== null && /^(?:(?:bright_)?(?:black|red|green|yellow|blue|magenta|cyan|white)|#[0-9a-f]{6})$/.test(v) ? v : null;
+}
+
+function optBool(o: Json, key: string, what: string): boolean {
+  return o[key] === undefined ? false : bool(o, key, what);
+}
+
+function styleSpan(v: unknown, what: string): StyleSpan {
+  const o = object(v, what);
+  return {
+    start: number(o, "start", what),
+    end: number(o, "end", what),
+    fg: colour(o, "fg", what),
+    bg: colour(o, "bg", what),
+    bold: optBool(o, "bold", what),
+    italic: optBool(o, "italic", what),
+    underline: optBool(o, "underline", what),
+  };
+}
+
 export function logTail(v: unknown): LogTail {
   const o = object(v, "log");
-  return { lines: list(o, "lines", "log", str), truncated: bool(o, "truncated", "log") };
+  return {
+    lines: list(o, "lines", "log", str),
+    truncated: bool(o, "truncated", "log"),
+    sections: defaultList(o, "sections", "log", logSection),
+    omitted: optNumber(o, "omitted", "log") ?? 0,
+    styles: o.styles === undefined || o.styles === null ? null : list(o, "styles", "log", (line, what) => (Array.isArray(line) ? line.map((x, i) => styleSpan(x, `${what}[${i}]`)) : shape(`${what} is not a list`))),
+  };
+}
+
+function shape(message: string): never {
+  throw new ShapeError(message);
+}
+
+function configProblem(v: unknown, what: string): ConfigProblem {
+  const o = object(v, what);
+  const severity = o.severity === "warning" ? "warning" : o.severity === "error" ? "error" : shape(`${what}.severity is not error or warning`);
+  return { severity, path: string(o, "path", what), message: string(o, "message", what), line: optNumber(o, "line", what), column: optNumber(o, "column", what) };
+}
+
+export function configCheck(v: unknown): ConfigCheck {
+  const o = object(v, "validate");
+  return { path: string(o, "path", "validate"), ok: bool(o, "ok", "validate"), problems: list(o, "problems", "validate", configProblem) };
 }
 
 export function waitResult(v: unknown): WaitResult {
@@ -306,6 +446,16 @@ export function firstFailure(p: PipelineView): FailedJob | undefined {
   };
   visit(p.parent_jobs, p.bridges, "");
   return found.find((f) => f.job.failure !== null) ?? found[0];
+}
+
+/** The job at this web URL anywhere in the snapshot: the parent's jobs and every bridge's, depth first. */
+export function findJob(s: Snapshot, url: string): JobView | undefined {
+  const visit = (jobs: JobView[], bridges: BridgeView[]): JobView | undefined => jobs.find((j) => j.web_url === url) ?? bridges.map((b) => visit(b.jobs, b.bridges)).find((j) => j !== undefined);
+  for (const w of s.watches) for (const r of w.rows) {
+    const j = visit(r.parent_jobs, r.bridges);
+    if (j !== undefined) return j;
+  }
+  return undefined;
 }
 
 export function findPipeline(s: Snapshot, watchId: string, pipelineId: number): PipelineView | undefined {

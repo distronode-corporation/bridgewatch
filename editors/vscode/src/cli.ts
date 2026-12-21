@@ -17,6 +17,8 @@ import { TextLines } from "./stream";
 export const INSTALL_URL = "https://github.com/distronode-corporation/bridgewatch#install";
 /** Where the docs say how to sign in. */
 export const SIGN_IN_URL = "https://github.com/distronode-corporation/bridgewatch/blob/main/docs/setup.md";
+/** Where the docs say how to allow retry and play (`actions = true`). */
+export const ACTIONS_URL = "https://github.com/distronode-corporation/bridgewatch/blob/main/docs/retry-and-play.md";
 /** Where the README walks through a first config. */
 export const SETUP_URL = "https://github.com/distronode-corporation/bridgewatch#quick-start";
 

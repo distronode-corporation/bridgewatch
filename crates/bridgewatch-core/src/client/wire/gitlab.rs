@@ -133,6 +133,7 @@ impl From<Job> for model::Job {
             web_url: j.web_url,
             failure_reason: j.failure_reason,
             annotation: None,
+            steps: Vec::new(),
         }
     }
 }

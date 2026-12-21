@@ -37,19 +37,33 @@ bridgewatch init --project group/project --glab --deploy-marker deploy:productio
 bridgewatch init --provider github --project octo-org/octo-repo --gh --workflow ci.yml
                                          # the same for a GitHub repository
 bridgewatch config path                  # the config file in effect
-bridgewatch config validate              # every problem, with line and column
+bridgewatch config validate [--json]     # every problem, with line and column
 bridgewatch config schema                # JSON Schema for editor completion
 bridgewatch config dump                  # the config with every default filled in
 
 bridgewatch fixture record <pipeline-id> [--out <dir>] [--account <name>] [--project <id|path>] [--list]
 bridgewatch fixture scrub <dir>... [--check]
 
-bridgewatch log <job-url> [--account <name>] [--json]
-                                         # the last 40 lines of a job's log
+bridgewatch log <job-url> [--account <name>] [--json] [--lines <n> | --all] [--styles]
+                                         # the last 40 lines of a job's log (or n, or all)
 bridgewatch retry <job-url> [--account <name>] [--yes | -y]
 bridgewatch play <job-url> [--account <name>] [--yes | -y]
                                          # retry a job, or start a manual one (GitLab)
+bridgewatch cancel <job-url | pipeline-url> [--account <name>] [--yes | -y]
+bridgewatch retry --failed <pipeline-url> [--account <name>] [--yes | -y]
+                                         # cancel a job or a pipeline; retry a pipeline's failed jobs
 ```
+
+**`config validate --json`** prints `{"path", "ok", "problems"}` on stdout and nothing on
+stderr, with the same exit codes as the text form (0, or 78 when the file cannot be used).
+Each problem has `severity` (`error` or `warning`), `path` (the key, such as
+`watches.0.ref`, or `""` for a syntax error or a missing file), `message`, and 1-based
+`line` and `column`, which are `null` when the problem has no place in the file. The VS
+Code extension reads it to fill the Problems panel.
+
+A GitHub job in `check --json` and `watch --json` also carries its `steps`, described in
+[GitHub Actions](github-actions.md#steps); no other field changes, and a job without steps
+has no `steps` key.
 
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
 write the GUI's notification ledger; it keeps its own.
@@ -113,6 +127,51 @@ ask `Retry job ... ? [y/N]` on the terminal, and without a terminal refuse unles
 is given (exit 64). Answering no exits 1 and sends nothing. `play` on a GitHub account is
 a usage error.
 
+**`cancel`** and **`retry --failed`** are writes with the same rules. `cancel` takes a
+job's page URL or a pipeline's: `https://<host>/<group>/<project>/-/pipelines/<id>` on
+GitLab, `https://github.com/<owner>/<repo>/actions/runs/<run>` (with or without
+`/attempts/<n>`) on GitHub. On a pipeline's page it cancels that pipeline (a GitHub
+workflow run). On a job's page, GitLab cancels that one job; GitHub cancels workflow runs,
+not jobs, so `cancel` on a GitHub job's page cancels the job's whole run, and its question
+says so. `retry --failed` takes a pipeline's page URL and runs its failed jobs again: GitLab's
+pipeline retry (its failed and canceled jobs), GitHub's re-run of failed jobs (and the jobs
+that need them) as a new attempt. Both act on the pipeline named and nothing else: a child
+pipeline behind one of its bridges is not canceled or retried with it, so act on a child
+from its own URL. `retry` without `--failed` on a pipeline's page, or with it on a job's, is
+a usage error (64).
+
+`log` keeps the last 40 lines of the log's last 256 KiB. `--lines <n>` keeps the last
+`n` instead, reading 2 KiB of the log's end per line asked for (at least 256 KiB, at most
+4 MiB), and `--all` keeps every line of the last 4 MiB. These bound what is kept, not what
+is downloaded: GitLab is asked for only the log's end (`Range`), but GitHub's log store
+ignores that, so a GitHub log is downloaded whole and only its end is kept. The one
+redirect rule for the log's host is the same either way. Each line is cut after 500
+characters, so a line longer than that ends early in every view, `--all` and a saved VS
+Code log included. With `--json` it prints:
+
+```
+{"lines": [...], "truncated": false,
+ "sections": [{"name": "Executing \"step_script\" stage", "start": 12, "end": 40}],
+ "omitted": 1890,
+ "styles": [[{"start": 0, "end": 5, "fg": "red", "bold": true}], [], ...]}
+```
+
+- `truncated`: the log is longer than what was read, so lines above these were never seen.
+- `sections`: GitLab's collapsible sections and GitHub's `##[group]` groups (each step's
+  `Run ...` group is the step), as line ranges over `lines` with `end` included, outer
+  before inner, read before their markers are cleaned away. A section is named by its
+  header line, or by its marker when that line is empty. Left out when there are none.
+- `omitted`: how many lines above these were read but left out by `--lines`; only with
+  `--lines` or `--all`, and left out when 0.
+- `styles`: only with `--styles` (which needs `--json`): for each line, its runs of colour
+  and weight from the log's SGR escapes, in UTF-16 code units with `end` excluded. A colour
+  is a named ANSI colour (`red`, `bright_red`, ...) or `#rrggbb`; `bold`, `italic` and
+  `underline` are there only when set. Cursor movement and other escapes are still dropped,
+  and `lines` is the same text with or without the flag.
+
+Without the new flags, `log --json` prints exactly the two fields it always did unless the
+log has sections.
+
 **`fixture record`** walks one parent pipeline and its children into a fixture directory
 for the core's tests; `fixture scrub` re-applies the allow-list that keeps personal data
 out of fixtures. It reads each named directory's own files, not subdirectories, and a
@@ -132,13 +191,13 @@ because a secondary watch must not be able to outvote a primary one.
 
 ```
   0   check/watch/wait: deployed or succeeded_no_deploy; any other command: success
-  1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play: answered no
+  1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play/cancel: answered no
   2   check/watch/wait: deployed_with_failure
   3   check/watch: running, parked_gate or canceled; wait: parked_gate or canceled, or interrupted
   4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, no pipeline after --no-pipeline-grace, or a refused request (401, 403, 404)
-  64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play with no terminal and no --yes
+  64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play/cancel with no terminal and no --yes
   70  any other error (token, fixture, recording, I/O, or a log or job request that failed)
-  78  the configuration is missing, unreadable or invalid, or retry/play on an account without actions = true
+  78  the configuration is missing, unreadable or invalid, or retry/play/cancel on an account without actions = true
   124 wait: --timeout ran out before the commit's pipeline had a verdict
 ```
 
