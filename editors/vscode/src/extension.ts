@@ -53,6 +53,7 @@ import {
   newestRow,
   primaryWatches,
   waitCandidates,
+  watchLabel,
   waitResult,
 } from "./snapshot";
 import { LogDocuments, followSeconds } from "./logs";
@@ -230,15 +231,22 @@ const SHA = /^[0-9a-f]{7,64}$/;
 /** The text of a finished wait, and its severity. */
 export function describeWait(r: WaitResult): { severity: "info" | "warning" | "error"; text: string } {
   const sha7 = r.sha.slice(0, 7);
-  if (r.timed_out) return { severity: "warning", text: `Stopped waiting for ${sha7} on ${r.watch}: ${r.reason ?? "the timeout ran out"}.` };
-  if (r.state === null || r.pipeline === null) return { severity: "warning", text: `No verdict for ${sha7} on ${r.watch}: ${r.reason ?? "no pipeline"}.` };
+  const watch = r.name ?? r.watch;
+  if (r.timed_out) return { severity: "warning", text: `Stopped waiting for ${sha7} on ${watch}: ${r.reason ?? "the timeout ran out"}.` };
+  if (r.state === null || r.pipeline === null) return { severity: "warning", text: `No verdict for ${sha7} on ${watch}: ${r.reason ?? "no pipeline"}.` };
   const words = LOOKS[r.state].words;
   const first = r.state === "failed" || r.state === "deployed_with_failure" ? firstFailure(r.pipeline) : undefined;
   const failing = first === undefined ? "" : `. First failure: ${first.job.name}${first.job.failure === null ? "" : `: ${first.job.failure}`}`;
-  const text = `${sha7} on ${r.watch}: ${words}${failing}`;
+  const text = `${sha7} on ${watch}: ${words}${failing}`;
   if (r.state === "failed") return { severity: "error", text };
   if (r.state === "deployed_with_failure" || r.state === "canceled") return { severity: "warning", text };
   return { severity: "info", text };
+}
+
+/** Ask for one of `watches`, each by its name with the id beside it, or by its id when it has none. */
+async function pickWatch(watches: WatchView[], placeHolder: string): Promise<WatchView | undefined> {
+  const items = watches.map((watch) => ({ label: watchLabel(watch), ...(watch.name === null ? {} : { description: watch.id }), watch }));
+  return (await vscode.window.showQuickPick(items, { placeHolder }))?.watch;
 }
 
 /** The first failing line a failure notification names, from the snapshot or the body. */
@@ -691,12 +699,8 @@ class Controller {
     const candidates = primaries.length > 0 || s === null ? primaries : s.watches;
     let w: WatchView | undefined = candidates[0];
     if (candidates.length > 1) {
-      const id = await vscode.window.showQuickPick(
-        candidates.map((c) => c.id),
-        { placeHolder: "Pipeline actions for which watch?" },
-      );
-      if (id === undefined) return;
-      w = candidates.find((c) => c.id === id);
+      w = await pickWatch(candidates, "Pipeline actions for which watch?");
+      if (w === undefined) return;
     }
     const row = w === undefined ? undefined : newestRow(w);
     const failed = row !== undefined && (row.state === "failed" || row.state === "deployed_with_failure") ? firstFailure(row) : undefined;
@@ -711,7 +715,7 @@ class Controller {
       failure: failed === undefined ? null : { name: failed.job.name, line: failed.job.failure, url, retry: node?.job?.retry === true },
       trusted: vscode.workspace.isTrusted,
     });
-    const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${w.id}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${watchLabel(w)}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
     // Each item is offered only when what it needs is there: a failure for the log and the
     // retry, a row with a page for the browser.
     if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode, setting);
@@ -1045,7 +1049,7 @@ class Controller {
     const setting = this.snapshot === null ? settings().configPath.trim() : this.snapshotSetting;
     const candidates = this.snapshot === null ? [] : waitCandidates(this.snapshot);
     if (candidates.length > 0) {
-      watch = await vscode.window.showQuickPick(candidates, { placeHolder: `Which watch carries ${sha.slice(0, 7)}?` });
+      watch = (await pickWatch(candidates, `Which watch carries ${sha.slice(0, 7)}?`))?.id;
       if (watch === undefined) return;
     }
     const file = await this.resolve();

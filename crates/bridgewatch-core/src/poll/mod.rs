@@ -658,6 +658,7 @@ impl Poller {
                     ));
                     views.push(WatchView {
                         id: state.watch.id.clone(),
+                        name: state.watch.display_name().map(str::to_string),
                         role: state.watch.role,
                         icon_state: None,
                         rows: Vec::new(),
@@ -1084,6 +1085,7 @@ async fn poll_watch(
                 },
                 None => WatchView {
                     id: state.watch.id.clone(),
+                    name: state.watch.display_name().map(str::to_string),
                     role: state.watch.role,
                     icon_state: None,
                     rows: Vec::new(),
@@ -1187,6 +1189,7 @@ async fn poll_watch(
     (
         WatchView {
             id: state.watch.id.clone(),
+            name: state.watch.display_name().map(str::to_string),
             role: state.watch.role,
             icon_state,
             rows: views,

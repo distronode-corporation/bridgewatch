@@ -95,7 +95,8 @@ up with exit 124, the code `timeout(1)` uses. Both durations are at most 365 day
 one is a usage error (exit 64). stdout carries only the answer: one line, or
 with `--json` one object, `{"watch", "sha", "state", "exit", "timed_out", "reason",
 "pipeline"}`, where `reason` says why there is no verdict (or is `null`) and `pipeline` is
-the row as `check --json` prints it (or `null`). Progress goes to stderr, once per change. It is read-only, so a token with read scope is enough,
+the row as `check --json` prints it (or `null`). A watch with a `name` in the config adds
+`"name"`, and the text form says that name instead of the id. Progress goes to stderr, once per change. It is read-only, so a token with read scope is enough,
 it reads only that watch's account's token, and it keeps no notification ledger.
 
 ```

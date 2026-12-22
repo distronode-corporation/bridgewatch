@@ -314,3 +314,27 @@ describe("WatchSection, acknowledging a failure", () => {
     expect(button()).toBeNull();
   });
 });
+
+describe("WatchSection, a watch with a name", () => {
+  it("shows the name, keeps the id in the tooltip, and is still keyed by the id", () => {
+    const acknowledged: unknown[] = [];
+    render(
+      { id: "main-push", name: "Website", role: "primary", icon_state: "failed", rows: [ROW], error: null },
+      { onacknowledge: (id: string, on: boolean) => acknowledged.push([id, on]) },
+    );
+    const title = host.querySelector<HTMLElement>("header .id")!;
+    expect([title.textContent, title.title]).toEqual(["Website", "Website (main-push)"]);
+    expect(host.querySelector("section")!.dataset.watch).toBe("main-push");
+    const button = host.querySelector<HTMLButtonElement>('[data-slot="acknowledge"]')!;
+    expect(button.getAttribute("aria-label")).toBe("Acknowledge the failure of Website");
+    button.click();
+    expect(acknowledged).toEqual([["main-push", true]]);
+  });
+
+  it("shows the id when there is no name", () => {
+    render(secondary([ROW]));
+    const title = host.querySelector<HTMLElement>("header .id")!;
+    expect([title.textContent, title.title]).toEqual(["hourly", "hourly"]);
+    expect(host.querySelector(".disclosure")!.getAttribute("aria-label")).toBe("Show all rows of hourly");
+  });
+});

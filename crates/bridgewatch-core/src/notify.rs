@@ -694,6 +694,13 @@ fn candidate_events(watch: &Watch, row: &PipelineView) -> Vec<(NotifyKind, Vec<S
     events
 }
 
+/// The default title before a watch could have a name. The settings window and
+/// the shipped example write the default out, so many files hold this one
+/// without anybody having chosen it: it reads as today's default, which says
+/// the same for a watch without a name.
+const ID_TITLE: &str =
+    "{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}";
+
 /// Render one notification through the watch's templates.
 fn render(
     watch: &Watch,
@@ -703,6 +710,11 @@ fn render(
     key: String,
 ) -> Result<Notification, minijinja::Error> {
     let env = minijinja::Environment::new();
+    // Undefined rather than null when there is none, so `default(watch.id)`
+    // falls back.
+    let name = watch
+        .display_name()
+        .map_or(minijinja::Value::UNDEFINED, minijinja::Value::from);
     // ⚠️ MiniJinja 3 converts context values through `Into<Value>` only, where 2
     // ran every one of them through Serde. Strings, lists of strings and options
     // convert natively to the same values; the row itself has no native
@@ -710,7 +722,7 @@ fn render(
     // is what keeps `pipeline.ref` and the other renamed keys as they were.
     // `every_template_variable_renders_through_the_real_path` pins all of it.
     let context = minijinja::context! {
-        watch => minijinja::context! { id => watch.id.clone(), role => format!("{:?}", watch.role).to_lowercase() },
+        watch => minijinja::context! { id => watch.id.clone(), name => name, role => format!("{:?}", watch.role).to_lowercase() },
         kind => kind.as_str(),
         jobs => jobs.to_vec(),
         state => row.state.as_str(),
@@ -733,7 +745,12 @@ fn render(
         ..minijinja::Value::from_pairs([("ref", minijinja::Value::from(&row.ref_name))]),
     };
 
-    let title = env.render_str(&watch.notify.title, &context)?;
+    let default = crate::config::schema::default_title();
+    let title = match watch.notify.title.as_str() {
+        ID_TITLE => &default,
+        own => own,
+    };
+    let title = env.render_str(title, &context)?;
     let body = env.render_str(&watch.notify.body, &context)?;
 
     Ok(Notification {

@@ -164,6 +164,13 @@ export const REGISTRY: RegistryEntry[] = [
 
   // --- Watches -----------------------------------------------------------
   { path: "watches.*.id", tab: "watches", control: "text", label: "Id" },
+  {
+    path: "watches.*.name",
+    tab: "watches",
+    control: "text",
+    label: "Name",
+    hint: "Shown instead of the id. The id stays what --watch and the state files use.",
+  },
   { path: "watches.*.account", tab: "watches", control: "select", label: "Account" },
   {
     path: "watches.*.project",

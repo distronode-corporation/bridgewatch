@@ -68,6 +68,10 @@ view says the same. Between snapshots the time ticks from your clock every 15 se
 it goes away when the pipeline settles. Whether there is an estimate is the CLI's call, as
 in the tray app.
 
+A watch is shown by the `name` its config gives it, or by its `id` when it has none (see
+[Configuration](configuration.md#reference)), in the view, the status bar, the pickers and
+the messages. A named watch's `id` is in its tooltip.
+
 The view lists each watch, its pipelines newest first, and under each pipeline the jobs of
 the parent pipeline and then every bridge with its child pipeline's jobs. Which jobs follows
 the watch's `jobs` setting (`show.jobs`, else `ui.jobs`, see

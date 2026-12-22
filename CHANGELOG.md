@@ -75,6 +75,13 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   failing one in its tooltip, and a click on a step opens the job's log at its section
   (#213).
 
+- **A display name for a watch.** `name = "Website"` on a `[[watches]]` entry is shown
+  instead of its `id` in the popover, the CLI's text output, notifications and VS Code's view
+  and status bar. The `id` stays what `--watch`, the state files and the JSON output use; the
+  JSON gains a `name` only on a watch that has one. The default notification title starts
+  with the name; a title of your own that says `{{watch.id}}` still says the id, and
+  `{{watch.name}}` is there for it (#201).
+
 ### Changed
 
 - Code scanning moves from GitHub's default setup to `.github/workflows/codeql.yml`, with

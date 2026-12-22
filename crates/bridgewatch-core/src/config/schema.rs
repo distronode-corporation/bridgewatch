@@ -611,8 +611,16 @@ impl<'de> Deserialize<'de> for TokenSource {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Watch {
-    /// Stable identifier, used in notifications, `--watch` and the GUI.
+    /// Stable identifier: what `--watch`, the state files and the JSON name
+    /// this watch by. Also what is shown for it, unless `name` is set.
     pub id: String,
+    /// What to show for this watch instead of its `id`: in the popover, the
+    /// CLI's text output, notifications and the VS Code extension. Any text;
+    /// absent or empty shows the `id`.
+    // Skipped when unset, like `workflow`: a watch the settings window or the
+    // wizard writes back must not gain a line nobody asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Which `[accounts.*]` entry to use.
     pub account: String,
     /// GitLab: a numeric project id, or a `group/path` which is URL-encoded
@@ -707,6 +715,15 @@ fn default_ref() -> String {
 }
 
 impl Watch {
+    /// The `name` to show instead of the `id`, when there is one: trimmed, and
+    /// `None` when that leaves nothing.
+    pub fn display_name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+    }
+
     /// The jobs mode this watch actually uses: its own `show.jobs` when set,
     /// otherwise the global `ui.jobs`.
     pub fn effective_jobs(&self, ui: &UiConfig) -> JobsMode {
@@ -1159,8 +1176,12 @@ fn yes() -> bool {
 }
 /// The default title. `kind` is `recovered` on a "fixed again", which keeps
 /// the state word and says so after it.
-fn default_title() -> String {
-    "{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
+///
+/// `watch.name` exists only on a watch that has one. The `default` spells the
+/// fallback out for a version from before the key as well: it reads this title
+/// from a file the settings window wrote it into, and knows no `watch.name`.
+pub(crate) fn default_title() -> String {
+    "{{watch.name | default(watch.id)}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
         .to_string()
 }
 /// The default body.

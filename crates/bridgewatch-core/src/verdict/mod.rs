@@ -223,6 +223,11 @@ pub struct PipelineView {
 pub struct WatchView {
     /// The watch's configured id.
     pub id: String,
+    /// The watch's configured `name`, to show instead of the id. Omitted when
+    /// it has none, so that watch serialises as it did before this field
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Primary or secondary.
     pub role: Role,
     /// The icon state for this watch, computed on the highest pipeline id it
@@ -258,6 +263,11 @@ pub struct WatchView {
 }
 
 impl WatchView {
+    /// What to call this watch on a screen: its name, else its id. Never a key.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+
     /// The state this watch's rows imply, whatever its role.
     ///
     /// The same rule the poller applies to a primary watch (the newest

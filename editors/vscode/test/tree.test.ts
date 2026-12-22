@@ -26,6 +26,17 @@ function find(nodes: Node[], label: string): Node {
 }
 
 describe("buildTree", () => {
+  it("shows a watch's name instead of its id, which stays in the tooltip and the node ids", () => {
+    const named = recorded("watch-deployed-with-failure.jsonl") as { watches: { name?: string; actions?: boolean }[] };
+    named.watches[0].name = "Website";
+    named.watches[0].actions = true;
+    const [w] = buildTree(snapshot(named), NOW);
+    expect([w.id, w.label]).toEqual(["watch:main-push", "Website"]);
+    expect(w.tooltip.split("\n")[0]).toBe("Website (main-push), a primary watch: deployed, and something failed");
+    // What a confirm dialog calls the watch.
+    expect([w.children[0].pipeline?.watch, find(w.children, "verify:android").job?.watch]).toEqual(["Website", "Website"]);
+  });
+
   it("shows watches, then pipelines with age, source and commit, then bridges, from a real snapshot", () => {
     const tree = buildTree(snapshot(recorded("watch-deployed-with-failure.jsonl")), NOW);
     expect(tree.map((n) => [n.label, n.description, n.expanded])).toEqual([

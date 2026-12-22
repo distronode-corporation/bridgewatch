@@ -451,6 +451,7 @@ fn a_watch_is_not_baselined_on_a_tick_that_failed() {
 
     let offline = WatchView {
         id: watch.id.clone(),
+        name: None,
         role: watch.role,
         icon_state: None,
         rows: Vec::new(),
@@ -508,6 +509,7 @@ fn a_template_that_fails_to_render_does_not_burn_the_dedupe_key() {
 
     let view = WatchView {
         id: broken.id.clone(),
+        name: None,
         role: broken.role,
         icon_state: None,
         rows: vec![row_view("deployed", "live")],
@@ -721,6 +723,7 @@ fn view_of(
 ) -> WatchView {
     WatchView {
         id: watch.id.clone(),
+        name: None,
         role: watch.role,
         icon_state: None,
         rows: vec![row],
@@ -1090,4 +1093,46 @@ fn a_second_baseline_of_the_same_watch_writes_nothing() {
     ledger.save_if_changed(&file.path()).unwrap();
     assert!(!file.path().exists());
     assert!(ledger.is_baselined("w"));
+}
+
+/// A watch with this `name` line, over a pipeline that deployed: the title each
+/// notification carries, and the watch each is filed under.
+fn titles(name: &str, title: &str) -> Vec<(String, String)> {
+    let raw = format!(
+        "[accounts.gitlab]\n[[watches]]\nid = \"main-push\"\naccount = \"gitlab\"\n\
+         project = 1\n{name}\n[watches.notify]\nfinished = false\n{title}\n"
+    );
+    let config: bridgewatch_core::Config = toml::from_str(&raw).expect("deserialises");
+    let watch = &config.watches[0];
+    let mut ledger = NotifyLedger::default();
+    ledger.baseline("main-push");
+    let view = view_of(watch, row_view("deployed", "live"));
+    notifications_for(watch, &view, &mut ledger)
+        .into_iter()
+        .map(|n| (n.watch, n.title))
+        .collect()
+}
+
+/// #201, item 5: a notification calls a watch by its name, and is still filed
+/// under its id. So does a file holding the default title of a version from
+/// before the key, which nobody chose; a title somebody wrote is theirs.
+#[test]
+fn a_notification_shows_the_name_and_carries_the_id() {
+    let old = "title = \"{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}\"";
+    let own = "title = \"{{watch.id}}/{{watch.name}}\"";
+    for (name, title, said) in [
+        ("name = \"Website\"", "", "Website 4cfaced: deployed"),
+        ("name = \"Website\"", old, "Website 4cfaced: deployed"),
+        ("name = \"Website\"", own, "main-push/Website"),
+        ("", "", "main-push 4cfaced: deployed"),
+        ("", old, "main-push 4cfaced: deployed"),
+        ("", own, "main-push/"),
+        ("name = \"  \"", "", "main-push 4cfaced: deployed"),
+    ] {
+        assert_eq!(
+            titles(name, title),
+            [("main-push".to_string(), said.to_string())],
+            "{name:?} {title:?}"
+        );
+    }
 }
