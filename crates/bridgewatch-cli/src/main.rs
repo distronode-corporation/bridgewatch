@@ -1524,6 +1524,7 @@ async fn check(config_args: &ConfigArgs, args: CheckArgs) -> Outcome {
     } else {
         print!("{}", render::snapshot(&tick.snapshot));
     }
+    poller.save_pending();
     Ok(exit_code(&tick.snapshot))
 }
 
@@ -1633,11 +1634,11 @@ async fn watch_until<F: Future>(
     }
 
     let mut wake = bridgewatch_core::poll::WakeWatch::new();
-    loop {
+    let verdict = loop {
         wake.reset();
         let mut tick = tokio::select! {
             tick = poller.tick() => tick,
-            _ = &mut interrupt => return Ok(verdict),
+            _ = &mut interrupt => break verdict,
         };
         apply_selection_state(&mut tick.snapshot, &args.watches);
         verdict = exit_code(&tick.snapshot);
@@ -1677,7 +1678,7 @@ async fn watch_until<F: Future>(
         }
 
         if limit.is_some_and(|l| ticks >= l) {
-            return Ok(exit_code(&tick.snapshot));
+            break verdict;
         }
 
         // A wake from sleep polls at once: the sleep runs on the monotonic
@@ -1685,9 +1686,11 @@ async fn watch_until<F: Future>(
         tokio::select! {
             _ = tokio::time::sleep(tick.next_interval) => {}
             _ = wake.woke() => {}
-            _ = &mut interrupt => return Ok(verdict),
+            _ = &mut interrupt => break verdict,
         }
-    }
+    };
+    poller.save_pending();
+    Ok(verdict)
 }
 
 async fn fixture(config_args: &ConfigArgs, action: FixtureAction) -> Outcome {

@@ -110,17 +110,27 @@ pub struct NotifyLedger {
     #[serde(default)]
     pub tokens: BTreeSet<String>,
     /// The pipeline ids each primary watch last had on screen, which trimming
-    /// never touches. Rebuilt by every tick, so never written to disk.
-    #[serde(skip)]
+    /// never touches, by [`screen_key`]. Rebuilt by every tick, and in the file
+    /// so that another process's save does not trim them either. A watch that
+    /// is no longer configured keeps its last few there.
+    #[serde(default)]
     on_screen: BTreeMap<String, BTreeSet<u64>>,
     /// Something was recorded since the ledger was loaded or last saved.
     #[serde(skip)]
     dirty: bool,
-    /// [`Self::failing`] and [`Self::tokens`] as the file had them when it was
-    /// last read or written here: what a save has to compare with to tell what
-    /// THIS process added and removed. The other two sets only grow.
+    /// What this process and the file last agreed on.
     #[serde(skip)]
-    synced: (BTreeSet<String>, BTreeSet<String>),
+    synced: Synced,
+}
+
+/// The parts of a [`NotifyLedger`] that lose entries as well as gain them, as
+/// they were when it was last loaded or saved: what a save compares with to
+/// tell what THIS process changed. The other two sets only grow.
+#[derive(Debug, Clone, Default)]
+struct Synced {
+    failing: BTreeSet<String>,
+    tokens: BTreeSet<String>,
+    on_screen: BTreeMap<String, BTreeSet<u64>>,
 }
 
 /// How many keys a ledger keeps before the oldest are dropped.
@@ -173,8 +183,16 @@ impl NotifyLedger {
     /// notification.
     pub fn load(path: &Path) -> Self {
         let mut ledger = Self::read(path).unwrap_or_default();
-        ledger.synced = (ledger.failing.clone(), ledger.tokens.clone());
+        ledger.sync();
         ledger
+    }
+
+    fn sync(&mut self) {
+        self.synced = Synced {
+            failing: self.failing.clone(),
+            tokens: self.tokens.clone(),
+            on_screen: self.on_screen.clone(),
+        };
     }
 
     fn read(path: &Path) -> Option<Self> {
@@ -189,10 +207,19 @@ impl NotifyLedger {
     /// something is live, and a tick that learned nothing used to rewrite up
     /// to [`LEDGER_MAX_KEYS`] keys anyway.
     pub fn save_if_changed(&mut self, path: &Path) -> std::io::Result<()> {
+        self.save_if_changed_within(path, state::LOCK_WAIT)
+    }
+
+    /// [`Self::save_if_changed`], waiting at most `wait` for the lock.
+    pub(crate) fn save_if_changed_within(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+    ) -> std::io::Result<()> {
         if !self.dirty {
             return Ok(());
         }
-        self.save(path)?;
+        self.save_with(path, wait, &mut || ())?;
         self.dirty = false;
         Ok(())
     }
@@ -216,7 +243,7 @@ impl NotifyLedger {
     /// `load` reads as EMPTY: the next start then had no baselines and
     /// re-announced everything on screen.
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        self.save_with(path, state::LOCK_WAIT, || ())
+        self.save_with(path, state::LOCK_WAIT, &mut || ())
     }
 
     /// [`Self::save`], waiting at most `wait` for the lock, with a step
@@ -225,26 +252,27 @@ impl NotifyLedger {
         &mut self,
         path: &Path,
         wait: std::time::Duration,
-        between: impl FnOnce(),
+        between: &mut dyn FnMut(),
     ) -> std::io::Result<()> {
-        state::locked(path, wait, || {
-            let merged = Self::read(path).map(|on_disk| self.merged_into(on_disk));
-            between();
-            // Sets and maps keyed by strings: always serialisable.
-            let body = serde_json::to_string(merged.as_ref().unwrap_or(self))
-                .expect("the ledger serialises");
-            crate::config::write_atomic(path, &body)
-        })?;
-        self.synced = (self.failing.clone(), self.tokens.clone());
+        let _lock = state::lock(path, wait)?;
+        let merged = Self::read(path).map(|on_disk| self.merged_into(on_disk));
+        between();
+        // Sets and maps keyed by strings: always serialisable.
+        let body =
+            serde_json::to_string(merged.as_ref().unwrap_or(self)).expect("the ledger serialises");
+        crate::config::write_atomic(path, &body)?;
+        self.sync();
         Ok(())
     }
 
     /// `on_disk` with this process's changes applied.
     ///
-    /// `seen` and `baselined` are only ever added to (trimming aside), so they
-    /// are the union. `failing` and `tokens` are also cleared, and a union
-    /// would bring back what another process has cleared, or keep what this
-    /// one has: only the difference since the last sync is applied.
+    /// `seen` and `baselined` are only ever added to, so they are the union. A
+    /// key another process trimmed may be in it again, but is among the oldest
+    /// here too, so the trim below drops it and nothing newer. The rest also
+    /// loses entries, and a union would bring back what another process has
+    /// cleared, or keep what this one has: only the difference since the last
+    /// sync is applied.
     fn merged_into(&self, mut on_disk: Self) -> Self {
         fn apply(to: &mut BTreeSet<String>, now: &BTreeSet<String>, before: &BTreeSet<String>) {
             to.retain(|k| now.contains(k) || !before.contains(k));
@@ -252,9 +280,13 @@ impl NotifyLedger {
         }
         on_disk.seen.extend(self.seen.iter().cloned());
         on_disk.baselined.extend(self.baselined.iter().cloned());
-        apply(&mut on_disk.failing, &self.failing, &self.synced.0);
-        apply(&mut on_disk.tokens, &self.tokens, &self.synced.1);
-        on_disk.on_screen = self.on_screen.clone();
+        apply(&mut on_disk.failing, &self.failing, &self.synced.failing);
+        apply(&mut on_disk.tokens, &self.tokens, &self.synced.tokens);
+        for (watch, ids) in &self.on_screen {
+            if self.synced.on_screen.get(watch) != Some(ids) {
+                on_disk.on_screen.insert(watch.clone(), ids.clone());
+            }
+        }
         on_disk.trim(None);
         on_disk
     }
@@ -378,6 +410,12 @@ impl NotifyLedger {
     }
 }
 
+/// What [`NotifyLedger::on_screen`] knows a watch by. Not the id alone: two
+/// configurations with one id would replace each other's entry.
+fn screen_key(watch: &Watch) -> String {
+    state::key(&[&watch.account, &state::project(&watch.project), &watch.id])
+}
+
 /// The dedupe key for one event: `pipeline|kind|sorted job ids`.
 ///
 /// Job **names** rather than ids, because a retried job gets a new id and a
@@ -486,7 +524,7 @@ pub fn notifications_for(
     // make room for another of its own keys.
     ledger
         .on_screen
-        .insert(watch.id.clone(), view.rows.iter().map(|r| r.id).collect());
+        .insert(screen_key(watch), view.rows.iter().map(|r| r.id).collect());
 
     let baselining = !ledger.is_baselined(&watch.id);
     let mut out = Vec::new();
@@ -1015,7 +1053,7 @@ mod tests {
     #[test]
     fn an_account_key_names_the_server_and_the_source_and_holds_no_token() {
         let key = |token: &str| {
-            let raw = format!("base_url = \"https://u:glpat-x@ci.example/\"\ntoken = {token}");
+            let raw = format!("base_url = \"https://u:glpat-x@ci.example/git/\"\ntoken = {token}");
             account_key("lab", &toml::from_str(&raw).expect("deserialises"))
         };
         for (token, source) in [
@@ -1031,7 +1069,7 @@ mod tests {
             (r#"{ own = true }"#, "own"),
             (r#"{ oauth = true }"#, "oauth"),
         ] {
-            assert_eq!(key(token), format!("lab|https://ci.example|{source}"));
+            assert_eq!(key(token), format!("lab|https://ci.example/git|{source}"));
         }
     }
 
@@ -1048,16 +1086,15 @@ mod tests {
 
         let mut inside = Ok(());
         terminal
-            .save_with(&path, Duration::ZERO, || {
-                inside = editor.save_with(&path, Duration::ZERO, || ());
+            .save_with(&path, Duration::ZERO, &mut || {
+                inside = editor.save_with(&path, Duration::ZERO, &mut || ());
             })
             .expect("the first save writes");
-        if inside.is_err() {
-            editor.save(&path).expect("the second saves after it");
-        }
+        let after = editor.save(&path);
 
         let kept = NotifyLedger::load(&path).seen;
         std::fs::remove_dir_all(&dir).ok();
+        assert!(after.is_ok());
         assert_eq!(
             kept.iter().map(String::as_str).collect::<Vec<_>>(),
             ["1|deployed|", "2|deployed|"]

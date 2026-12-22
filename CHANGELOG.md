@@ -96,6 +96,29 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
   `failures` (#203).
 
+### Fixed
+
+- **Two configurations no longer share one deploy estimate.** Deploy times were kept under
+  the watch's `id` alone in the one `eta.json` a user has, so two configurations with a
+  `main-push` on different projects mixed their samples, and a pipeline whose number had
+  been seen in the other project was never measured. They are now kept per forge, server,
+  project and watch. **After the upgrade a watch learns its estimate again**, from its next 3
+  deploys: the old samples do not say which project they measured, so they stay in the file
+  unused (#175).
+- **One account's token warning no longer silences another's.** Token warnings were
+  remembered under the account's name, so two configurations with a `gitlab` account on
+  different servers, or with different tokens, suppressed or cleared each other's. They are
+  now remembered per name, server and token source; no token, or anything made from one, is
+  written. A warning already given is not repeated by the upgrade (#176).
+- **Two processes saving at once lose nothing.** Saving `eta.json` and the notification
+  ledgers is now one locked step across processes, wherever the file system can lock a
+  file. What a `check` or `wait` could not save because another process was saving, it
+  saves before it exits. For the ledger the loss was not a matter of timing: two
+  `bridgewatch watch` processes (one of them the VS Code extension's, say) each wrote back
+  their own copy, so what one had announced since the other started was forgotten and
+  could be announced again after a restart. Nor does one trim what another still has on
+  screen (#177).
+
 ## [2.3.0] - 2026-12-18
 
 bridgewatch 2.3 brings the verdict into VS Code. Bridgewatch for VS Code (preview) runs the
@@ -169,23 +192,6 @@ one breaking change is to `bridgewatch-core`'s Rust API, for anyone building on 
 
 ### Fixed
 
-- **Two configurations no longer share one deploy estimate.** Deploy times were kept under
-  the watch's `id` alone in the one `eta.json` a user has, so two configurations with a
-  `main-push` on different projects mixed their samples, and a pipeline whose number had
-  been seen in the other project was never measured. They are now kept per server, project
-  and watch. **After the upgrade a watch learns its estimate again**, from its next 3
-  deploys: the old samples do not say which project they measured, so they stay in the file
-  unused (#175).
-- **One account's token warning no longer silences another's.** Token warnings were
-  remembered under the account's name, so two configurations with a `gitlab` account on
-  different servers, or with different tokens, suppressed or cleared each other's. They are
-  now remembered per name, server and token source; no token, or anything made from one, is
-  written. A warning already given is not repeated by the upgrade (#176).
-- **Two processes saving at once lose nothing.** Saving `eta.json` and the notification
-  ledgers is now one locked step across processes. For the ledger the loss was not a matter
-  of timing: two `bridgewatch watch` processes (one of them the VS Code extension's, say)
-  each wrote back their own copy, so what one had announced since the other started was
-  forgotten and could be announced again after a restart (#177).
 - **The popover on Linux has one scrollbar again.** It was sized at `100vh`, and on Linux
   WebKitGTK's `100vh` and the window's real height can differ once the popover is resized to
   fit its content, so the page itself scrolled as well as the job list: a second scrollbar,

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Account, ProjectRef, Watch};
+use crate::config::{Account, Watch};
 use crate::state;
 use crate::verdict::PipelineView;
 
@@ -134,24 +134,23 @@ pub fn is_running(row: &PipelineView, has_markers: bool) -> bool {
     }
 }
 
-/// The key a watch's samples are kept under: `<server>|<project>|<watch id>`.
+/// The key a watch's samples are kept under:
+/// `<provider>|<server>|<project>|<watch id>`.
 ///
-/// The server is the account's, so the account's alias and its token do not
-/// matter: two accounts that see the same project see the same deploys. A
-/// project path is lowercased, as both forges ignore its case; a project named
-/// by number and by path is two keys, since telling they are one would cost a
-/// request.
+/// Provider and server are the account's, so the account's alias and its token
+/// do not matter: two accounts that see the same project see the same deploys.
 ///
 /// ⚠️ An older version keyed by the id alone. A key of its is never read here
 /// (nothing says which project it measured, and two may be mixed in it) and
 /// never removed, so that version still finds it. Neither shape can be taken
-/// for the other: this one starts with a server.
+/// for the other: this one starts with a provider and a server.
 pub fn watch_key(account: &Account, watch: &Watch) -> String {
-    let project = match &watch.project {
-        ProjectRef::Id(id) => id.to_string(),
-        ProjectRef::Path(path) => path.to_lowercase(),
-    };
-    state::key(&[&state::server(&account.base_url), &project, &watch.id])
+    state::key(&[
+        account.provider.as_str(),
+        &state::server(&account.base_url),
+        &state::project(&watch.project),
+        &watch.id,
+    ])
 }
 
 /// Every watch's samples, persisted beside the notification ledger.
@@ -264,26 +263,33 @@ impl EtaHistory {
     /// does not parse is replaced by this history rather than merged, and was
     /// already warned about by `load`.
     pub fn save_merged(&mut self, path: &Path) -> std::io::Result<()> {
-        self.save_merged_with(path, state::LOCK_WAIT, || ())
+        self.save_merged_within(path, state::LOCK_WAIT)
     }
 
-    /// [`Self::save_merged`], waiting at most `wait` for the lock, with a step
-    /// between its read and its write: where a test puts the other process.
+    /// [`Self::save_merged`], waiting at most `wait` for the lock.
+    pub(crate) fn save_merged_within(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+    ) -> std::io::Result<()> {
+        self.save_merged_with(path, wait, &mut || ())
+    }
+
+    /// [`Self::save_merged_within`], with a step between its read and its write: where a test puts the other process.
     fn save_merged_with(
         &mut self,
         path: &Path,
         wait: std::time::Duration,
-        between: impl FnOnce(),
+        between: &mut dyn FnMut(),
     ) -> std::io::Result<()> {
-        state::locked(path, wait, || {
-            if let Ok(on_disk) = Self::read(path) {
-                self.merge(&on_disk);
-            }
-            between();
-            // Maps keyed by strings: always serialisable.
-            let body = serde_json::to_string(self).expect("the history serialises");
-            crate::config::write_atomic(path, &body)
-        })
+        let _lock = state::lock(path, wait)?;
+        if let Ok(on_disk) = Self::read(path) {
+            self.merge(&on_disk);
+        }
+        between();
+        // Maps keyed by strings: always serialisable.
+        let body = serde_json::to_string(self).expect("the history serialises");
+        crate::config::write_atomic(path, &body)
     }
 }
 
@@ -325,13 +331,18 @@ mod tests {
             watch_key(&config.accounts[alias], &config.watches[0])
         };
         let env = r#"token = { env = "A" }"#;
-        assert_eq!(key("a", env, "7"), "https://gitlab.com|7|main");
+        assert_eq!(key("a", env, "7"), "gitlab|https://gitlab.com|7|main");
         assert_eq!(key("b", "token = { own = true }", "7"), key("a", env, "7"));
         assert_ne!(key("a", env, "8"), key("a", env, "7"));
         assert_eq!(
             key("a", "provider = \"github\"", "\"Acme/App\""),
-            "https://api.github.com|acme/app|main"
+            "github|https://api.github.com|acme/app|main"
         );
+        let on = |provider: &str| {
+            let raw = format!("provider = \"{provider}\"\nbase_url = \"https://ci.example\"");
+            key("a", &raw, "\"acme/app\"")
+        };
+        assert_ne!(on("gitlab"), on("github"), "two forges on one host");
     }
 
     /// Two processes save at once: the second arrives after the first has read
@@ -347,16 +358,15 @@ mod tests {
         cli.record("w", 2, 700);
 
         let mut inside = Ok(());
-        app.save_merged_with(&path, Duration::ZERO, || {
-            inside = cli.save_merged_with(&path, Duration::ZERO, || ());
+        app.save_merged_with(&path, Duration::ZERO, &mut || {
+            inside = cli.save_merged_with(&path, Duration::ZERO, &mut || ());
         })
         .expect("the first save writes");
-        if inside.is_err() {
-            cli.save_merged(&path).expect("the second saves after it");
-        }
+        let after = cli.save_merged(&path);
 
         let kept = EtaHistory::load(&path).samples("w");
         std::fs::remove_dir_all(&dir).ok();
+        assert!(after.is_ok());
         assert_eq!(kept, [600, 700]);
         assert_eq!(
             inside.expect_err("held back").kind(),

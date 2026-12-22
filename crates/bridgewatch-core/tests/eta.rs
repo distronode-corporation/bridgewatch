@@ -45,7 +45,7 @@ impl Drop for TempPath {
 }
 
 /// The key the example's primary watch keeps its samples under.
-const MAIN_PUSH: &str = "https://gitlab.com|12345678|main-push";
+const MAIN_PUSH: &str = "gitlab|https://gitlab.com|12345678|main-push";
 
 /// When the synthetic pipeline below was created.
 const CREATED: &str = "2026-01-05T10:00:00Z";
@@ -300,7 +300,7 @@ async fn a_deployed_pipeline_is_recorded_once_from_its_push_to_its_marker_finish
     assert!(
         poller
             .eta_history()
-            .samples("https://gitlab.com|12345678|hourly")
+            .samples("gitlab|https://gitlab.com|12345678|hourly")
             .is_empty(),
         "a watch with no deployed row learns nothing"
     );

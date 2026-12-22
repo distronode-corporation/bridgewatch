@@ -366,6 +366,7 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
     if let Some(err) = err {
         eprintln!("{err}");
     }
+    poller.save_pending();
     Ok(code)
 }
 

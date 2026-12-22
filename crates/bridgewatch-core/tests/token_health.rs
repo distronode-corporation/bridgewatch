@@ -15,6 +15,8 @@
 //!   expiry carries `github-authentication-token-expiration: 2026-11-10 12:00:00 UTC`;
 //!   a 401 is `{"message":"Bad credentials"}`.
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -78,6 +80,10 @@ impl Clock {
 }
 
 fn config(raw: &str) -> bridgewatch_core::Config {
+    // Every poller here is built from this. A log line first met with no
+    // subscriber listening stays off for the whole process, so one installed
+    // later, by the test that counts on it, came down to which test ran first.
+    support::start_capture();
     toml::from_str(raw).expect("the table deserialises")
 }
 
@@ -1060,12 +1066,6 @@ async fn a_user_refusal_survives_the_expiry_lookups_ignored_401() {
 /// written, and the sample is still learned in memory.
 #[tokio::test]
 async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_files() {
-    let _log = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_test_writer()
-            .finish(),
-    );
     const RAW: &str = r#"
         [accounts.lab]
         token = { env = "TOK" }
@@ -1135,7 +1135,9 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
     );
     assert_eq!(error("lost").as_deref(), Some("unknown account \"ghost\""));
     assert_eq!(
-        poller.eta_history().samples("https://gitlab.com|1|dep"),
+        poller
+            .eta_history()
+            .samples("gitlab|https://gitlab.com|1|dep"),
         [600]
     );
     assert!(
@@ -1331,7 +1333,7 @@ async fn a_fallback_view_naming_an_evicted_marked_row_is_skipped_when_learning()
     assert!(
         poller
             .eta_history()
-            .samples("https://gitlab.com|1|dep")
+            .samples("gitlab|https://gitlab.com|1|dep")
             .is_empty()
     );
 }

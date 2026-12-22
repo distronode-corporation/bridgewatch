@@ -968,7 +968,7 @@ async fn a_commit_group_that_deployed_records_its_push_to_marker_time() {
     assert_eq!(
         poller
             .eta_history()
-            .samples("https://api.github.com|acme-corp/monorepo|bw-push"),
+            .samples("github|https://api.github.com|acme-corp/monorepo|bw-push"),
         [660]
     );
 }
