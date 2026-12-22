@@ -1362,6 +1362,13 @@ fn a_failure_in_the_lane_of_a_grandchilds_marker_is_not_a_sibling_failure() {
     let mut marker_lane_failed = deployed_in_a_grandchild(vec![], vec![], serde_json::json!({}));
     marker_lane_failed["child_bridges"]["2"][0] =
         bridge_json(200, "trigger:deploy", "failed", Some((3, "failed")));
+    // A second bridge in the lane that failed with no job to name, started when
+    // GitLab says it was.
+    let mirror = |started: &str, child: Option<(u64, &str)>| {
+        let mut bridge = bridge_json(201, "trigger:mirror", "failed", child);
+        bridge["started_at"] = at(started).into();
+        deployed_in_a_grandchild(vec![], vec![bridge], serde_json::json!({}))
+    };
     // (what broke, the detail, deploy_failures, post_deploy_failures)
     let cases = [
         (
@@ -1428,6 +1435,24 @@ fn a_failure_in_the_lane_of_a_grandchilds_marker_is_not_a_sibling_failure() {
             vec!["trigger:deploy"],
             vec![],
         ),
+        (
+            "a bridge that failed before the marker, never created",
+            mirror("10:01", None),
+            vec!["trigger:mirror"],
+            vec![],
+        ),
+        (
+            "a bridge that failed after the marker, never created",
+            mirror("10:09", None),
+            vec![],
+            vec!["trigger:mirror"],
+        ),
+        (
+            "a bridge that failed after the marker, its jobs not read",
+            mirror("10:09", Some((4, "failed"))),
+            vec![],
+            vec!["trigger:mirror"],
+        ),
     ];
     for (what, detail, lane, after) in cases {
         for (policy, state) in POLICIES {
@@ -1442,6 +1467,36 @@ fn a_failure_in_the_lane_of_a_grandchilds_marker_is_not_a_sibling_failure() {
             assert_eq!(view.state.as_str(), state, "{what}, {policy}");
         }
     }
+}
+
+/// The parent's own `smoke` failing after the marker says nothing about why the
+/// lane failed, so it must not stand in for the lane's failure.
+#[test]
+fn a_later_parent_failure_does_not_hide_the_deploying_lanes() {
+    let read = |child_jobs: Vec<serde_json::Value>| {
+        let mut detail = deployed_in_a_grandchild(child_jobs, vec![], serde_json::json!({}));
+        detail["jobs"] = serde_json::json!([job_json(
+            10,
+            "smoke",
+            "failed",
+            Some("2026-09-17T10:20:00Z")
+        )]);
+        view_with(detail, "")
+    };
+    let unexplained = read(vec![]);
+    assert_eq!(unexplained.deploy_failures, ["trigger:app"]);
+    assert_eq!(unexplained.post_deploy_failures, ["smoke"]);
+    assert!(unexplained.sibling_failures.is_empty());
+
+    // A job in the lane that says why is enough, on whichever side it failed.
+    let explained = read(vec![job_json(
+        20,
+        "build:mirror",
+        "failed",
+        Some("2026-09-17T10:09:00Z"),
+    )]);
+    assert!(explained.deploy_failures.is_empty(), "{explained:#?}");
+    assert_eq!(explained.post_deploy_failures, ["build:mirror", "smoke"]);
 }
 
 /// The marker in a child whose own bridge broke: the same lane, one level up.
@@ -1500,6 +1555,119 @@ fn other_lanes_stay_siblings_and_a_tolerated_grandchild_stays_a_warning() {
     assert_eq!(view.state.as_str(), "deployed");
     let view = view_with(detail, "");
     assert_eq!(view.state.as_str(), "deployed_with_failure");
+}
+
+// ---------------------------------------------------------------------------
+// Gates: in a finished child, and on a trigger job
+// ---------------------------------------------------------------------------
+
+/// What is left at a gate in a child that has finished green does not hold its
+/// bridge back, whether it is an optional manual job or an optional manual
+/// trigger. The recorded `4cfaced9-deployed` is the job half: four manual shards
+/// under a bridge that reads `passed`. Neither is lost: both are in `gates`, and
+/// the parked trigger is a bridge of its own, which parks the pipeline.
+#[test]
+fn a_green_child_reads_passed_over_an_optional_gate_and_the_gate_is_still_listed() {
+    let finished = |child_jobs: serde_json::Value, nested: serde_json::Value| {
+        view_with(
+            serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+                "jobs": [],
+                "bridges": [bridge_json(100, "trigger:app", "success", Some((2, "success")))],
+                "child_jobs": { "2": child_jobs },
+                "child_bridges": { "2": nested }
+            }),
+            "",
+        )
+    };
+    let job = finished(
+        serde_json::json!([job_json(20, "approve", "manual", None)]),
+        serde_json::json!([]),
+    );
+    assert_eq!(job.bridges[0].verdict, "passed");
+    assert_eq!(job.gates, ["approve"]);
+
+    let trigger = finished(
+        serde_json::json!([]),
+        serde_json::json!([bridge_json(200, "trigger:store", "manual", None)]),
+    );
+    assert_eq!(trigger.bridges[0].verdict, "passed");
+    assert_eq!(trigger.bridges[0].bridges[0].verdict, "awaiting_gate");
+    assert_eq!(trigger.gates, ["trigger:store"]);
+    assert_eq!(trigger.state.as_str(), "parked_gate");
+}
+
+/// A manual trigger job is waiting on a person as a manual job is, so it is in
+/// `gates` too, at whatever level, and once.
+#[test]
+fn a_parked_trigger_job_is_listed_in_gates_once() {
+    let parked =
+        |bridges: serde_json::Value, jobs: serde_json::Value, nested: serde_json::Value| {
+            let view = view_with(
+                serde_json::json!({
+                    "pipeline": { "id": 1, "ref": "main", "status": "running", "sha": "abc" },
+                    "jobs": [],
+                    "bridges": bridges,
+                    "child_jobs": jobs,
+                    "child_bridges": nested
+                }),
+                "",
+            );
+            assert_eq!(view.state.as_str(), "parked_gate", "{view:#?}");
+            view.gates
+        };
+    let none = || serde_json::json!({});
+    assert_eq!(
+        parked(
+            serde_json::json!([bridge_json(100, "trigger:app", "manual", None)]),
+            none(),
+            none(),
+        ),
+        ["trigger:app"],
+        "the parent's own"
+    );
+    assert_eq!(
+        parked(
+            serde_json::json!([bridge_json(
+                100,
+                "trigger:app",
+                "pending",
+                Some((2, "manual"))
+            )]),
+            none(),
+            none(),
+        ),
+        Vec::<String>::new(),
+        "a parked child nobody read: its trigger job is not what waits"
+    );
+    assert_eq!(
+        parked(
+            serde_json::json!([bridge_json(
+                100,
+                "trigger:app",
+                "pending",
+                Some((2, "manual"))
+            )]),
+            serde_json::json!({ "2": [] }),
+            serde_json::json!({ "2": [bridge_json(200, "trigger:store", "manual", None)] }),
+        ),
+        ["trigger:store"],
+        "a child's, which its parent bridge names as well"
+    );
+    assert_eq!(
+        parked(
+            serde_json::json!([bridge_json(
+                100,
+                "trigger:app",
+                "pending",
+                Some((2, "manual"))
+            )]),
+            serde_json::json!({ "2": [job_json(20, "approve", "manual", None)] }),
+            none(),
+        ),
+        ["approve"],
+        "a manual job is not listed again by the bridge it parks"
+    );
 }
 
 // ---------------------------------------------------------------------------

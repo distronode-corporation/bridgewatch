@@ -100,7 +100,11 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   sibling's.** When the marker was in a grandchild pipeline, the bridge it was under was
   listed in `sibling_failures`, so `sibling_failure = "ignore"` hid a failure in the
   deploying lane itself. Such a failure now takes the `post_deploy_failure` policy and is
-  listed in `deploy_failures`, as one in the marker's own pipeline is (#196).
+  listed in `deploy_failures`, or in `post_deploy_failures` when it started after the
+  marker, as one in the marker's own pipeline is (#196).
+- **A pipeline waiting on a manual trigger job says so.** `gates` listed manual jobs only,
+  so a pipeline parked on a manual trigger job, in the parent or in a child, named nothing
+  and `notify.gate_opened` stayed silent. Manual trigger jobs are now listed too (#222).
 
 ### Deprecated
 

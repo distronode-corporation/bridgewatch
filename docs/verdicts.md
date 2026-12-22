@@ -33,8 +33,11 @@ both.
 A trigger job without `strategy: depend` turns green the moment its child pipeline
 exists, so the child says how that lane is doing: a bridge whose child is still going
 reads `running` even under a green trigger job (or `awaiting_gate`, when all that is left
-is a manual job), and keeps being checked until the child settles, even when the parent
-pipeline finished long before.
+is a manual job, or `failed`, when a job has failed and nothing is left to run), as it does
+under a trigger job that waits, and keeps being checked until the child settles, even when
+the parent pipeline finished long before. Once the child has finished green, an optional
+manual job or trigger job left in it does not hold the bridge back: it reads `passed`, and
+what is waiting is still listed in `gates`.
 
 The state is the first rule that matches:
 
@@ -54,7 +57,10 @@ The state is the first rule that matches:
    of the parent other than the one the marker is under, however deep; a post-deploy
    failure is a blocking job that started after the marker, or a failure in the marker's
    own lane: in its own pipeline or, with `dive.depth` above 1, in a pipeline between
-   the parent and it, or a failed or dead bridge under any of those.
+   the parent and it, or a failed or dead bridge under any of those. Of the marker's
+   lane, `deploy_failures` lists what did not start after the marker and
+   `post_deploy_failures` what did, a bridge with no job to name by when its trigger job
+   started.
 5. **`running`** if a marker is in flight, or there is no marker and something is live.
    A job waiting on a manual gate is not live. A marker still queued after another one
    succeeded counts as in flight, and so does a live trigger job that `dive` would walk
@@ -72,4 +78,5 @@ The state is the first rule that matches:
 different rules. `bridgewatch check --json` prints each pipeline's facts (`deploy`,
 `failures`, `warnings`, `gates`, `sibling_failures`, `post_deploy_failures`,
 `deploy_failures` for the marker's own lane, the bridges and their jobs), which is the
-fastest way to see why a pipeline got the state it did.
+fastest way to see why a pipeline got the state it did. `gates` names manual trigger jobs
+as well as manual jobs.
