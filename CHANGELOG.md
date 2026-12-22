@@ -20,7 +20,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `job_log_tail` is now a provided method over it), `cancel_job`, `cancel_pipeline` and
   `retry_pipeline`; `LogTail` gains the log's sections and styles, and `Job` gains `steps`.
   The app and the command line are unaffected, and the JSON the CLI prints only gains keys
-  (#208, #212, #213).
+  (#208, #212, #213). `BridgeView` has a private field, so other crates read it but can no
+  longer build one with a struct literal (#222).
 
 ### Added
 
