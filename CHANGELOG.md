@@ -91,6 +91,16 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   now reads `running` until the child settles (or `awaiting_gate`, when only a manual job
   is left), at every level `dive.depth` reaches, and the pipeline is polled until then
   (#192).
+- **A parent job that failed before the deploy is no longer excused by its namesake in a
+  child.** When a child pipeline's job of the same name failed after the deploy marker,
+  the parent's earlier failure was taken for that one, and the pipeline read `deployed` or
+  `deployed_with_failure` instead of `failed`. Each job is now compared with the marker on
+  its own (#193).
+- **With `dive.depth` above 1, a failure in the lane that deployed is no longer called a
+  sibling's.** When the marker was in a grandchild pipeline, the bridge it was under was
+  listed in `sibling_failures`, so `sibling_failure = "ignore"` hid a failure in the
+  deploying lane itself. Such a failure now takes the `post_deploy_failure` policy and is
+  listed in `deploy_failures`, as one in the marker's own pipeline is (#196).
 
 ### Deprecated
 

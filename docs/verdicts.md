@@ -51,8 +51,10 @@ The state is the first rule that matches:
 4. If a marker succeeded and no marker can still move: **`failed`** when a sibling failure or post-deploy failure
    applies with policy `fail`; **`deployed_with_failure`** when one applies with policy
    `downgrade`; otherwise **`deployed`**. A sibling failure is a failed or dead bridge
-   other than the one carrying the marker; a post-deploy failure is a blocking job that
-   started after the marker, or one in the marker's own pipeline.
+   of the parent other than the one the marker is under, however deep; a post-deploy
+   failure is a blocking job that started after the marker, or a failure in the marker's
+   own lane: in its own pipeline or, with `dive.depth` above 1, in a pipeline between
+   the parent and it, or a failed or dead bridge under any of those.
 5. **`running`** if a marker is in flight, or there is no marker and something is live.
    A job waiting on a manual gate is not live. A marker still queued after another one
    succeeded counts as in flight, and so does a live trigger job that `dive` would walk
@@ -68,5 +70,6 @@ The state is the first rule that matches:
 
 `[verdict].script` replaces all of this for a watch's pipelines if your project needs
 different rules. `bridgewatch check --json` prints each pipeline's facts (`deploy`,
-`failures`, `warnings`, `gates`, `sibling_failures`, `post_deploy_failures`, the bridges
-and their jobs), which is the fastest way to see why a pipeline got the state it did.
+`failures`, `warnings`, `gates`, `sibling_failures`, `post_deploy_failures`,
+`deploy_failures` for the marker's own lane, the bridges and their jobs), which is the
+fastest way to see why a pipeline got the state it did.
