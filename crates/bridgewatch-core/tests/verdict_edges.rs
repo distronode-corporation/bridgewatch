@@ -219,6 +219,28 @@ mod bridges {
         );
     }
 
+    /// The child has not settled, but nothing it holds is left to run and one of
+    /// its jobs has failed for good. That is `failed`, and it is the same answer
+    /// whether the trigger job waits for its child or not.
+    #[test]
+    fn a_live_child_with_nothing_left_but_a_failure_is_failed_under_either_trigger() {
+        for status in ["running", "success"] {
+            let v = bridge::verdict(
+                &trigger("trigger:web", status, Some("running")),
+                Some(&[job(1, "lint", "failed"), job(2, "build", "skipped")]),
+                &[],
+                &rules(""),
+            );
+            assert_eq!(
+                v,
+                BridgeVerdict::Failed {
+                    jobs: vec!["lint".into()]
+                },
+                "trigger {status}"
+            );
+        }
+    }
+
     /// GitLab can leave a job `created` for good in a pipeline that has
     /// settled. It is not work, and must not hold the lane at `running`.
     #[test]

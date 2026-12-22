@@ -61,6 +61,9 @@ struct ExpectedRow {
     warnings: Vec<String>,
     #[serde(default)]
     gates: Vec<String>,
+    /// Asserted only where it is given: the older fixtures do not name it.
+    #[serde(default)]
+    deploy_failures: Option<Vec<String>>,
     #[serde(default)]
     post_deploy_failures: Vec<String>,
     #[serde(default)]
@@ -80,8 +83,8 @@ async fn snapshot_for(dir: &std::path::Path, overrides: &[Edit]) -> Snapshot {
 async fn every_fixture_matches_its_expectation() {
     let dirs = support::fixture_dirs();
     assert!(
-        dirs.len() >= 17,
-        "expected at least 17 fixtures, found {}",
+        dirs.len() >= 24,
+        "expected at least 24 fixtures, found {}",
         dirs.len()
     );
 
@@ -152,6 +155,13 @@ async fn every_fixture_matches_its_expectation() {
                         "{at}: warnings"
                     );
                     assert_eq!(sorted(&row.gates), sorted(&want_row.gates), "{at}: gates");
+                    if let Some(lane) = &want_row.deploy_failures {
+                        assert_eq!(
+                            sorted(&row.deploy_failures),
+                            sorted(lane),
+                            "{at}: deploy failures"
+                        );
+                    }
                     assert_eq!(
                         sorted(&row.post_deploy_failures),
                         sorted(&want_row.post_deploy_failures),
