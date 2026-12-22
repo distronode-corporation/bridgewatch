@@ -28,7 +28,15 @@ reads the parent's jobs and bridges, then the jobs of every child pipeline that 
 selects, classifies each job, and looks for the `deploy_markers` across all of them. On
 GitHub the "parent" is a workflow run (with no bridges), or with `group = "commit"` the
 push, whose bridges are its runs and whose own jobs are empty. The same rules apply to
-both. The state is the first rule that matches:
+both.
+
+A trigger job without `strategy: depend` turns green the moment its child pipeline
+exists, so the child says how that lane is doing: a bridge whose child is still going
+reads `running` even under a green trigger job (or `awaiting_gate`, when all that is left
+is a manual job), and keeps being checked until the child settles, even when the parent
+pipeline finished long before.
+
+The state is the first rule that matches:
 
 1. **`unknown`** if the pipeline's job lists could not be read and nothing was cached.
 2. **`failed`** if no marker succeeded and the markers' own pipeline has a blocking

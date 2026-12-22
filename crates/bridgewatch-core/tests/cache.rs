@@ -4,7 +4,7 @@
 
 //! The pipeline cache: what it is safe not to ask for again.
 
-use bridgewatch_core::model::{Pipeline, PipelineDetail};
+use bridgewatch_core::model::{Bridge, Pipeline, PipelineDetail};
 use bridgewatch_core::poll::PipelineCache;
 use bridgewatch_core::status::Status;
 
@@ -127,6 +127,44 @@ fn a_null_updated_at_is_a_stable_revision() {
 /// is settled and has not moved.
 ///
 /// ⛔ This is the difference between a transient failure and a permanent one.
+/// A parent whose trigger jobs do not wait for their children settles first, and
+/// its row never moves again. The child is what says when to stop asking.
+#[test]
+fn a_settled_pipeline_with_a_live_child_is_refetched_until_the_child_settles() {
+    let mut cache = PipelineCache::new();
+    let settled = row(1, "success", Some("t1"));
+    let bridges = |status: &str| -> Vec<Bridge> {
+        serde_json::from_value(serde_json::json!([{
+            "id": 10, "name": "trigger:web", "status": "success",
+            "downstream_pipeline": { "id": 2, "status": status }
+        }]))
+        .expect("bridges")
+    };
+    // Wherever in the tree it was read: the parent's own, or a child's.
+    for nested in [false, true] {
+        for (status, again) in [
+            ("running", true),
+            ("created", true),
+            ("failed", false),
+            ("success", false),
+            ("manual", false),
+        ] {
+            let mut detail = PipelineDetail::bare(settled.clone());
+            if nested {
+                detail.child_bridges.insert(3, bridges(status));
+            } else {
+                detail.bridges = bridges(status);
+            }
+            cache.insert(&settled, detail);
+            assert_eq!(
+                cache.needs_refresh(&settled),
+                again,
+                "{status}, nested {nested}"
+            );
+        }
+    }
+}
+
 /// The saving the cache exists for — a settled pipeline is not asked for again —
 /// becomes permanent silence when what is stored is missing a child: the
 /// revision never moves again, so nothing is ever re-planned, and a bridge keeps

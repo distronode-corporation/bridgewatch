@@ -164,6 +164,95 @@ mod bridges {
         );
     }
 
+    /// Without `strategy: depend` the trigger job is green from the moment the
+    /// child exists, so the child is what says whether anything is running.
+    #[test]
+    fn a_green_trigger_whose_child_is_live_reads_by_the_child() {
+        let r = rules("");
+        let read = |jobs: &[Job], nested: &[(String, BridgeVerdict)]| {
+            bridge::verdict(
+                &trigger("trigger:web", "success", Some("running")),
+                Some(jobs),
+                nested,
+                &r,
+            )
+        };
+        assert_eq!(
+            read(&[job(1, "build", "running")], &[]),
+            BridgeVerdict::Running
+        );
+        // Between two stages, or before the child has listed a job.
+        assert_eq!(
+            read(&[job(1, "build", "success")], &[]),
+            BridgeVerdict::Running
+        );
+        assert_eq!(read(&[], &[]), BridgeVerdict::Running);
+        assert_eq!(
+            read(&[job(1, "lint", "failed"), job(2, "build", "running")], &[]),
+            BridgeVerdict::Running,
+            "as under `strategy: depend`, the child is still in flight"
+        );
+        // Nothing in it can move without a person: parked, not running.
+        assert_eq!(
+            read(&[job(1, "approve", "manual")], &[]),
+            BridgeVerdict::AwaitingGate {
+                jobs: vec!["approve".into()]
+            }
+        );
+        let parked = |jobs: Vec<String>| {
+            [(
+                "trigger:apps".to_string(),
+                BridgeVerdict::AwaitingGate { jobs },
+            )]
+        };
+        assert_eq!(
+            read(&[], &parked(vec!["approve".into()])),
+            BridgeVerdict::AwaitingGate {
+                jobs: vec!["approve".into()]
+            }
+        );
+        assert_eq!(
+            read(&[], &parked(vec![])),
+            BridgeVerdict::AwaitingGate {
+                jobs: vec!["trigger:apps".into()]
+            }
+        );
+    }
+
+    /// GitLab can leave a job `created` for good in a pipeline that has
+    /// settled. It is not work, and must not hold the lane at `running`.
+    #[test]
+    fn a_job_left_created_in_a_settled_child_does_not_make_it_live() {
+        let v = bridge::verdict(
+            &trigger("trigger:web", "success", Some("success")),
+            Some(&[job(1, "build", "success"), job(2, "extra", "created")]),
+            &[],
+            &rules(""),
+        );
+        assert_eq!(v, BridgeVerdict::Passed);
+    }
+
+    #[test]
+    fn a_settled_child_with_a_live_grandchild_is_running_unless_it_already_failed() {
+        let r = rules("");
+        let nested = [("trigger:apps".to_string(), BridgeVerdict::Running)];
+        let read = |status: &str, jobs: &[Job]| {
+            bridge::verdict(
+                &trigger("trigger:web", "success", Some(status)),
+                Some(jobs),
+                &nested,
+                &r,
+            )
+        };
+        assert_eq!(read("success", &[]), BridgeVerdict::Running);
+        assert_eq!(
+            read("failed", &[job(1, "lint", "failed")]),
+            BridgeVerdict::Failed {
+                jobs: vec!["lint".into()]
+            }
+        );
+    }
+
     #[test]
     fn a_trigger_in_a_status_this_build_does_not_know_falls_back_to_the_child() {
         let v = bridge::verdict(

@@ -81,6 +81,17 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   so the code scanning rule on `main` held every such pull request; the workflow analyses
   them like any other.
 
+### Fixed
+
+- **A child pipeline that outlives its trigger job no longer reads as passed.** Without
+  `strategy: depend`, GitLab turns a trigger job green as soon as its child exists. A
+  bridge walked into by `dive` then read `passed` while the child was still running, so a
+  pipeline without a deploy marker showed the green outline check, and once the parent had
+  finished its child was never looked at again, so a later failure was missed. The bridge
+  now reads `running` until the child settles (or `awaiting_gate`, when only a manual job
+  is left), at every level `dive.depth` reaches, and the pipeline is polled until then
+  (#192).
+
 ### Deprecated
 
 - **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
