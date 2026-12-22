@@ -19,7 +19,6 @@ use bridgewatch_core::client::{
 };
 use bridgewatch_core::config::edit::{ConfigEditor, Edit};
 use bridgewatch_core::config::{self, Account, Config, Watch};
-use bridgewatch_core::eta::watch_key;
 use bridgewatch_core::notify::{Notification, NotifyLedger};
 use bridgewatch_core::poll::Poller;
 use bridgewatch_core::token::Secret;
@@ -325,7 +324,7 @@ pub fn notifications_for(
     view: &WatchView,
     ledger: &mut NotifyLedger,
 ) -> Vec<Notification> {
-    let key = watch_key(&Account::default(), watch);
+    let key = bridgewatch_core::notify::screen_key(&Account::default(), watch);
     bridgewatch_core::notify::notifications_for(watch, &key, view, ledger)
 }
 
