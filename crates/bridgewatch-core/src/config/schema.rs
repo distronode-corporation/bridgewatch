@@ -616,7 +616,7 @@ pub struct Watch {
     pub id: String,
     /// What to show for this watch instead of its `id`: in the popover, the
     /// CLI's text output, notifications and the VS Code extension. Any text;
-    /// absent or empty shows the `id`.
+    /// absent or blank shows the `id`.
     // Skipped when unset, like `workflow`: a watch the settings window or the
     // wizard writes back must not gain a line nobody asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]

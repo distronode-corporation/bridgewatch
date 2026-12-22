@@ -753,7 +753,7 @@
           "type": "boolean"
         },
         "name": {
-          "description": "What to show for this watch instead of its `id`: in the popover, the\nCLI's text output, notifications and the VS Code extension. Any text;\nabsent or empty shows the `id`.",
+          "description": "What to show for this watch instead of its `id`: in the popover, the\nCLI's text output, notifications and the VS Code extension. Any text;\nabsent or blank shows the `id`.",
           "type": [
             "string",
             "null"
