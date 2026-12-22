@@ -348,7 +348,8 @@ Rules the shell can rely on:
 - The ledger is one of two things bridgewatch persists across launches (the
   other is the deploy-time history, `eta.json` beside it). A corrupt one costs
   one repeated notification, never a crash. It is rewritten only on a tick that
-  recorded something or shows other rows than the last one.
+  recorded something, shows other rows than the last one, or is the first after a
+  setting that picks a watch's rows changed.
 - A save of either file is a read, merge and write under a lock on
   `<file>.lock` beside it, so two processes on one file keep each other's
   records. A file system that cannot lock is saved to without one, and there
