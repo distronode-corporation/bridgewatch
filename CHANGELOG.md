@@ -22,7 +22,9 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   The app and the command line are unaffected, and the JSON the CLI prints only gains keys
   (#208, #212, #213).
 - **`bridgewatch-core`'s Rust API**, the state files: `NotifyLedger::save` takes `&mut
-  self`, and `token_notifications` takes each account's `account_key` (#176, #177).
+  self`, `token_notifications` takes each account's `account_key`, and `notifications_for`
+  takes the watch's `eta::watch_key`. A program that stops polling, or replaces its
+  `Poller`, calls the new `Poller::save_pending` first (#176, #177).
 
 ### Added
 
@@ -110,10 +112,15 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   different servers, or with different tokens, suppressed or cleared each other's. They are
   now remembered per name, server and token source; no token, or anything made from one, is
   written. A warning already given is not repeated by the upgrade (#176).
-- **Two processes saving at once lose nothing.** Saving `eta.json` and the notification
-  ledgers is now one locked step across processes, wherever the file system can lock a
-  file. What a `check` or `wait` could not save because another process was saving, it
-  saves before it exits. For the ledger the loss was not a matter of timing: two
+- **Two processes saving at once no longer drop each other's records.** Saving `eta.json`
+  and the notification ledgers is now one locked step across processes, wherever the file
+  system can lock a file. What the last poll could not save because another process was
+  saving is tried again, for up to a second per file, before `check`, `wait` or `watch`
+  exits and when the app quits or reloads its configuration; for that, SIGTERM now ends
+  `watch` as Ctrl-C does, with the last verdict's exit code. **Restart the app and every
+  `watch` after upgrading**, the VS Code extension's included (reload its window): a process
+  of an older version takes no lock, and while it runs it still overwrites what the newer
+  ones save. For the ledger the loss was not a matter of timing: two
   `bridgewatch watch` processes (one of them the VS Code extension's, say) each wrote back
   their own copy, so what one had announced since the other started was forgotten and
   could be announced again after a restart. Nor does one trim what another still has on

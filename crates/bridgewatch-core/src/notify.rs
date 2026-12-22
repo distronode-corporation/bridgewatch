@@ -110,9 +110,10 @@ pub struct NotifyLedger {
     #[serde(default)]
     pub tokens: BTreeSet<String>,
     /// The pipeline ids each primary watch last had on screen, which trimming
-    /// never touches, by [`screen_key`]. Rebuilt by every tick, and in the file
-    /// so that another process's save does not trim them either. A watch that
-    /// is no longer configured keeps its last few there.
+    /// never touches, by [`crate::eta::watch_key`]: the file is one per user,
+    /// and an account's name says nothing about its server. Rebuilt by every
+    /// tick, and in the file so that another process's save does not trim them
+    /// either. A watch that is no longer configured keeps its last few there.
     #[serde(default)]
     on_screen: BTreeMap<String, BTreeSet<u64>>,
     /// Something was recorded since the ledger was loaded or last saved.
@@ -410,12 +411,6 @@ impl NotifyLedger {
     }
 }
 
-/// What [`NotifyLedger::on_screen`] knows a watch by. Not the id alone: two
-/// configurations with one id would replace each other's entry.
-fn screen_key(watch: &Watch) -> String {
-    state::key(&[&watch.account, &state::project(&watch.project), &watch.id])
-}
-
 /// The dedupe key for one event: `pipeline|kind|sorted job ids`.
 ///
 /// Job **names** rather than ids, because a retried job gets a new id and a
@@ -501,8 +496,12 @@ fn newest_settled(view: &WatchView) -> Option<(&PipelineView, bool)> {
 /// Returns an empty list for a secondary watch, and for a watch that has not yet
 /// been baselined — in which case every key that *would* have fired is recorded,
 /// so the next tick only reports genuine changes.
+///
+/// `watch_key` is the watch's [`crate::eta::watch_key`]: what the ledger keeps
+/// the rows on screen under.
 pub fn notifications_for(
     watch: &Watch,
+    watch_key: &str,
     view: &WatchView,
     ledger: &mut NotifyLedger,
 ) -> Vec<Notification> {
@@ -522,9 +521,10 @@ pub fn notifications_for(
 
     // Before anything is recorded, so a row of this tick cannot be trimmed to
     // make room for another of its own keys.
-    ledger
-        .on_screen
-        .insert(screen_key(watch), view.rows.iter().map(|r| r.id).collect());
+    ledger.on_screen.insert(
+        watch_key.to_string(),
+        view.rows.iter().map(|r| r.id).collect(),
+    );
 
     let baselining = !ledger.is_baselined(&watch.id);
     let mut out = Vec::new();

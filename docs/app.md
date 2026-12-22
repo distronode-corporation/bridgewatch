@@ -151,7 +151,8 @@ API requests: it is learned from pipelines the watch has already fetched.
   re-reads it and merges before writing, holding a lock on `eta.json.lock` beside it so
   that two saves at once lose nothing, and writes to a temporary file that is renamed over
   it. While another process holds the lock, polling goes on and the save is made on a later
-  poll; a command that is about to exit waits up to a second for it instead. On a file
+  poll; a command that is about to exit, and the app when it quits or reloads its
+  configuration, waits up to a second for it instead. On a file
   system that cannot lock files (some network mounts) saves are made without a lock, and
   two in the same few milliseconds can lose a sample. A corrupt file costs its samples and
   one warning, never a poll. `check --fixture` and `watch --fixture` learn in memory only.

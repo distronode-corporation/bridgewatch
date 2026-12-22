@@ -15,7 +15,9 @@
 //! laptop opened after an hour kept its hour-old view until the rest of the
 //! interval had run.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use bridgewatch_core::eta::EtaHistory;
@@ -46,12 +48,55 @@ pub fn build_retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(FIRST.saturating_mul(1u64 << attempt.min(16)).min(CAP))
 }
 
+/// How long Quit waits for the poll loop to end. It ends at once unless another
+/// process is saving a state file at that moment, and then waits for that one's
+/// lock ([`Poller::save_pending`]).
+const QUIT_WAIT: Duration = Duration::from_secs(2);
+
+/// The running poller. What its last tick could not save, because another
+/// process was saving, is saved when it is dropped: by a reload that builds a
+/// new one, by [`stop`], and by a panic in the loop.
+struct SavedOnDrop(Poller);
+
+impl Drop for SavedOnDrop {
+    fn drop(&mut self) {
+        self.0.save_pending();
+    }
+}
+
+/// Run `polling` in the background until it ends or [`stop`] is called.
+pub fn start(state: &AppState, polling: impl Future<Output = ()> + Send + 'static) {
+    let mut quitting = state.quitting.subscribe();
+    let task = tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = polling => {}
+            _ = quitting.wait_for(|quitting| *quitting) => {}
+        }
+    });
+    state.lock().poll_task = Some(task);
+}
+
+/// End the poll loop and wait until its poller has saved, for the app's exit.
+///
+/// ⚠ Called on the main thread, which the loop may itself be waiting for (it
+/// sets the tray): hence never longer than [`QUIT_WAIT`].
+pub fn stop(state: &AppState) {
+    state.quitting.send_replace(true);
+    let task = state.lock().poll_task.take();
+    if let Some(task) = task {
+        let ended = async { tokio::time::timeout(QUIT_WAIT, task).await.is_ok() };
+        if !tauri::async_runtime::block_on(ended) {
+            tracing::warn!("the poll loop was still busy when the app quit");
+        }
+    }
+}
+
 /// Run until the process exits, restarting the poll loop if it panics.
 ///
 /// ⛔ A panic anywhere in the loop used to end the task for good: the tray kept
 /// its last icon, "Refresh now" and "Reload" notified a task that no longer
-/// existed, and nothing said so. The loop now runs as a child task, and a
-/// crash is reported in the popover and followed by a fresh loop.
+/// existed, and nothing said so. A crash is now caught, reported in the
+/// popover and followed by a fresh loop.
 pub async fn run(app: AppHandle, state: Arc<AppState>) {
     let crash_app = app.clone();
     let crash_state = state.clone();
@@ -75,29 +120,35 @@ pub async fn run(app: AppHandle, state: Arc<AppState>) {
 /// not spin.
 pub const CRASH_RESTART_DELAY: Duration = Duration::from_secs(5);
 
-/// Run `make()` as a task; when it panics, report it and run it again. Returns
-/// when a run ends normally.
+/// Run `make()`; when it panics, report it and run it again. Returns when a run
+/// ends normally.
+///
+/// ⛔ Not as a task of its own: dropping this has to drop the run with it, or
+/// [`stop`] would return while the poller still runs.
 pub async fn supervise<F, Fut>(make: F, on_crash: impl Fn(String), delay: Duration)
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
+    Fut: Future<Output = ()>,
 {
     loop {
-        match tokio::spawn(make()).await {
-            Ok(()) => return,
-            Err(e) => {
-                let message = match e.try_into_panic() {
-                    Ok(payload) => payload
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "panic".to_string()),
-                    Err(e) => e.to_string(),
-                };
-                on_crash(message);
-                tokio::time::sleep(delay).await;
+        let mut run = Box::pin(make());
+        let ended = std::future::poll_fn(|cx| {
+            let polled = catch_unwind(AssertUnwindSafe(|| run.as_mut().poll(cx)));
+            match polled {
+                Ok(poll) => poll.map(Ok),
+                Err(payload) => Poll::Ready(Err(payload)),
             }
-        }
+        });
+        let Err(payload) = ended.await else {
+            return;
+        };
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".to_string());
+        on_crash(message);
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -140,9 +191,11 @@ async fn run_loop(app: AppHandle, state: Arc<AppState>) {
                 failed_builds = 0;
                 state.set_clients(p.clients().clone());
                 state.set_refused(p.refused_accounts().to_vec());
-                p.with_ledger(NotifyLedger::default_path())
-                    .with_eta_history(EtaHistory::default_path())
-                    .with_commit_titles(config.ui.commit_titles)
+                SavedOnDrop(
+                    p.with_ledger(NotifyLedger::default_path())
+                        .with_eta_history(EtaHistory::default_path())
+                        .with_commit_titles(config.ui.commit_titles),
+                )
             }
             Err(e) => {
                 state.set_clients(Default::default());
@@ -180,7 +233,7 @@ async fn run_loop(app: AppHandle, state: Arc<AppState>) {
         loop {
             // A wake before this tick is answered by it.
             wake.reset();
-            let tick = poller.tick().await;
+            let tick = poller.0.tick().await;
             // An account read for the first time by this tick (a sign-in) may
             // have just been refused; the popover's strip follows on its own
             // (`Status`), and the timed retry below leaves it out.
@@ -197,7 +250,7 @@ async fn run_loop(app: AppHandle, state: Arc<AppState>) {
             let tick_at = tokio::time::Instant::now() + tick.next_interval;
             let reload = loop {
                 let refused = has_timed_retry(
-                    poller.refused_accounts(),
+                    poller.0.refused_accounts(),
                     &state.needs_approval(Some(&config)),
                 );
                 tokio::select! {
@@ -212,14 +265,14 @@ async fn run_loop(app: AppHandle, state: Arc<AppState>) {
                     }
                     _ = state.retry_refused.notified() => {
                         // A recovery ticks at once; nothing recovered waits on.
-                        if retry_refused(&mut poller, &state) {
+                        if retry_refused(&mut poller.0, &state) {
                             break false;
                         }
                     }
                     _ = tokio::time::sleep_until(next_retry), if refused => {
                         retries = retries.saturating_add(1);
                         next_retry = tokio::time::Instant::now() + build_retry_delay(retries);
-                        if retry_refused(&mut poller, &state) {
+                        if retry_refused(&mut poller.0, &state) {
                             break false;
                         }
                     }
@@ -881,6 +934,65 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(click_url_of(&unreadable), None);
+    }
+
+    /// Another process holds the notification ledger's lock through a tick that
+    /// had something to record: quitting saves it.
+    #[test]
+    fn quitting_saves_what_the_last_tick_could_not() {
+        use bridgewatch_core::client::{GitLabClient, RequestRing, ScriptTransport};
+        use bridgewatch_core::token::Secret;
+
+        let dir = std::env::temp_dir().join(format!("bw-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("notify.json");
+        let held = std::fs::File::create(dir.join("notify.json.lock")).unwrap();
+        held.lock().unwrap();
+
+        let config = bridgewatch_core::config::parse_str(
+            "[accounts.gl]\ntoken = { env = \"UNREAD\" }\n\
+             [[watches]]\nid = \"w\"\naccount = \"gl\"\nproject = 1\n",
+            &dir,
+        )
+        .unwrap()
+        .config;
+        let answers = Arc::new(ScriptTransport::new());
+        answers.reply("/projects/1/pipelines", 200, "[]");
+        let ring = RequestRing::new(10);
+        let client = GitLabClient::new(
+            &config.accounts["gl"],
+            &Secret::new("fixture"),
+            answers,
+            ring.clone(),
+        );
+        let clients = [("gl".to_string(), Arc::new(client) as _)].into();
+        let poller = Poller::with_clients(&config, clients, ring)
+            .unwrap()
+            .with_ledger(ledger.clone());
+
+        let state = AppState::new(crate::config::Resolved {
+            path: dir.join("config.toml"),
+            seeded: false,
+            first_run: false,
+            loaded: None,
+            validation: Validation::default(),
+            text: None,
+        });
+        let (ticked, has_ticked) = std::sync::mpsc::channel();
+        start(&state, async move {
+            let mut poller = SavedOnDrop(poller);
+            poller.0.tick().await;
+            ticked.send(()).unwrap();
+            std::future::pending().await
+        });
+        has_ticked.recv().unwrap();
+        assert!(!ledger.exists(), "the tick saved");
+        drop(held);
+        stop(&state);
+
+        let saved = std::fs::read_to_string(&ledger).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(saved.contains(r#""baselined":["w"]"#), "{saved:?}");
     }
 
     fn broken() -> Validation {

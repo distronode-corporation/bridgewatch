@@ -360,7 +360,8 @@ fn failed_on_screen(watch: &str, pipeline: u64) -> bridgewatch_core::verdict::Wa
 /// the next start announces it again.
 #[test]
 fn a_save_keeps_what_another_process_has_on_screen() {
-    use bridgewatch_core::notify::{LEDGER_MAX_KEYS, notifications_for};
+    use bridgewatch_core::notify::LEDGER_MAX_KEYS;
+    use support::notifications_for;
     let dir = TempDir::new();
     let path = dir.file("notify-cli.json");
     let mut busy = NotifyLedger::load(&path);
@@ -391,6 +392,55 @@ fn a_save_keeps_what_another_process_has_on_screen() {
     let kept = NotifyLedger::load(&path);
     assert_eq!(kept.seen.len(), LEDGER_MAX_KEYS);
     assert!(!kept.seen.iter().any(|k| k.starts_with("5|")));
+}
+
+/// One tick of a configuration whose account is called `lab` and whose watch
+/// `w`, on project 1 of `base_url`, has one failed pipeline on screen.
+async fn show_failed(base_url: &str, pipeline: u64, ledger: &Path) {
+    let raw = format!(
+        "[accounts.lab]\nbase_url = \"{base_url}\"\ntoken = {{ keyring = {{ service = \"ci\", user = \"alice\" }} }}\n\
+         [[watches]]\nid = \"w\"\naccount = \"lab\"\nproject = 1\n"
+    );
+    let row = format!(
+        r#"{{"id":{pipeline},"iid":1,"status":"failed","ref":"main","sha":"4cfaced9d33af808","source":"push","web_url":"http://x"}}"#
+    );
+    let config = toml::from_str(&raw).expect("the table deserialises");
+    let t = Arc::new(ScriptTransport::new());
+    t.reply(&format!("/pipelines/{pipeline}/jobs"), 200, r#"[{"id":1,"name":"lint","stage":"test","status":"failed","allow_failure":false,"web_url":"http://x/1"}]"#);
+    t.reply(&format!("/pipelines/{pipeline}/bridges"), 200, "[]");
+    t.reply(&format!("/pipelines/{pipeline}"), 200, &row);
+    t.reply("/projects/1/pipelines", 200, &format!("[{row}]"));
+    let mut poller = Poller::from_config_per_account_on(&config, &Store, t)
+        .expect("the poller builds")
+        .with_ledger(ledger.to_path_buf());
+    let tick = poller.tick().await;
+    assert_eq!(
+        tick.snapshot.watches[0].rows.len(),
+        1,
+        "{:?}",
+        tick.snapshot
+    );
+}
+
+/// Two configurations may give one name to accounts on two servers: what each
+/// has on screen is protected, not only what the last of them to save has.
+#[tokio::test]
+async fn namesakes_on_two_servers_each_keep_what_they_have_on_screen() {
+    use bridgewatch_core::notify::LEDGER_MAX_KEYS;
+    let dir = TempDir::new();
+    let path = dir.file("notify-cli.json");
+    show_failed("https://gitlab.com", 5, &path).await;
+    show_failed("https://gitlab.example.com", 6, &path).await;
+
+    let mut busy = NotifyLedger::load(&path);
+    for id in 0..LEDGER_MAX_KEYS as u64 {
+        busy.record(format!("{}|deployed|", 1000 + id));
+    }
+    busy.save(&path).expect("saves");
+    let kept = NotifyLedger::load(&path);
+    for on_screen in ["5|", "6|"] {
+        assert!(kept.contains_prefix(on_screen), "{on_screen} was trimmed");
+    }
 }
 
 /// Saving the union cannot bring back what another process trimmed at the

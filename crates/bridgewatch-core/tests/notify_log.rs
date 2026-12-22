@@ -10,9 +10,9 @@
 mod support;
 
 use bridgewatch_core::config::edit::{Edit, EditValue};
-use bridgewatch_core::notify::{NotifyLedger, notifications_for};
+use bridgewatch_core::notify::NotifyLedger;
 use bridgewatch_core::verdict::WatchView;
-use support::{level_of, with_log};
+use support::{level_of, notifications_for, with_log};
 
 fn view_with_row(watch: &bridgewatch_core::config::Watch, id: u64) -> WatchView {
     let row = serde_json::from_str(&format!(

@@ -165,7 +165,8 @@ enum Command {
     /// Poll continuously, printing one line per change.
     Watch(WatchArgs),
     /// Wait for one commit's pipeline on a watch to finish, then exit with its
-    /// verdict code. For scripts and coding agents. Read-only.
+    /// verdict code. For scripts and coding agents. Changes nothing on GitLab or
+    /// GitHub; deploy times it learns are saved locally, as `check` does.
     Wait(wait::WaitArgs),
     /// Sign in with GitHub or GitLab, sign out, or show who is signed in, for
     /// an account whose token source is token = { oauth = .. }.
@@ -1569,18 +1570,31 @@ fn code_for(state: IconState) -> i32 {
 }
 
 async fn watch(config_args: &ConfigArgs, args: WatchArgs) -> Outcome {
-    watch_until(
-        config_args,
-        args,
-        tokio::signal::ctrl_c(),
-        NotifyLedger::cli_path(),
-    )
-    .await
+    watch_until(config_args, args, stop_signal(), NotifyLedger::cli_path()).await
+}
+
+/// Ctrl-C or, where there is one, SIGTERM: how the VS Code extension stops its
+/// `watch`, and what a service manager sends. Its default action would end the
+/// process without the last save.
+#[cfg(unix)]
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM can be handled");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}
+
+/// Ctrl-C.
+#[cfg(not(unix))]
+async fn stop_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// [`watch`], stopped by `interrupt` and keeping its notification ledger at
-/// `ledger` (unless a fixture is played): Ctrl-C and the CLI's ledger, from
-/// `watch`.
+/// `ledger` (unless a fixture is played): [`stop_signal`] and the CLI's ledger,
+/// from `watch`.
 async fn watch_until<F: Future>(
     config_args: &ConfigArgs,
     args: WatchArgs,

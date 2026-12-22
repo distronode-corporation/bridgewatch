@@ -68,7 +68,8 @@ has no `steps` key.
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
 write the GUI's notification ledger; it keeps its own, `notify-cli.json`. Several `watch`
 processes at once (one in a terminal, one started by the VS Code extension) share that one:
-each tells its own reader everything, and a save keeps what the others recorded. See
+each tells its own reader everything, and a save keeps what the others recorded. Ctrl-C or
+SIGTERM stops `watch` with the last verdict's exit code. See
 [What the ledger remembers](notifications.md#what-the-ledger-remembers).
 
 **`wait`** is for scripts and coding agents: push, then `bridgewatch wait`, and the exit
@@ -96,8 +97,11 @@ one is a usage error (exit 64). stdout carries only the answer: one line, or
 with `--json` one object, `{"watch", "sha", "state", "exit", "timed_out", "reason",
 "pipeline"}`, where `reason` says why there is no verdict (or is `null`) and `pipeline` is
 the row as `check --json` prints it (or `null`). A watch with a `name` in the config adds
-`"name"`, and the text form says that name instead of the id. Progress goes to stderr, once per change. It is read-only, so a token with read scope is enough,
-it reads only that watch's account's token, and it keeps no notification ledger.
+`"name"`, and the text form says that name instead of the id. Progress goes to stderr, once
+per change. It only reads from GitLab or GitHub, so a token with read scope is enough, it
+reads only that watch's account's token, and it keeps no notification ledger. On this
+computer it does write: like `check`, it adds the deploy times it learns to the shared
+[`eta.json`](app.md#deploy-eta).
 
 ```
 git push && bridgewatch wait --timeout 30m && echo "shipped"

@@ -21,7 +21,7 @@ use crate::config::ProjectRef;
 /// near it.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
 
-/// The same for a save inside a tick. The wait blocks the thread that polls,
+/// The same for each of the two saves inside a tick. The wait blocks the thread that polls,
 /// as the save itself does (a tick may be dropped at any await, so it writes
 /// without one), and what it could not save it saves on its next tick, or in
 /// [`crate::poll::Poller::save_pending`].
