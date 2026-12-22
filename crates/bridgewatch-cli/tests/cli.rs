@@ -2018,14 +2018,16 @@ fn against(config: &Path, dir: &TempDir) -> Command {
     cmd
 }
 
-/// `check` and `wait` poll once and exit, so a deploy time their one tick could
-/// not save, because another process was saving, is saved before they do.
-#[test]
-fn a_one_shot_command_saves_its_deploy_time_once_the_file_is_free() {
+/// Run `args` against a GitLab with one deployed pipeline while another process
+/// holds the deploy times' lock, and let go of it once the verdict is printed and
+/// `stop` has seen the process. Returns what was saved by the time it exited.
+fn saved_once_the_file_is_free(
+    args: &[&str],
+    stop: impl Fn(&std::process::Child),
+) -> (std::process::ExitStatus, String) {
     use std::io::BufRead as _;
-    let sha = "4cfaced9f2ed6cdfbf5e64d9dcfde0a0d0b2a1c3";
     let pipeline = format!(
-        r#"{{"id":9,"status":"success","ref":"main","sha":"{sha}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}"#
+        r#"{{"id":9,"status":"success","ref":"main","sha":"{DEPLOYED_SHA}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}"#
     );
     let job = r#"[{"id":1,"name":"ship","stage":"deploy","status":"success","allow_failure":false,"finished_at":"2026-01-05T10:10:00Z","web_url":"http://x/1"}]"#;
     let (base, _) = routed(vec![
@@ -2034,32 +2036,60 @@ fn a_one_shot_command_saves_its_deploy_time_once_the_file_is_free() {
         ("/pipelines/9", vec![ok(&pipeline)]),
         ("/pipelines", vec![ok(&format!("[{pipeline}]"))]),
     ]);
-    for args in [vec!["check"], vec!["wait", "--sha", sha]] {
-        let dir = TempDir::new("one-shot-eta");
-        let config = loopback_config(&dir, &base, "deploy_markers = [\"ship\"]\n");
-        let state = match cfg!(target_os = "macos") {
-            true => dir.0.join("Library/Application Support/bridgewatch"),
-            false => dir.0.join("bridgewatch"),
-        };
-        std::fs::create_dir_all(&state).expect("state directory");
-        let held = std::fs::File::create(state.join("eta.json.lock")).expect("lock file");
-        held.lock().expect("locks");
-        let mut child = against(&config, &dir)
-            .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawns");
-        // The verdict is printed after the tick and before the last save.
-        let mut said = String::new();
-        std::io::BufReader::new(child.stdout.as_mut().expect("piped"))
-            .read_line(&mut said)
-            .expect("the verdict");
-        assert!(!state.join("eta.json").exists(), "the tick saved: {said}");
-        drop(held);
-        assert_eq!(child.wait().expect("exits").code(), Some(0), "{args:?}");
-        let saved = std::fs::read_to_string(state.join("eta.json")).expect("eta.json");
+    let dir = TempDir::new("eta-held");
+    let config = loopback_config(&dir, &base, "deploy_markers = [\"ship\"]\n");
+    let state = match cfg!(target_os = "macos") {
+        true => dir.0.join("Library/Application Support/bridgewatch"),
+        false => dir.0.join("bridgewatch"),
+    };
+    std::fs::create_dir_all(&state).expect("state directory");
+    let held = std::fs::File::create(state.join("eta.json.lock")).expect("lock file");
+    held.lock().expect("locks");
+    let mut child = against(&config, &dir)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    // The verdict is printed after the tick and before the last save.
+    let mut said = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().expect("piped"))
+        .read_line(&mut said)
+        .expect("the verdict");
+    assert!(!state.join("eta.json").exists(), "the tick saved: {said}");
+    stop(&child);
+    drop(held);
+    let status = child.wait().expect("exits");
+    let saved = std::fs::read_to_string(state.join("eta.json")).unwrap_or_default();
+    (status, saved)
+}
+
+const DEPLOYED_SHA: &str = "4cfaced9f2ed6cdfbf5e64d9dcfde0a0d0b2a1c3";
+
+/// `check` and `wait` poll once and exit, so a deploy time their one tick could
+/// not save, because another process was saving, is saved before they do.
+#[test]
+fn a_one_shot_command_saves_its_deploy_time_once_the_file_is_free() {
+    for args in [vec!["check"], vec!["wait", "--sha", DEPLOYED_SHA]] {
+        let (status, saved) = saved_once_the_file_is_free(&args, |_| ());
+        assert_eq!(status.code(), Some(0), "{args:?}");
         assert!(saved.contains(r#""secs":600"#), "{args:?}: {saved}");
     }
+}
+
+/// The VS Code extension stops its `watch` with SIGTERM, whose default action
+/// ended the process with whatever its last tick could not save.
+#[cfg(unix)]
+#[test]
+fn a_watch_that_is_terminated_saves_what_its_last_tick_could_not() {
+    let (status, saved) = saved_once_the_file_is_free(&["watch"], |child| {
+        let killed = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(killed.success());
+    });
+    assert_eq!(status.code(), Some(0), "the last verdict: {status:?}");
+    assert!(saved.contains(r#""secs":600"#), "{saved}");
 }
 
 #[test]

@@ -211,9 +211,8 @@ fn main() {
                 }
             }
 
-            let handle = app.handle().clone();
-            let task_state = state.clone();
-            tauri::async_runtime::spawn(poller::run(handle, task_state));
+            let polling = poller::run(app.handle().clone(), state.clone());
+            poller::start(&state, polling);
 
             // A first run has nothing to show in the popover and no file, so
             // it opens the setup wizard. A file that exists but does not parse
@@ -237,9 +236,11 @@ fn main() {
             }
             // Linux: the tray's image files live in a per-run directory that
             // only this removes (a killed run's is swept at the next start).
-            // Everywhere: the log file's queued lines are written out, and a
-            // queued crash report (if they are on) is sent.
+            // Everywhere: the poll loop ends and saves what it could not yet,
+            // the log file's queued lines are written out, and a queued crash
+            // report (if they are on) is sent.
             tauri::RunEvent::Exit => {
+                poller::stop(&app.state::<Arc<AppState>>());
                 tray::remove_icon_dir(app);
                 logging::flush();
                 crash::global().shutdown();
