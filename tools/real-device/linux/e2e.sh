@@ -67,6 +67,7 @@ layout() { tray layout 2>/dev/null; }
 popover_shown() { [ -n "$(xt named bridgewatch)" ]; }
 popover_hidden() { [ -z "$(xt named bridgewatch)" ]; }
 settings_shown() { [ -n "$(xt named 'bridgewatch — Settings')" ]; }
+wizard_shown() { [ -n "$(xt named 'bridgewatch — Setup')" ]; }
 app_log_has() { grep -qF -- "$1" "$BWH_RUN/log/app.log"; }
 registered_twice() { [ "$(grep -cF 'global shortcut registered' "$BWH_RUN/log/app.log")" -ge 2 ]; }
 standin_asked() { "$HS" reqs a | grep -q token-a; }
@@ -74,17 +75,32 @@ menu_has() { layout | grep -qF -- "$1"; }
 GLYPHS="$H/../../../src-tauri/icons/tray/color"
 # The tray item shows the same pixels as that glyph.
 icon_is() { tray icon-is "$GLYPHS/$1.png"; }
+# What the app asked the desktop to open. The harness puts a recording xdg-open first on
+# the app's PATH, so nothing opens.
+asked_to_open() { grep -qF -- "$1" "$BWH_RUN/log/xdg-open.log"; }
+# notified <text>: the id of the notification whose title has it, as the server recorded it.
+notified() {
+  python3 -I - "$BWH_RUN/log/notifications.jsonl" "$1" <<'PY'
+import json, sys
+found = [r["id"] for r in map(json.loads, open(sys.argv[1], encoding="utf-8"))
+         if r["event"] == "notify" and sys.argv[2] in r["summary"]]
+if not found:
+    sys.exit(1)
+print(found[-1])
+PY
+}
 
 # A stand-in GitLab project whose pipeline failed, a made-up own token in the throwaway
 # keyring, and a config with the global shortcut set. hide_on_blur is off because a bare
 # X server has no window manager to give the focus back; send_crash_reports is answered so
 # the app does not ask; commit_titles is off so the stand-in sees only pipeline requests.
 #
-# write_state <status of test:unit>: the stand-in re-reads this on every request.
+# write_state <status of test:unit> [pipeline id]: the stand-in re-reads this on every
+# request.
 write_state() {
   cat >"$BWH_RUN/srv/a.state.json.part" <<EOF
 {"token_expires_at": null,
- "projects": {"101": {"path": "acme/web", "pipeline": 9101,
+ "projects": {"101": {"path": "acme/web", "pipeline": ${2:-9101},
    "sha": "0123456789abcdef0123456789abcdef01234567",
    "jobs": [["build", "build", "success"], ["test", "test:unit", "$1"]]}}}
 EOF
@@ -144,9 +160,19 @@ check "\"Launch at login\" is unchecked" until_ok 5 menu_has "toggle=checkmark:0
 # glyph follows.
 check "the poll loop asks the stand-in with the made-up token" until_ok 30 standin_asked
 check "the tray shows the failed glyph" until_ok 30 icon_is failed
+check "the failure that was there at launch is not notified" test ! -s "$BWH_RUN/log/notifications.jsonl"
 write_state success
 tray click "Refresh now" >/dev/null
 check "after \"Refresh now\" the tray shows the passed glyph" until_ok 30 icon_is succeeded_no_deploy
+check "the pass is notified as fixed again" until_ok 30 notified "fixed again"
+# A new pipeline fails: that is news too, and a click on the notification opens the failed job.
+write_state failed 9102
+tray click "Refresh now" >/dev/null
+check "a new failed pipeline is notified" until_ok 30 notified ": failed"
+if id="$(notified ": failed")"; then
+  "$HS" click-notification "$id" >/dev/null
+  check "a click on it opens the failed job's page" until_ok 10 asked_to_open "/acme/web/-/jobs/910201"
+fi
 
 # 4. The global shortcut: registered from [ui].hotkey, and each press toggles the popover.
 check "the global shortcut is registered" until_ok 10 app_log_has "global shortcut registered"
@@ -193,12 +219,34 @@ check "\"For 1 hour\" pauses notifications" until_ok 10 menu_has "'Notifications
 tray click "Resume" >/dev/null
 check "\"Resume\" resumes them" until_ok 10 menu_has "'Pause notifications'"
 
-# 8. The Settings window.
+# 8. What the tray menu opens: the pipelines page, the config file, the log folder.
+tray click "Open pipelines page" >/dev/null
+check "\"Open pipelines page\" opens the project's pipelines" until_ok 10 asked_to_open "/acme/web/-/pipelines"
+tray click "Open config file" >/dev/null
+check "\"Open config file\" opens it" until_ok 10 asked_to_open "$cfg"
+tray click "Open log folder" >/dev/null
+check "\"Open log folder\" opens it" until_ok 10 asked_to_open "$BWH_RUN/home/.local/state/bridgewatch"
+
+# 9. The login item, in this run's HOME. The menu and the config file follow the desktop.
+login_item() { grep -rqsF -- "$APP" "$BWH_RUN/home/.config/autostart"; }
+no_login_item() { ! login_item; }
+tray click "Launch at login" >/dev/null
+check "\"Launch at login\" registers the app" until_ok 10 login_item
+check "the menu item is checked" until_ok 10 menu_has "toggle=checkmark:1"
+check "the config file says so" until_ok 10 grep -q '^launch_at_login = true' "$cfg"
+tray click "Launch at login" >/dev/null
+check "\"Launch at login\" again removes it" until_ok 10 no_login_item
+check "the menu item is unchecked again" until_ok 10 menu_has "toggle=checkmark:0"
+
+# 10. The Settings window and the setup wizard.
 tray click "Settings…" >/dev/null
 check "\"Settings…\" opens the Settings window" until_ok 20 settings_shown
 shot 20-settings
+tray click "Setup wizard…" >/dev/null
+check "\"Setup wizard…\" opens the wizard" until_ok 20 wizard_shown
+shot 30-wizard
 
-# 9. Quitting from the tray ends the run loop cleanly: exit 0, and the tray's image
+# 11. Quitting from the tray ends the run loop cleanly: exit 0, and the tray's image
 # directory is gone.
 icon_dir="$BWH_RUN/run/bridgewatch/tray-$app_pid"
 tray click "Quit bridgewatch" >/dev/null
