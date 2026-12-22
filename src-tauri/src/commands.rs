@@ -771,16 +771,18 @@ static POPOVER_HEIGHT: AtomicU64 = AtomicU64::new(0x7ff8_0000_0000_0000);
 /// The popover's size for the last content height and the running
 /// `[ui].popover`; `None` before the frontend has measured anything.
 pub(crate) fn wanted_popover_size(app: &AppHandle) -> Option<tauri::LogicalSize<f64>> {
-    let height = f64::from_bits(POPOVER_HEIGHT.load(Ordering::Relaxed));
-    if height.is_nan() {
-        return None;
-    }
     let (width, max) = app
         .state::<Arc<AppState>>()
         .config()
         .map(|c| (c.ui.popover.width, c.ui.popover.max_height))
         .unwrap_or((440, 720));
-    Some(popover_size(height, width, max))
+    asked_popover_size(POPOVER_HEIGHT.load(Ordering::Relaxed), width, max)
+}
+
+/// [`popover_size`] for a height kept in [`POPOVER_HEIGHT`].
+fn asked_popover_size(bits: u64, width: u32, max: u32) -> Option<tauri::LogicalSize<f64>> {
+    let height = f64::from_bits(bits);
+    (!height.is_nan()).then(|| popover_size(height, width, max))
 }
 
 /// Size the popover for the last content height and the running `[ui].popover`.
@@ -1017,6 +1019,15 @@ mod tests {
         // Nothing measured: the ceiling, never a NaN size.
         assert_eq!(at(f64::NAN, 440, 720), (440.0, 720.0));
         assert_eq!(at(f64::INFINITY, 440, 720), (440.0, 720.0));
+    }
+
+    /// Before the frontend has measured anything there is no size to give.
+    #[test]
+    fn the_popover_has_no_wanted_size_until_a_height_is_asked_for() {
+        let unasked = POPOVER_HEIGHT.load(Ordering::Relaxed);
+        assert_eq!(asked_popover_size(unasked, 440, 720), None);
+        let asked = asked_popover_size(262.0_f64.to_bits(), 440, 720);
+        assert_eq!(asked, Some(popover_size(262.0, 440, 720)));
     }
 
     const OWN: &str = "[accounts.gl]\nbase_url = \"https://gitlab.com\"\ntoken = { own = true }\n";
