@@ -125,6 +125,11 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   their own copy, so what one had announced since the other started was forgotten and
   could be announced again after a restart. Nor does one trim what another still has on
   screen (#177).
+- **The popover opens at the size of what it shows.** What changed while it was hidden was
+  measured only once it was on screen, so it opened at the height it last had and then grew
+  or shrank, and on Linux it was placed for that old height, which could leave its footer
+  below the screen. It is now sized as its content changes, hidden or not, and placed for
+  that size. The first open after a launch can still settle by a line or two (#119).
 
 ## [2.3.0] - 2026-12-18
 

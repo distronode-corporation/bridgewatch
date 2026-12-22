@@ -768,22 +768,30 @@ pub fn resize_popover(height: f64, app: AppHandle) {
 /// once: the frontend asks again only when the content's height changes.
 static POPOVER_HEIGHT: AtomicU64 = AtomicU64::new(0x7ff8_0000_0000_0000);
 
-/// Size the popover for the last content height and the running `[ui].popover`.
-/// Nothing before the frontend has measured anything.
-pub(crate) fn fit_popover(app: &AppHandle) {
+/// The popover's size for the last content height and the running
+/// `[ui].popover`; `None` before the frontend has measured anything.
+pub(crate) fn wanted_popover_size(app: &AppHandle) -> Option<tauri::LogicalSize<f64>> {
     let height = f64::from_bits(POPOVER_HEIGHT.load(Ordering::Relaxed));
     if height.is_nan() {
-        return;
+        return None;
     }
-    let Some(window) = crate::windows::popover(app) else {
-        return;
-    };
     let (width, max) = app
         .state::<Arc<AppState>>()
         .config()
         .map(|c| (c.ui.popover.width, c.ui.popover.max_height))
         .unwrap_or((440, 720));
-    let size = popover_size(height, width, max);
+    Some(popover_size(height, width, max))
+}
+
+/// Size the popover for the last content height and the running `[ui].popover`.
+/// Nothing before the frontend has measured anything.
+pub(crate) fn fit_popover(app: &AppHandle) {
+    let Some(size) = wanted_popover_size(app) else {
+        return;
+    };
+    let Some(window) = crate::windows::popover(app) else {
+        return;
+    };
     // ⛔ Linux: a GTK window that is not resizable keeps the size it was
     // created with. tao maps `resizable(false)` to `gtk_window_set_resizable`,
     // and GTK then pins the geometry hints' minimum and maximum to that size

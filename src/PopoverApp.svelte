@@ -226,7 +226,12 @@ SPDX-License-Identifier: Apache-2.0
     // Everything that is not the list's box: the header, notices, the debug
     // pane, the footer and the border. Resizing the window changes the box,
     // not this, so a resize cannot feed back into the next measurement.
-    const chrome = root.getBoundingClientRect().height - list.clientHeight;
+    // ⛔ A window shorter than that (a webview has no size before its first
+    // show) leaves the root's box smaller than what is in it, so what it holds
+    // counts then, or the first show opened short and grew (#119).
+    const border = root.offsetHeight - root.clientHeight;
+    const frame = Math.max(root.getBoundingClientRect().height, root.scrollHeight + border);
+    const chrome = frame - list.clientHeight;
     const natural = Math.ceil(chrome + contentHeight(list));
     // A pixel of hysteresis: sub-pixel layout would otherwise send a command
     // every animation frame forever.
@@ -236,10 +241,19 @@ SPDX-License-Identifier: Apache-2.0
     }
   }
 
-  // Re-measure whenever the frame changes.
+  /**
+   * Re-measure whenever something that changes the content's height does.
+   *
+   * ⛔ At once, not on the next animation frame. Most of these changes arrive
+   * while the window is hidden, and a webview runs no frame then: the
+   * measurement came after the next show, so the popover was mapped at its
+   * last height and grew or shrank on screen, placed for the height it no
+   * longer had (#119). An effect runs after the DOM has its new content, and
+   * reading a rect lays it out, hidden or not.
+   */
   $effect(() => {
-    void snapshot;
-    if (inTauri()) requestAnimationFrame(measureAndResize);
+    void [snapshot, status, notice];
+    if (inTauri()) measureAndResize();
   });
 
   /**
