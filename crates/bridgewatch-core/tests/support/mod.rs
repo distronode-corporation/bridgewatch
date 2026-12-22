@@ -18,9 +18,12 @@ use bridgewatch_core::client::{
     CiClient, ClientError, FixtureTransport, GitLabClient, RequestRing,
 };
 use bridgewatch_core::config::edit::{ConfigEditor, Edit};
-use bridgewatch_core::config::{self, Config};
+use bridgewatch_core::config::{self, Account, Config, Watch};
+use bridgewatch_core::eta::watch_key;
+use bridgewatch_core::notify::{Notification, NotifyLedger};
 use bridgewatch_core::poll::Poller;
 use bridgewatch_core::token::Secret;
+use bridgewatch_core::verdict::WatchView;
 
 /// Everything the binary's one subscriber has written so far.
 #[derive(Clone, Default)]
@@ -313,6 +316,17 @@ pub fn config_with(edits: &[Edit]) -> Config {
     config::parse_str(&raw, &example_config_path())
         .expect("example configuration is valid")
         .config
+}
+
+/// [`bridgewatch_core::notify::notifications_for`] for a watch on an account
+/// with no settings of its own.
+pub fn notifications_for(
+    watch: &Watch,
+    view: &WatchView,
+    ledger: &mut NotifyLedger,
+) -> Vec<Notification> {
+    let key = watch_key(&Account::default(), watch);
+    bridgewatch_core::notify::notifications_for(watch, &key, view, ledger)
 }
 
 /// A poller wired to a fixture directory. No token is resolved and no request

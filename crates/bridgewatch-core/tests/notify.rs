@@ -9,9 +9,10 @@ mod support;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bridgewatch_core::config::edit::{Edit, EditValue};
-use bridgewatch_core::notify::{NotifyKind, NotifyLedger, dedupe_key, notifications_for};
+use bridgewatch_core::notify::{NotifyKind, NotifyLedger, dedupe_key};
 use bridgewatch_core::poll::Poller;
 use bridgewatch_core::verdict::WatchView;
+use support::notifications_for;
 
 /// A ledger file in the temp dir, unique to one call and removed when dropped.
 ///

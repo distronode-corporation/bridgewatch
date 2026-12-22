@@ -8,10 +8,9 @@
 mod support;
 
 use bridgewatch_core::config::Watch;
-use bridgewatch_core::notify::{
-    BATCH_OVER, Notification, NotifyKind, NotifyLedger, batch, notifications_for,
-};
+use bridgewatch_core::notify::{BATCH_OVER, Notification, NotifyKind, NotifyLedger, batch};
 use bridgewatch_core::verdict::{PipelineView, WatchView};
+use support::notifications_for;
 
 fn watch() -> Watch {
     support::config_with(&[]).watches.remove(0)

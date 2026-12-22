@@ -134,8 +134,8 @@ pub fn is_running(row: &PipelineView, has_markers: bool) -> bool {
     }
 }
 
-/// The key a watch's samples are kept under:
-/// `<provider>|<server>|<project>|<watch id>`.
+/// The key a watch's samples are kept under, and its rows on screen in the
+/// notification ledger: `<provider>|<server>|<project>|<watch id>`.
 ///
 /// Provider and server are the account's, so the account's alias and its token
 /// do not matter: two accounts that see the same project see the same deploys.
