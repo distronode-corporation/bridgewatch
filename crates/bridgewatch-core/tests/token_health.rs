@@ -1118,7 +1118,10 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
             .starts_with("account own:")
     );
     assert_eq!(error("lost").as_deref(), Some("unknown account \"ghost\""));
-    assert_eq!(poller.eta_history().samples("dep"), [600]);
+    assert_eq!(
+        poller.eta_history().samples("https://gitlab.com|1|dep"),
+        [600]
+    );
     assert!(
         health(&tick, "own").is_none(),
         "a refused account sent nothing"
@@ -1309,5 +1312,10 @@ async fn a_fallback_view_naming_an_evicted_marked_row_is_skipped_when_learning()
         shown.rows[0].id, 7,
         "the last stored view, naming the evicted row"
     );
-    assert!(poller.eta_history().samples("dep").is_empty());
+    assert!(
+        poller
+            .eta_history()
+            .samples("https://gitlab.com|1|dep")
+            .is_empty()
+    );
 }

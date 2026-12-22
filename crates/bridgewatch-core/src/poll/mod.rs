@@ -87,6 +87,8 @@ struct WatchState {
     /// over a single dropped connection, while the cache still holds every
     /// detail the last tick built — an answer that is both wrong and available.
     last_view: Option<WatchView>,
+    /// What this watch's deploy times are kept under ([`crate::eta::watch_key`]).
+    eta_key: String,
     /// Commit titles by sha, for the rows on screen ([`fill_titles`]): `None`
     /// is a commit known to have no title to show. Trimmed to this tick's rows.
     titles: HashMap<String, Option<String>>,
@@ -192,6 +194,13 @@ impl Poller {
                 not_found_hint: config.accounts.get(&watch.account).and_then(|a| {
                     crate::oauth::not_found_hint(a, &crate::oauth::BuiltinClients::shipped())
                 }),
+                eta_key: crate::eta::watch_key(
+                    config
+                        .accounts
+                        .get(&watch.account)
+                        .unwrap_or(&crate::config::Account::default()),
+                    watch,
+                ),
                 watch: watch.clone(),
                 cache: PipelineCache::new(),
                 last_bridges: HashMap::new(),
@@ -919,7 +928,7 @@ fn learn_eta(history: &mut EtaHistory, state: &WatchState, view: &WatchView) -> 
         let Some(marker) = &row.deploy_marker else {
             continue;
         };
-        if history.contains(&state.watch.id, row.id) {
+        if history.contains(&state.eta_key, row.id) {
             continue;
         }
         // ⚠ Usually this tick's cached detail. A list failure shows the last
@@ -938,7 +947,7 @@ fn learn_eta(history: &mut EtaHistory, state: &WatchState, view: &WatchView) -> 
         let Some(secs) = crate::eta::deploy_sample(row.created_at.as_deref(), finished_at) else {
             continue;
         };
-        if history.record(&state.watch.id, row.id, secs) {
+        if history.record(&state.eta_key, row.id, secs) {
             tracing::debug!(
                 watch = %state.watch.id,
                 pipeline = row.id,
@@ -960,7 +969,7 @@ fn annotate_eta(
     now: jiff::Timestamp,
 ) {
     let has_markers = !state.watch.deploy_markers.is_empty();
-    let samples = history.samples(&state.watch.id);
+    let samples = history.samples(&state.eta_key);
     for row in &mut view.rows {
         row.eta = if state.watch.eta && crate::eta::is_running(row, has_markers) {
             crate::eta::elapsed_since(row.created_at.as_deref(), now)

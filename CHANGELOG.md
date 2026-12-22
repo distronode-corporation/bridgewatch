@@ -162,6 +162,13 @@ one breaking change is to `bridgewatch-core`'s Rust API, for anyone building on 
 
 ### Fixed
 
+- **Two configurations no longer share one deploy estimate.** Deploy times were kept under
+  the watch's `id` alone in the one `eta.json` a user has, so two configurations with a
+  `main-push` on different projects mixed their samples, and a pipeline whose number had
+  been seen in the other project was never measured. They are now kept per server, project
+  and watch. **After the upgrade a watch learns its estimate again**, from its next 3
+  deploys: the old samples do not say which project they measured, so they stay in the file
+  unused (#175).
 - **Two processes saving at once lose nothing.** Saving `eta.json` and the notification
   ledgers is now one locked step across processes. For the ledger the loss was not a matter
   of timing: two `bridgewatch watch` processes (one of them the VS Code extension's, say)

@@ -153,7 +153,16 @@ API requests: it is learned from pipelines the watch has already fetched.
   it. A save that cannot get the lock within a second is made on a later poll instead. A
   corrupt file costs its samples and one warning, never a poll. `check --fixture` and
   `watch --fixture` learn in memory only.
-- **Keyed by the watch's `id`.** Renaming a watch starts its history again.
+- **Keyed by the server, the project and the watch's `id`**, so two configurations that
+  each have a `main-push` on another project do not share an estimate. Renaming a watch,
+  or pointing it at another project, starts its history again; so does writing a numeric
+  `project` as a path. Two servers under one host and port (`https://host/a` and
+  `https://host/b`) count as one.
+- **After an upgrade from 2.3.0 or older the history starts again.** Those versions kept
+  samples under the `id` alone, which does not say which project they measured. They stay
+  in the file and are not used: an estimate is back after 3 deploys, counting the ones
+  still in the watch's rows. An older version that reads the newer file finds its own
+  samples and leaves the newer ones alone.
 
 `eta = false` on a watch turns all of it off: nothing is recorded and nothing is shown.
 In `check --json` and `watch --json` a running row with an estimate carries

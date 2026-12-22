@@ -38,7 +38,11 @@ impl Drop for TempDir {
     }
 }
 
-// --- A held lock ----------------------------------------------------------
+fn json(path: &PathBuf) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).expect("the file reads")).expect("JSON")
+}
+
+// --- Deploy times ----------------------------------------------------------
 
 /// The example configuration against `base_url`, over a deployed pipeline.
 fn deployed_on(base_url: &str) -> Poller {
@@ -48,6 +52,52 @@ fn deployed_on(base_url: &str) -> Poller {
     }];
     let dir = support::fixtures_dir().join("4cfaced9-deployed");
     support::fixture_poller(&support::config_with(&edits), &dir).0
+}
+
+/// #175: the same watch id and the same pipeline id on two servers are two
+/// measurements, not one.
+#[tokio::test]
+async fn two_configurations_with_one_watch_id_keep_their_deploy_times_apart() {
+    let dir = TempDir::new();
+    let eta = dir.file("eta.json");
+    for server in ["https://gitlab.com", "https://gitlab.example.com"] {
+        let mut poller = deployed_on(server).with_eta_history(eta.clone());
+        poller.tick().await;
+    }
+    let watches = json(&eta)["watches"].as_object().expect("a map").clone();
+    let kept: Vec<(&str, usize)> = watches
+        .iter()
+        .map(|(key, samples)| (key.as_str(), samples.as_array().expect("samples").len()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("https://gitlab.com|12345678|main-push", 1),
+            ("https://gitlab.example.com|12345678|main-push", 1),
+        ]
+    );
+}
+
+/// A file an older version wrote: its samples do not say which project they
+/// measured, so they are not used, and they are not thrown away either.
+#[tokio::test]
+async fn an_older_versions_samples_are_kept_in_the_file_and_not_mixed_in() {
+    let dir = TempDir::new();
+    let eta = dir.file("eta.json");
+    let old = serde_json::json!([
+        { "pipeline_id": 1, "secs": 5 },
+        { "pipeline_id": 2, "secs": 5 },
+        { "pipeline_id": 3, "secs": 5 }
+    ]);
+    let file = serde_json::json!({ "watches": { "main-push": old } });
+    std::fs::write(&eta, file.to_string()).expect("write");
+
+    let mut poller = deployed_on("https://gitlab.com").with_eta_history(eta.clone());
+    poller.tick().await;
+    let after = json(&eta);
+    assert_eq!(after["watches"]["main-push"], old);
+    let ours = &after["watches"]["https://gitlab.com|12345678|main-push"];
+    assert_eq!(ours.as_array().map(Vec::len), Some(1), "{after}");
 }
 
 /// A process stopped in the middle of its save holds the lock: the poller goes
