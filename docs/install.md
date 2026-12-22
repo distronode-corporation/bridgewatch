@@ -143,7 +143,7 @@ need it; either way a Secret Service (GNOME Keyring, KWallet) has to be running.
 
 On every push to `main` unless the item says otherwise:
 
-- CodeQL (Rust, TypeScript, Actions) and [zizmor](https://docs.zizmor.sh) over the
+- CodeQL (Rust, TypeScript, Python, Actions) and [zizmor](https://docs.zizmor.sh) over the
   workflows, both reporting to code scanning.
 - `cargo deny` against [deny.toml](../deny.toml): RustSec advisories, a permissive-only
   licence allow-list, crates.io as the only source. Tolerated advisories are listed

@@ -98,7 +98,7 @@ pin it (paths under `crates/bridgewatch-core/tests/` unless they say otherwise).
 | Race on the config file (CWE-367) | Saves from the GUI are compare-and-swap against the text the window read. | `src-tauri/src/config.rs` (`a_save_based_on_stale_text_is_refused_and_the_file_is_untouched`) |
 | Improper certificate validation (CWE-295) | rustls with the platform verifier; there is no option to skip verification. The crash reporter is handed a client bridgewatch builds, so the Sentry SDK's `SSL_VERIFY` switch does not apply. | The core's transport: mechanism only, no code path builds a client without verification. The crash reporter: `src-tauri/tests/crash_report_tls.rs` (`ssl_verify_cannot_turn_off_verification`). |
 | Exposure of personal data in committed fixtures (CWE-359) | Recordings pass an allow-list of the fields the engine reads. | `verdict.rs` (`fixtures_contain_no_personal_data`) |
-| Vulnerable and outdated components (OWASP A06) | `cargo deny` and dependency review on every pull request, weekly `cargo deny` and `npm audit`, Dependabot, CodeQL. | `.github/workflows/ci.yml`, `.github/workflows/audit.yml` |
+| Vulnerable and outdated components (OWASP A06) | `cargo deny` and dependency review on every pull request, weekly `cargo deny` and `npm audit`, Dependabot, CodeQL. | `.github/workflows/ci.yml`, `.github/workflows/audit.yml`, `.github/workflows/codeql.yml` |
 
 ## The argument and its evidence
 
@@ -129,8 +129,9 @@ What keeps the evidence current:
 - The tests named above run in CI's `rust` and `frontend` jobs on every pull request and on
   every push to `main`, and the `main` ruleset requires those jobs to pass before a merge
   ([GOVERNANCE.md](GOVERNANCE.md)).
-- CodeQL analyses the Rust, TypeScript and workflow code, and the ruleset blocks a merge on a
-  CodeQL error or a security alert of high severity or above. zizmor checks the workflows.
+- CodeQL analyses the Rust, TypeScript, Python and workflow code on every pull request
+  (`.github/workflows/codeql.yml`), and the ruleset blocks a merge on a CodeQL error or a
+  security alert of high severity or above. zizmor checks the workflows.
 - `cargo deny`, dependency review, a weekly `npm audit` and Dependabot watch the dependencies
   ([Installing bridgewatch](docs/install.md#what-guards-the-code-and-the-release-path)).
 - A change to a control changes this document and SECURITY.md in the same pull request, as

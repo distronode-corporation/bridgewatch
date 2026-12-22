@@ -73,6 +73,14 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   failing one in its tooltip, and a click on a step opens the job's log at its section
   (#213).
 
+### Changed
+
+- Code scanning moves from GitHub's default setup to `.github/workflows/codeql.yml`, with
+  the same languages (actions, JavaScript and TypeScript, Python and Rust) and the same
+  `security-extended` queries. Default setup does not analyse a pull request from a fork,
+  so the code scanning rule on `main` held every such pull request; the workflow analyses
+  them like any other.
+
 ### Deprecated
 
 - **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
