@@ -110,8 +110,8 @@ pub struct NotifyLedger {
     #[serde(default)]
     pub tokens: BTreeSet<String>,
     /// The pipeline ids each primary watch last had on screen, which trimming
-    /// never touches, by [`crate::eta::watch_key`]: the file is one per user,
-    /// and an account's name says nothing about its server. Rebuilt by every
+    /// never touches, by [`screen_key`]: the file is one per user, and two
+    /// configurations may show different rows of one project. Rebuilt by every
     /// tick, and in the file so that another process's save does not trim them
     /// either. A watch that is no longer configured keeps its last few there.
     #[serde(default)]
@@ -127,6 +127,12 @@ pub struct NotifyLedger {
 /// The parts of a [`NotifyLedger`] that lose entries as well as gain them, as
 /// they were when it was last loaded or saved: what a save compares with to
 /// tell what THIS process changed. The other two sets only grow.
+///
+/// ⛔ An entry this process changes is put here as the opposite of what it is
+/// now, so that it differs even when it was changed back before the save.
+/// Another process may have changed it in the file in between, and compared
+/// with what was loaded, a warning taken back and given again looked like
+/// nothing to save.
 #[derive(Debug, Clone, Default)]
 struct Synced {
     failing: BTreeSet<String>,
@@ -386,9 +392,11 @@ impl NotifyLedger {
         let was = self.failing.contains(watch);
         if failing && !was {
             self.failing.insert(watch.to_string());
+            self.synced.failing.remove(watch);
             self.dirty = true;
         } else if !failing && was {
             self.failing.remove(watch);
+            self.synced.failing.insert(watch.to_string());
             self.dirty = true;
         }
         was
@@ -398,16 +406,33 @@ impl NotifyLedger {
     /// an older version keyed by the alias alone. Returns whether it is new.
     fn record_token(&mut self, own: &str, alias: &str, state: &str) -> bool {
         let said_before_upgrade = own != alias && self.forget_token(&format!("{alias}|{state}"));
-        let new = self.tokens.insert(format!("{own}|{state}"));
-        self.dirty |= new;
+        let key = format!("{own}|{state}");
+        let new = self.tokens.insert(key.clone());
+        if new {
+            self.synced.tokens.remove(&key);
+            self.dirty = true;
+        }
         new && !said_before_upgrade
     }
 
     /// Drop a token warning's key. Returns whether it was there.
     fn forget_token(&mut self, key: &str) -> bool {
         let was = self.tokens.remove(key);
-        self.dirty |= was;
+        if was {
+            self.synced.tokens.insert(key.to_string());
+            self.dirty = true;
+        }
         was
+    }
+
+    /// Record which pipelines a watch has on screen. Only a change is worth a
+    /// save: an idle tick shows what the last one did.
+    fn show(&mut self, screen_key: &str, rows: BTreeSet<u64>) {
+        if self.on_screen.get(screen_key) != Some(&rows) {
+            self.on_screen.insert(screen_key.to_string(), rows);
+            self.synced.on_screen.remove(screen_key);
+            self.dirty = true;
+        }
     }
 }
 
@@ -497,11 +522,11 @@ fn newest_settled(view: &WatchView) -> Option<(&PipelineView, bool)> {
 /// been baselined — in which case every key that *would* have fired is recorded,
 /// so the next tick only reports genuine changes.
 ///
-/// `watch_key` is the watch's [`crate::eta::watch_key`]: what the ledger keeps
-/// the rows on screen under.
+/// `screen_key` is the watch's [`screen_key`]: what the ledger keeps the rows on
+/// screen under.
 pub fn notifications_for(
     watch: &Watch,
-    watch_key: &str,
+    screen_key: &str,
     view: &WatchView,
     ledger: &mut NotifyLedger,
 ) -> Vec<Notification> {
@@ -521,10 +546,7 @@ pub fn notifications_for(
 
     // Before anything is recorded, so a row of this tick cannot be trimmed to
     // make room for another of its own keys.
-    ledger.on_screen.insert(
-        watch_key.to_string(),
-        view.rows.iter().map(|r| r.id).collect(),
-    );
+    ledger.show(screen_key, view.rows.iter().map(|r| r.id).collect());
 
     let baselining = !ledger.is_baselined(&watch.id);
     let mut out = Vec::new();
@@ -915,6 +937,29 @@ pub fn account_key(alias: &str, account: &Account) -> String {
     state::key(&[&[alias, &server], source.as_slice()].concat())
 }
 
+/// What the rows a watch has on screen are kept under: its
+/// [`crate::eta::watch_key`] and every setting that picks the rows.
+///
+/// ⛔ The settings are part of it. Two configurations can give one id to two
+/// branches of a project, and under one key each save would replace what the
+/// other has on screen, and leave it to be trimmed and announced again. `mine`
+/// means the account's own pipelines, so there the account is part of it too.
+pub fn screen_key(account: &Account, watch: &Watch) -> String {
+    let sources: Vec<&str> = watch.sources.iter().map(String::as_str).collect();
+    let window = watch.commit_group_window().map(|secs| secs.to_string());
+    let owner = watch.mine.then(|| account_key(&watch.account, account));
+    let picks = state::key(&[
+        &watch.ref_pattern,
+        &state::key(&sources),
+        watch.workflow.as_deref().unwrap_or_default(),
+        &window.unwrap_or_default(),
+        &owner.unwrap_or_default(),
+        &watch.show.max_rows.to_string(),
+        &watch.show.settled.to_string(),
+    ]);
+    format!("{}|{picks}", crate::eta::watch_key(account, watch))
+}
+
 /// The token-health notifications of one tick: each warning ONCE.
 ///
 /// `health` is every account with something to say at `now` (Unix seconds,
@@ -1054,6 +1099,79 @@ mod tests {
         ] {
             assert_eq!(key(token), format!("lab|https://ci.example/git|{source}"));
         }
+    }
+
+    /// Every setting that picks the rows is in the key, and nothing else is.
+    #[test]
+    fn a_screen_key_tells_apart_what_shows_different_rows() {
+        let key = |account: &str, watch: &str| {
+            let raw = format!(
+                "[accounts.a]\n{account}\n[[watches]]\nid = \"w\"\naccount = \"a\"\n\
+                 project = 7\n{watch}\n"
+            );
+            let config: crate::Config = toml::from_str(&raw).expect("deserialises");
+            screen_key(&config.accounts["a"], &config.watches[0])
+        };
+        let env = r#"token = { env = "A" }"#;
+        let own = "token = { own = true }";
+        let picks = [
+            "",
+            "ref = \"next\"",
+            "sources = [\"push\"]",
+            "sources = [\"push\", \"web\"]",
+            "workflow = \"ci.yml\"",
+            "group = \"commit\"",
+            "group = \"commit\"\nfan_out_secs = 5",
+            "mine = true",
+            "show = { max_rows = 2 }",
+            "show = { settled = 0 }",
+        ];
+        let keys: BTreeSet<String> = picks.iter().map(|w| key(env, w)).collect();
+        assert_eq!(keys.len(), picks.len(), "{keys:?}");
+        assert!(
+            keys.iter()
+                .all(|k| k.starts_with("gitlab|https://gitlab.com|7|w|"))
+        );
+        assert_ne!(key(env, "mine = true"), key(own, "mine = true"));
+        assert_eq!(
+            key(env, ""),
+            key(own, "eta = false\nshow = { jobs = \"failures\" }")
+        );
+    }
+
+    /// What this process last did to a record counts, also when it did two
+    /// things since its last save and is back where it was: another process may
+    /// have changed the file in between.
+    #[test]
+    fn a_record_changed_and_changed_back_before_a_save_is_still_saved() {
+        let dir = std::env::temp_dir().join(format!("bw-ledger-back-{}", std::process::id()));
+        let path = dir.join("notify-cli.json");
+        let mut ours = NotifyLedger::default();
+        ours.record_token("a", "a", "revoked");
+        ours.set_failing("red", true);
+        ours.save(&path).expect("saves");
+        let mut other = NotifyLedger::load(&path);
+        other.forget_token("a|revoked");
+        other.record_token("b", "b", "revoked");
+        other.set_failing("red", false);
+        other.set_failing("green", true);
+        other.save(&path).expect("saves");
+
+        // Accepted and refused again; warned about and accepted again.
+        ours.forget_token("a|revoked");
+        assert!(ours.record_token("a", "a", "revoked"), "said again");
+        ours.record_token("b", "b", "revoked");
+        ours.forget_token("b|revoked");
+        ours.set_failing("red", false);
+        ours.set_failing("red", true);
+        ours.set_failing("green", true);
+        ours.set_failing("green", false);
+        ours.save_if_changed(&path).expect("saves");
+
+        let kept = NotifyLedger::load(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(kept.tokens, ["a|revoked".to_string()].into());
+        assert_eq!(kept.failing, ["red".to_string()].into());
     }
 
     /// Two `watch` processes save the ledger they share at once: the second

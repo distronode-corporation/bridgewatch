@@ -395,14 +395,15 @@ fn a_save_keeps_what_another_process_has_on_screen() {
 }
 
 /// One tick of a configuration whose account is called `lab` and whose watch
-/// `w`, on project 1 of `base_url`, has one failed pipeline on screen.
-async fn show_failed(base_url: &str, pipeline: u64, ledger: &Path) {
+/// `w`, on project 1 of `base_url`, has one failed pipeline of `branch` on
+/// screen.
+async fn show_failed(base_url: &str, branch: &str, pipeline: u64, ledger: &Path) {
     let raw = format!(
         "[accounts.lab]\nbase_url = \"{base_url}\"\ntoken = {{ keyring = {{ service = \"ci\", user = \"alice\" }} }}\n\
-         [[watches]]\nid = \"w\"\naccount = \"lab\"\nproject = 1\n"
+         [[watches]]\nid = \"w\"\naccount = \"lab\"\nproject = 1\nref = \"{branch}\"\n"
     );
     let row = format!(
-        r#"{{"id":{pipeline},"iid":1,"status":"failed","ref":"main","sha":"4cfaced9d33af808","source":"push","web_url":"http://x"}}"#
+        r#"{{"id":{pipeline},"iid":1,"status":"failed","ref":"{branch}","sha":"4cfaced9d33af808","source":"push","web_url":"http://x"}}"#
     );
     let config = toml::from_str(&raw).expect("the table deserialises");
     let t = Arc::new(ScriptTransport::new());
@@ -422,15 +423,17 @@ async fn show_failed(base_url: &str, pipeline: u64, ledger: &Path) {
     );
 }
 
-/// Two configurations may give one name to accounts on two servers: what each
-/// has on screen is protected, not only what the last of them to save has.
+/// Two configurations may give one name to accounts on two servers, and one
+/// watch id to two branches of a project: what each has on screen is protected,
+/// not only what the last of them to save has.
 #[tokio::test]
-async fn namesakes_on_two_servers_each_keep_what_they_have_on_screen() {
+async fn namesakes_each_keep_what_they_have_on_screen() {
     use bridgewatch_core::notify::LEDGER_MAX_KEYS;
     let dir = TempDir::new();
     let path = dir.file("notify-cli.json");
-    show_failed("https://gitlab.com", 5, &path).await;
-    show_failed("https://gitlab.example.com", 6, &path).await;
+    show_failed("https://gitlab.com", "main", 5, &path).await;
+    show_failed("https://gitlab.example.com", "main", 6, &path).await;
+    show_failed("https://gitlab.com", "next", 7, &path).await;
 
     let mut busy = NotifyLedger::load(&path);
     for id in 0..LEDGER_MAX_KEYS as u64 {
@@ -438,9 +441,41 @@ async fn namesakes_on_two_servers_each_keep_what_they_have_on_screen() {
     }
     busy.save(&path).expect("saves");
     let kept = NotifyLedger::load(&path);
-    for on_screen in ["5|", "6|"] {
+    for on_screen in ["5|", "6|", "7|"] {
         assert!(kept.contains_prefix(on_screen), "{on_screen} was trimmed");
     }
+}
+
+/// An older version's ledger has every record of the rows on screen and not
+/// that they are on screen. That alone is worth a save, and once saved an idle
+/// tick leaves the file alone.
+#[test]
+fn what_is_on_screen_is_saved_when_nothing_else_is_new() {
+    use support::notifications_for;
+    let dir = TempDir::new();
+    let path = dir.file("notify-cli.json");
+    let config = support::config_with(&[]);
+    let watch = &config.watches[0];
+    let view = failed_on_screen(&watch.id, 5);
+    let old = serde_json::json!({
+        "seen": ["5|blocking_failure|", "5|finished|failed"],
+        "baselined": [watch.id], "failing": [watch.id], "tokens": [],
+    });
+    std::fs::write(&path, old.to_string()).expect("write");
+
+    let mut ledger = NotifyLedger::load(&path);
+    assert!(notifications_for(watch, &view, &mut ledger).is_empty());
+    ledger.save_if_changed(&path).expect("saves");
+    let mut file = json(&path);
+    let on_screen = file["on_screen"].take();
+    let shown: Vec<_> = on_screen.as_object().expect("a map").values().collect();
+    assert_eq!(shown, [&serde_json::json!([5])]);
+    assert_eq!(file["seen"], old["seen"], "nothing else was new");
+
+    std::fs::remove_file(&path).expect("removes");
+    notifications_for(watch, &view, &mut ledger);
+    ledger.save_if_changed(&path).expect("nothing to save");
+    assert!(!path.exists(), "an idle tick wrote the file");
 }
 
 /// Saving the union cannot bring back what another process trimmed at the
