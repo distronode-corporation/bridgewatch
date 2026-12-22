@@ -237,6 +237,7 @@ check "the config file says so" until_ok 10 grep -q '^launch_at_login = true' "$
 tray click "Launch at login" >/dev/null
 check "\"Launch at login\" again removes it" until_ok 10 no_login_item
 check "the menu item is unchecked again" until_ok 10 menu_has "toggle=checkmark:0"
+check "the config file says so again" until_ok 10 grep -q '^launch_at_login = false' "$cfg"
 
 # 10. The Settings window and the setup wizard.
 tray click "Settings…" >/dev/null

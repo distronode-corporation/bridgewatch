@@ -32,6 +32,6 @@ branch_floor = 93
 reason = "Every line: CI measured 100.00% of lines (4129 of 4129) on the fourth coverage pull request (#138), and 93.98% of branches (297 of 316), rounded down."
 
 [crates.bridgewatch-app]
-floor = 81
+floor = 82
 branch_floor = 49
-reason = "On the desktop end-to-end pull request (#164): CI's coverage job, which now also runs the real app on a private display (tools/real-device/linux/e2e.sh), measured 81.30% of lines (4879 of 6001), rounded down. The branch floor is still #141's 49.38% (281 of 569): the branches job runs the tests only. What is left is listed per file in docs/coverage.md, and #143 tracks it."
+reason = "On pull request #227: CI's coverage job, which also runs the real app on a private display (tools/real-device/linux/e2e.sh), measured 82.87% of lines (4975 of 6003), rounded down. The branch floor is still #141's 49.38% (281 of 569): the branches job runs the tests only. What is left is listed per file in docs/coverage.md, and #143 tracks it."
