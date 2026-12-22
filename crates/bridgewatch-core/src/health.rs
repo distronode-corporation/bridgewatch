@@ -31,7 +31,8 @@
 //! # Said once
 //!
 //! A warning is a notification at 72 h and another at 24 h, each ONCE per
-//! credential (keyed on the account and the expiry, in the persisted ledger),
+//! credential (keyed on the account, its server and token source, and the expiry, in the
+//! persisted ledger),
 //! and a line in the popover's strip for as long as it is true.
 
 use serde::{Deserialize, Serialize};

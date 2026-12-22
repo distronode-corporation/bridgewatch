@@ -22,7 +22,9 @@ use crate::client::{AnnotationAnswer, CiClient, ClientError, ListQuery, RequestR
 use crate::config::{Config, JobsMode, ProjectRef, Provider, Role, Watch, WatchRules};
 use crate::eta::EtaHistory;
 use crate::model::{Bridge, Pipeline, PipelineDetail};
-use crate::notify::{Notification, NotifyLedger, notifications_for, token_notifications};
+use crate::notify::{
+    Notification, NotifyLedger, account_key, notifications_for, token_notifications,
+};
 use crate::status::{JobClass, Status};
 use crate::verdict::{
     DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
@@ -117,6 +119,9 @@ pub struct Poller {
     eta_path: Option<std::path::PathBuf>,
     /// Samples were learned that no save has written yet.
     eta_unsaved: bool,
+    /// What each account's token warnings are kept under, by account name
+    /// ([`crate::notify::account_key`]).
+    token_keys: BTreeMap<String, String>,
     /// What "now" is for an estimate's elapsed time. The wall clock, except
     /// in a test that has to put a pipeline a known distance into its run.
     clock: Clock,
@@ -233,6 +238,11 @@ impl Poller {
             eta: EtaHistory::default(),
             eta_path: None,
             eta_unsaved: false,
+            token_keys: config
+                .accounts
+                .iter()
+                .map(|(name, account)| (name.clone(), account_key(name, account)))
+                .collect(),
             clock: Arc::new(jiff::Timestamp::now),
             sender,
             last_any_live: false,
@@ -733,6 +743,7 @@ impl Poller {
         notifications.extend(token_notifications(
             &tokens,
             &healthy,
+            &self.token_keys,
             &mut self.ledger,
             now_secs,
         ));

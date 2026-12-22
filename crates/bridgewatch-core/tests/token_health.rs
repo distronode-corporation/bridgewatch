@@ -395,6 +395,9 @@ const GITLAB_ONE: &str = r#"
     project = 1
 "#;
 
+/// What [`GITLAB_ONE`]'s account keeps its warnings under.
+const LAB: &str = "lab|https://gitlab.com|env|TOK";
+
 /// 2026-11-20 00:00 UTC, the expiry the next tests' token states.
 const EXPIRES: i64 = 1_795_132_800;
 
@@ -444,8 +447,8 @@ async fn a_gitlab_expiry_warns_once_at_72h_and_once_at_24h() {
     assert_eq!(
         said,
         [
-            format!("lab|expiring|72|{EXPIRES}"),
-            format!("lab|expiring|24|{EXPIRES}"),
+            format!("{LAB}|expiring|72|{EXPIRES}"),
+            format!("{LAB}|expiring|24|{EXPIRES}"),
         ],
         "one notification at 72 h, one at 24 h"
     );
@@ -503,7 +506,7 @@ async fn a_token_first_seen_inside_24h_is_one_notification() {
     );
     let first = p.tick().await;
     let keys: Vec<&str> = token_notes(&first).iter().map(|n| n.key.as_str()).collect();
-    assert_eq!(keys, [format!("lab|expiring|24|{EXPIRES}").as_str()]);
+    assert_eq!(keys, [format!("{LAB}|expiring|24|{EXPIRES}").as_str()]);
     assert!(token_notes(&p.tick().await).is_empty());
 }
 
@@ -732,7 +735,7 @@ fn a_fixed_token_is_warned_about_again_and_a_new_expiry_is_a_new_warning() {
     };
     let mut ledger = NotifyLedger::default();
     let said = |h: &[TokenHealth], ok: &[String], l: &mut NotifyLedger| {
-        token_notifications(h, ok, l, 0).len()
+        token_notifications(h, ok, &BTreeMap::new(), l, 0).len()
     };
     assert_eq!(said(std::slice::from_ref(&revoked), &[], &mut ledger), 1);
     assert_eq!(said(std::slice::from_ref(&revoked), &[], &mut ledger), 0);
@@ -820,28 +823,38 @@ fn accepted_while_expiring_still_clears_refusals_and_titles_say_now() {
     };
     let mut ledger = NotifyLedger::default();
     let lab = ["lab".to_string()];
+    let none = BTreeMap::new();
     let invalid = h(HealthState::Invalid, None, None);
     assert_eq!(
-        token_notifications(std::slice::from_ref(&invalid), &[], &mut ledger, 0).len(),
+        token_notifications(std::slice::from_ref(&invalid), &[], &none, &mut ledger, 0).len(),
         1
     );
     let expiring = h(HealthState::Expiring, Some(10), Some(24));
-    let said = token_notifications(std::slice::from_ref(&expiring), &lab, &mut ledger, 10);
+    let said = token_notifications(
+        std::slice::from_ref(&expiring),
+        &lab,
+        &none,
+        &mut ledger,
+        10,
+    );
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].title, "lab: the token expires now");
     assert_eq!(
-        token_notifications(std::slice::from_ref(&invalid), &[], &mut ledger, 20).len(),
+        token_notifications(std::slice::from_ref(&invalid), &[], &none, &mut ledger, 20).len(),
         1
     );
 
     let dateless = h(HealthState::Expired, None, None);
     assert_eq!(
-        token_notifications(std::slice::from_ref(&dateless), &[], &mut ledger, 0).len(),
+        token_notifications(std::slice::from_ref(&dateless), &[], &none, &mut ledger, 0).len(),
         1
     );
-    assert_eq!(token_notifications(&[], &lab, &mut ledger, 0).len(), 0);
     assert_eq!(
-        token_notifications(&[dateless], &[], &mut ledger, 0).len(),
+        token_notifications(&[], &lab, &none, &mut ledger, 0).len(),
+        0
+    );
+    assert_eq!(
+        token_notifications(&[dateless], &[], &none, &mut ledger, 0).len(),
         1
     );
 }
@@ -886,7 +899,10 @@ async fn a_persisted_refusal_survives_a_tick_without_an_answer() {
     let offline = p.tick().await;
     assert!(token_notes(&offline).is_empty());
     let kept = std::fs::read_to_string(&ledger).unwrap();
-    assert!(kept.contains("lab|revoked"), "the key is kept: {kept}");
+    assert!(
+        kept.contains(&format!("{LAB}|revoked")),
+        "the key is kept: {kept}"
+    );
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     t.reply_with("/projects/1/pipelines", revoked());
     let again = p.tick().await;

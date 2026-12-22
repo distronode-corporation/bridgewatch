@@ -8,12 +8,15 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bridgewatch_core::client::ScriptTransport;
 use bridgewatch_core::config::edit::{Edit, EditValue};
-use bridgewatch_core::notify::NotifyLedger;
+use bridgewatch_core::notify::{NotifyKind, NotifyLedger};
 use bridgewatch_core::poll::Poller;
+use bridgewatch_core::token::{TokenError, TokenProvider};
 
 /// A directory of its own for each test, removed when dropped.
 struct TempDir(PathBuf);
@@ -125,6 +128,116 @@ async fn a_save_that_could_not_get_the_lock_is_made_on_a_later_tick() {
     drop(held);
     poller.tick().await;
     assert!(eta.exists() && ledger.exists());
+}
+
+// --- Token warnings ----------------------------------------------------------
+
+/// A credential store that has a token for every keyring entry and nothing else.
+#[derive(Clone)]
+struct Store;
+
+impl TokenProvider for Store {
+    fn keyring_get(&self, _: &str, _: &str) -> Result<String, TokenError> {
+        Ok("glpat-FIXTURE-not-a-real-token".into())
+    }
+    fn keyring_set(&self, _: &str, _: &str, _: &str) -> Result<(), TokenError> {
+        unreachable!("nothing is saved")
+    }
+    fn keyring_delete(&self, _: &str, _: &str) -> Result<(), TokenError> {
+        unreachable!("nothing is deleted")
+    }
+    fn env(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn run(&self, _: &[String]) -> Result<String, TokenError> {
+        unreachable!("no command is configured")
+    }
+}
+
+/// One launch of a configuration whose account is called `lab`: a poller, one
+/// tick whose list answers `status`, and how many token warnings it gave.
+async fn launch(account: &str, status: u16, ledger: &Path) -> usize {
+    let raw = format!(
+        "[accounts.lab]\n{account}\n[[watches]]\nid = \"w\"\naccount = \"lab\"\nproject = 1\n"
+    );
+    let config = toml::from_str(&raw).expect("the table deserialises");
+    let t = Arc::new(ScriptTransport::new());
+    let body = match status {
+        200 => "[]",
+        _ => {
+            r#"{"error":"invalid_token","error_description":"Token was revoked. You have to re-authorize from the user."}"#
+        }
+    };
+    t.reply("/projects/1/pipelines", status, body);
+    let mut poller = Poller::from_config_per_account_on(&config, &Store, t)
+        .expect("the poller builds")
+        .with_ledger(ledger.to_path_buf());
+    let tick = poller.tick().await;
+    assert!(poller.refused_accounts().is_empty());
+    tick.notifications
+        .iter()
+        .filter(|n| n.kind == NotifyKind::Token)
+        .count()
+}
+
+const ALICE: &str = r#"token = { keyring = { service = "ci", user = "alice" } }"#;
+const BOB: &str = r#"token = { keyring = { service = "ci", user = "bob" } }"#;
+const ELSEWHERE: &str = "base_url = \"https://gitlab.example.com\"\n\
+                         token = { keyring = { service = \"ci\", user = \"alice\" } }";
+
+/// #176: one account's warning does not silence another account's that has the
+/// same alias, on another server or with another credential.
+#[tokio::test]
+async fn a_warning_for_one_account_does_not_silence_its_namesake() {
+    let dir = TempDir::new();
+    let ledger = dir.file("notify-cli.json");
+    let mut said = Vec::new();
+    for account in [ALICE, BOB, ELSEWHERE, ALICE, BOB, ELSEWHERE] {
+        said.push(launch(account, 401, &ledger).await);
+    }
+    assert_eq!(said, [1, 1, 1, 0, 0, 0]);
+    let file = std::fs::read_to_string(&ledger).expect("ledger");
+    assert!(!file.contains("glpat"), "{file}");
+}
+
+/// #176, the other half: a healthy account clears its own record only.
+#[tokio::test]
+async fn a_healthy_account_does_not_clear_its_namesakes_warning() {
+    let dir = TempDir::new();
+    let ledger = dir.file("notify-cli.json");
+    assert_eq!(launch(ALICE, 401, &ledger).await, 1);
+    for healthy in [BOB, ELSEWHERE] {
+        assert_eq!(launch(healthy, 200, &ledger).await, 0);
+    }
+    assert_eq!(launch(ALICE, 401, &ledger).await, 0, "already said");
+    assert_eq!(launch(ALICE, 200, &ledger).await, 0);
+    assert_eq!(launch(ALICE, 401, &ledger).await, 1, "refused again");
+}
+
+/// Upgrading repeats no warning an older version delivered, and a refusal that
+/// is over before the first refusal after the upgrade does not silence it.
+#[tokio::test]
+async fn an_older_versions_warning_counts_once_and_is_cleared_by_a_healthy_account() {
+    let dir = TempDir::new();
+    let ledger = dir.file("notify-cli.json");
+    let old = r#"{"seen":["1|deployed|"],"baselined":["w"],"failing":[],"tokens":["lab|revoked"]}"#;
+
+    std::fs::write(&ledger, old).expect("write");
+    assert_eq!(launch(ALICE, 401, &ledger).await, 0, "said before");
+    assert_eq!(launch(ALICE, 401, &ledger).await, 0, "and still said");
+    assert_eq!(
+        launch(BOB, 401, &ledger).await,
+        1,
+        "the record was Alice's now"
+    );
+    let file = json(&ledger);
+    assert_eq!(file["seen"], serde_json::json!(["1|deployed|"]));
+    let tokens = file["tokens"].as_array().expect("tokens");
+    assert!(!tokens.contains(&"lab|revoked".into()), "{file}");
+
+    std::fs::write(&ledger, old).expect("write");
+    assert_eq!(launch(ALICE, 200, &ledger).await, 0);
+    assert_eq!(launch(ALICE, 401, &ledger).await, 1, "a new refusal");
 }
 
 // --- Two processes, one ledger -------------------------------------------------

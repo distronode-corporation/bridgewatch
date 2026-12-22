@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ClickTarget, Watch};
+use crate::config::{Account, ClickTarget, TokenSource, Watch};
 use crate::state;
 use crate::verdict::{IconState, JobView, PipelineView, WatchView};
 
@@ -105,7 +105,8 @@ pub struct NotifyLedger {
     #[serde(default)]
     pub failing: BTreeSet<String>,
     /// Token-health warnings already delivered (F3), apart from `seen` so the
-    /// pipeline-keyed trimming never drops one: `<account>|<state>|...`.
+    /// pipeline-keyed trimming never drops one: `<account key>|<state>|...`,
+    /// with [`account_key`] in front.
     #[serde(default)]
     pub tokens: BTreeSet<String>,
     /// The pipeline ids each primary watch last had on screen, which trimming
@@ -357,6 +358,22 @@ impl NotifyLedger {
             self.failing.remove(watch);
             self.dirty = true;
         }
+        was
+    }
+
+    /// Record a token warning under the account's own key, taking over the one
+    /// an older version keyed by the alias alone. Returns whether it is new.
+    fn record_token(&mut self, own: &str, alias: &str, state: &str) -> bool {
+        let said_before_upgrade = own != alias && self.forget_token(&format!("{alias}|{state}"));
+        let new = self.tokens.insert(format!("{own}|{state}"));
+        self.dirty |= new;
+        new && !said_before_upgrade
+    }
+
+    /// Drop a token warning's key. Returns whether it was there.
+    fn forget_token(&mut self, key: &str) -> bool {
+        let was = self.tokens.remove(key);
+        self.dirty |= was;
         was
     }
 }
@@ -831,42 +848,79 @@ pub fn batch(notifications: Vec<Notification>) -> Vec<Notification> {
     }]
 }
 
+/// What an account's token warnings are kept under:
+/// `<alias>|<server>|<token source>`.
+///
+/// The ledger is shared by every configuration, and two of them may each have
+/// a `gitlab` account on another server or with another token. Who the token
+/// belongs to is not asked: that costs a request, and a refused token cannot
+/// answer it.
+///
+/// ⛔ The source is WHERE the token comes from (a variable's name, a credential
+/// store entry's), never the token or anything derived from it. A `command` is
+/// its program alone, because an argument can hold a token
+/// (`["sh", "-c", "echo glpat-..."]`): two accounts with the same alias and
+/// server that run one program with different arguments share a key.
+pub fn account_key(alias: &str, account: &Account) -> String {
+    let server = state::server(&account.base_url);
+    let source: Vec<&str> = match &account.token {
+        TokenSource::Keyring { service, user } => vec!["keyring", service, user],
+        TokenSource::Env(name) => vec!["env", name],
+        TokenSource::Command(argv) => {
+            let program = argv.first().map(String::as_str).unwrap_or_default();
+            vec!["command", program]
+        }
+        // Both are stored per alias, and bound to the server.
+        TokenSource::Own(_) => vec!["own"],
+        TokenSource::Oauth(_) => vec!["oauth"],
+    };
+    state::key(&[&[alias, &server], source.as_slice()].concat())
+}
+
 /// The token-health notifications of one tick: each warning ONCE.
 ///
 /// `health` is every account with something to say at `now` (Unix seconds,
 /// the clock [`crate::health::assess`] read); `healthy` the accounts whose
 /// credential an answer accepted this tick, whether or not an expiry still
 /// warns: their "revoked", "invalid" and dateless "expired" records are
-/// forgotten, so a later refusal is said again.
+/// forgotten, so a later refusal is said again. `keys` is each account's
+/// [`account_key`] by alias; an account missing from it is keyed by its alias.
 ///
 /// The keys (in [`NotifyLedger::tokens`]):
 ///
-/// - `expiring`: `<account>|expiring|<hours>|<expires_at>`, at 72 and 24 h. A
-///   credential first seen inside 24 h records the 72 h key unsaid, so it is
+/// - `expiring`: `<account key>|expiring|<hours>|<expires_at>`, at 72 and 24 h.
+///   A credential first seen inside 24 h records the 72 h key unsaid, so it is
 ///   one warning, not two at once.
-/// - `expired`: `<account>|expired|<expires_at or ->`, and both warnings'
+/// - `expired`: `<account key>|expired|<expires_at or ->`, and both warnings'
 ///   keys unsaid.
-/// - `revoked` and `invalid`: `<account>|revoked`, `<account>|invalid`.
+/// - `revoked` and `invalid`: `<account key>|revoked`, `<account key>|invalid`.
 ///
 /// A new expiry (a token replaced) is a new key, and warns again.
+///
+/// ⚠️ An older version wrote the alias alone in front. Such a key counts as
+/// said for the first account of that alias to reach it, and becomes that
+/// account's own, so upgrading does not repeat a warning. A healthy account
+/// clears it with its own: whose it was is not known, and a warning said
+/// twice is better than one never said.
 pub fn token_notifications(
     health: &[crate::health::TokenHealth],
     healthy: &[String],
+    keys: &BTreeMap<String, String>,
     ledger: &mut NotifyLedger,
     now: i64,
 ) -> Vec<Notification> {
     use crate::health::{ExpiryOf, HealthState, WARN_HOURS};
+    let key_of = |account: &String| keys.get(account).unwrap_or(account).clone();
     for account in healthy {
         // `expired|-` too: an expiry nobody stated is no date to key on, so
         // a later one would be silenced by this one (cubic, #66).
-        for key in [
-            format!("{account}|{}", HealthState::Revoked.as_str()),
-            format!("{account}|{}", HealthState::Invalid.as_str()),
-            format!("{account}|{}|-", HealthState::Expired.as_str()),
+        for state in [
+            HealthState::Revoked.as_str().to_string(),
+            HealthState::Invalid.as_str().to_string(),
+            format!("{}|-", HealthState::Expired.as_str()),
         ] {
-            if ledger.tokens.remove(&key) {
-                ledger.dirty = true;
-            }
+            ledger.forget_token(&format!("{}|{state}", key_of(account)));
+            ledger.forget_token(&format!("{account}|{state}"));
         }
     }
     let mut out = Vec::new();
@@ -875,8 +929,8 @@ pub fn token_notifications(
             .expires_at
             .map(|a| a.to_string())
             .unwrap_or_else(|| "-".into());
-        let warning = |hours: u32| format!("{}|expiring|{hours}|{at}", h.account);
-        let (key, unsaid): (String, Vec<String>) = match h.state {
+        let warning = |hours: u32| format!("expiring|{hours}|{at}");
+        let (said, unsaid): (String, Vec<String>) = match h.state {
             HealthState::Expiring => {
                 let hours = h.warn_hours.unwrap_or(WARN_HOURS[0]);
                 let wider = WARN_HOURS
@@ -887,22 +941,21 @@ pub fn token_notifications(
                 (warning(hours), wider)
             }
             HealthState::Expired => (
-                format!("{}|expired|{at}", h.account),
+                format!("expired|{at}"),
                 WARN_HOURS.iter().map(|w| warning(*w)).collect(),
             ),
             HealthState::Revoked | HealthState::Invalid => {
-                (format!("{}|{}", h.account, h.state.as_str()), Vec::new())
+                (h.state.as_str().to_string(), Vec::new())
             }
         };
-        for k in unsaid {
-            if ledger.tokens.insert(k) {
-                ledger.dirty = true;
-            }
+        let own = key_of(&h.account);
+        for state in unsaid {
+            ledger.record_token(&own, &h.account, &state);
         }
-        if !ledger.tokens.insert(key.clone()) {
+        if !ledger.record_token(&own, &h.account, &said) {
             continue;
         }
-        ledger.dirty = true;
+        let key = format!("{own}|{said}");
         let what = match h.of {
             ExpiryOf::Token => "token",
             ExpiryOf::SignIn => "sign-in",
@@ -939,6 +992,31 @@ pub fn token_notifications(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// Each source names where the token is, and a command's arguments, which
+    /// can be the token itself, are left out.
+    #[test]
+    fn an_account_key_names_the_server_and_the_source_and_holds_no_token() {
+        let key = |token: &str| {
+            let raw = format!("base_url = \"https://u:glpat-x@ci.example/\"\ntoken = {token}");
+            account_key("lab", &toml::from_str(&raw).expect("deserialises"))
+        };
+        for (token, source) in [
+            (r#"{ env = "TOK" }"#, "env|TOK"),
+            (
+                r#"{ keyring = { service = "s", user = "u" } }"#,
+                "keyring|s|u",
+            ),
+            (
+                r#"{ command = ["sh", "-c", "echo glpat-x"] }"#,
+                "command|sh",
+            ),
+            (r#"{ own = true }"#, "own"),
+            (r#"{ oauth = true }"#, "oauth"),
+        ] {
+            assert_eq!(key(token), format!("lab|https://ci.example|{source}"));
+        }
+    }
 
     /// Two `watch` processes save the ledger they share at once: the second
     /// arrives between the first's read and its write.

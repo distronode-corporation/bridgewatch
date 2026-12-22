@@ -60,6 +60,20 @@ What has been said is kept in the state directory, so a restart does not say it 
 `notify.json` for the app and `notify-cli.json` for the CLI's `watch`. A save holds a lock
 on `<name>.lock` beside the file and keeps what other processes wrote to it.
 
-An older version (2.3.0 or before) takes no lock and writes its own copy of the ledger
-over the file, so what a newer one running beside it recorded since is lost and can be said
-again after a restart. Restart every `watch`, and the app, after upgrading.
+A token or sign-in warning is remembered under the account's name, its server and where
+its token comes from (the environment variable's name, the credential store entry's
+service and user, the program a `command` runs), never the token. So two configurations
+that each have an account called `gitlab`, on different servers or with different token
+sources, are warned about separately. A `command`'s arguments are left out, because they
+can hold a token: two accounts with the same name and server that run the same program
+with different arguments count as one.
+
+After an upgrade from 2.3.0 or older, whose ledgers name the account alone, a warning
+already given is not repeated, and the rest of the ledger is used as it is. Where two
+configurations did share an account name, the first of them to have that warning takes the
+old record, so its own warning can be missed once in the notifications; the popover still
+shows it. An older version that reads the newer ledger ignores the newer records and may
+repeat a token warning once. An older version still running beside a newer one is worse: it
+takes no lock and writes its own copy of the ledger over the file, so what the newer one
+recorded since is lost and can be said again after a restart. Restart every `watch`, and
+the app, after upgrading.
