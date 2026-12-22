@@ -1349,6 +1349,9 @@ fn deployed_in_a_grandchild(
 fn a_failure_in_the_lane_of_a_grandchilds_marker_is_not_a_sibling_failure() {
     let at = |time: &str| Some(format!("2026-09-17T{time}:00Z"));
     let build = |time: &str| job_json(20, "build:mirror", "failed", at(time).as_deref());
+    let mut marker_lane_failed = deployed_in_a_grandchild(vec![], vec![], serde_json::json!({}));
+    marker_lane_failed["child_bridges"]["2"][0] =
+        bridge_json(200, "trigger:deploy", "failed", Some((3, "failed")));
     // (what broke, the detail, deploy_failures, post_deploy_failures)
     let cases = [
         (
@@ -1407,6 +1410,12 @@ fn a_failure_in_the_lane_of_a_grandchilds_marker_is_not_a_sibling_failure() {
             "the lane itself, with no job to name",
             deployed_in_a_grandchild(vec![], vec![], serde_json::json!({})),
             vec!["trigger:app"],
+            vec![],
+        ),
+        (
+            "the marker's own pipeline, with no job to name",
+            marker_lane_failed,
+            vec!["trigger:deploy"],
             vec![],
         ),
     ];
