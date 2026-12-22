@@ -1135,7 +1135,9 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
     );
     assert_eq!(error("lost").as_deref(), Some("unknown account \"ghost\""));
     assert_eq!(
-        poller.eta_history().samples("https://gitlab.com|1|dep"),
+        poller
+            .eta_history()
+            .samples("gitlab|https://gitlab.com|1|dep"),
         [600]
     );
     assert!(
@@ -1331,7 +1333,7 @@ async fn a_fallback_view_naming_an_evicted_marked_row_is_skipped_when_learning()
     assert!(
         poller
             .eta_history()
-            .samples("https://gitlab.com|1|dep")
+            .samples("gitlab|https://gitlab.com|1|dep")
             .is_empty()
     );
 }

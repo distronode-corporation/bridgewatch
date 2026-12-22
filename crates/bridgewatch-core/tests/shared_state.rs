@@ -58,12 +58,16 @@ fn deployed_on(base_url: &str) -> Poller {
 }
 
 /// #175: the same watch id and the same pipeline id on two servers are two
-/// measurements, not one.
+/// measurements, not one, also when the two share a host and differ by path.
 #[tokio::test]
 async fn two_configurations_with_one_watch_id_keep_their_deploy_times_apart() {
     let dir = TempDir::new();
     let eta = dir.file("eta.json");
-    for server in ["https://gitlab.com", "https://gitlab.example.com"] {
+    for server in [
+        "https://gitlab.com",
+        "https://gitlab.example.com",
+        "https://gitlab.example.com/ci",
+    ] {
         let mut poller = deployed_on(server).with_eta_history(eta.clone());
         poller.tick().await;
     }
@@ -75,8 +79,9 @@ async fn two_configurations_with_one_watch_id_keep_their_deploy_times_apart() {
     assert_eq!(
         kept,
         [
-            ("https://gitlab.com|12345678|main-push", 1),
-            ("https://gitlab.example.com|12345678|main-push", 1),
+            ("gitlab|https://gitlab.com|12345678|main-push", 1),
+            ("gitlab|https://gitlab.example.com/ci|12345678|main-push", 1),
+            ("gitlab|https://gitlab.example.com|12345678|main-push", 1),
         ]
     );
 }
@@ -99,7 +104,7 @@ async fn an_older_versions_samples_are_kept_in_the_file_and_not_mixed_in() {
     poller.tick().await;
     let after = json(&eta);
     assert_eq!(after["watches"]["main-push"], old);
-    let ours = &after["watches"]["https://gitlab.com|12345678|main-push"];
+    let ours = &after["watches"]["gitlab|https://gitlab.com|12345678|main-push"];
     assert_eq!(ours.as_array().map(Vec::len), Some(1), "{after}");
 }
 
@@ -128,6 +133,27 @@ async fn a_save_that_could_not_get_the_lock_is_made_on_a_later_tick() {
     drop(held);
     poller.tick().await;
     assert!(eta.exists() && ledger.exists());
+}
+
+/// A one-shot command has no later tick: what its tick could not save is saved
+/// before it exits.
+#[tokio::test]
+async fn what_the_last_tick_could_not_save_is_saved_without_another() {
+    let dir = TempDir::new();
+    let eta = dir.file("eta.json");
+    let held = std::fs::File::create(dir.file("eta.json.lock")).expect("lock file");
+    held.lock().expect("locks");
+    let mut poller = deployed_on("https://gitlab.com").with_eta_history(eta.clone());
+    poller.tick().await;
+    assert!(!eta.exists());
+
+    drop(held);
+    poller.save_pending();
+    assert_eq!(json(&eta)["watches"].as_object().map(|w| w.len()), Some(1));
+    // With nothing left to save it leaves the file alone.
+    std::fs::remove_file(&eta).expect("removes");
+    poller.save_pending();
+    assert!(!eta.exists());
 }
 
 // --- Token warnings ----------------------------------------------------------
@@ -311,4 +337,86 @@ fn a_merged_ledger_stays_under_the_cap() {
     assert_eq!(kept.seen.len(), LEDGER_MAX_KEYS);
     assert!(kept.contains(&format!("{}|deployed|", max + 1)));
     assert!(!kept.contains(&format!("{max}|deployed|")));
+}
+
+/// A watch showing one failed pipeline.
+fn failed_on_screen(watch: &str, pipeline: u64) -> bridgewatch_core::verdict::WatchView {
+    serde_json::from_value(serde_json::json!({
+        "id": watch, "role": "primary", "icon_state": null, "error": null,
+        "rows": [{
+            "id": pipeline, "iid": 1, "sha": "4cfaced9d33af808", "sha7": "4cfaced",
+            "ref": "main", "source": "push", "status": "failed", "web_url": null,
+            "state": "failed", "deploy": "absent", "deploy_marker": null,
+            "deploy_failures": [], "failures": ["lint"], "warnings": [], "gates": [],
+            "post_deploy_failures": [], "sibling_failures": [], "bridges": [],
+            "parent_jobs": [], "updated_at": null, "created_at": null, "live": false,
+        }],
+    }))
+    .expect("the view decodes")
+}
+
+/// A quiet watch's pipeline can have the smallest id in the file. While its
+/// process has it on screen, another process's full ledger must not trim it, or
+/// the next start announces it again.
+#[test]
+fn a_save_keeps_what_another_process_has_on_screen() {
+    use bridgewatch_core::notify::{LEDGER_MAX_KEYS, notifications_for};
+    let dir = TempDir::new();
+    let path = dir.file("notify-cli.json");
+    let mut busy = NotifyLedger::load(&path);
+
+    let config = support::config_with(&[]);
+    let watch = &config.watches[0];
+    let mut view = failed_on_screen(&watch.id, 5);
+    let mut quiet = NotifyLedger::load(&path);
+    quiet.baseline(&watch.id);
+    assert_eq!(notifications_for(watch, &view, &mut quiet).len(), 1);
+    quiet.save(&path).expect("saves");
+
+    for id in 0..LEDGER_MAX_KEYS as u64 {
+        busy.record(format!("{}|deployed|", 1000 + id));
+    }
+    busy.save(&path).expect("saves");
+
+    let mut restarted = NotifyLedger::load(&path);
+    assert!(notifications_for(watch, &view, &mut restarted).is_empty());
+
+    // Off screen it is trimmed as any other.
+    view.rows.clear();
+    notifications_for(watch, &view, &mut restarted);
+    restarted.record("9000|deployed|".into());
+    restarted.save(&path).expect("saves");
+    busy.record("9001|deployed|".into());
+    busy.save(&path).expect("saves");
+    let kept = NotifyLedger::load(&path);
+    assert_eq!(kept.seen.len(), LEDGER_MAX_KEYS);
+    assert!(!kept.seen.iter().any(|k| k.starts_with("5|")));
+}
+
+/// Saving the union cannot bring back what another process trimmed at the
+/// expense of something newer: what was trimmed is the oldest of the union too.
+#[test]
+fn a_process_with_old_keys_does_not_push_newer_ones_out() {
+    use bridgewatch_core::notify::LEDGER_MAX_KEYS;
+    let dir = TempDir::new();
+    let path = dir.file("notify-cli.json");
+    let max = LEDGER_MAX_KEYS as u64;
+    let mut full = NotifyLedger::default();
+    for id in 1..=max {
+        full.record(format!("{id}|deployed|"));
+    }
+    full.save(&path).expect("saves");
+    let mut stale = NotifyLedger::load(&path);
+    for id in max + 1..=max + 10 {
+        full.record(format!("{id}|deployed|"));
+    }
+    full.save(&path).expect("saves");
+    stale.record(format!("{}|deployed|", max + 11));
+    stale.save(&path).expect("saves");
+
+    let kept = NotifyLedger::load(&path).seen;
+    assert_eq!(kept.len(), LEDGER_MAX_KEYS);
+    for id in 1..=max + 11 {
+        assert_eq!(kept.contains(&format!("{id}|deployed|")), id > 11, "{id}");
+    }
 }

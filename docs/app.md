@@ -150,19 +150,23 @@ API requests: it is learned from pipelines the watch has already fetched.
   default `~/.local/state/bridgewatch`). The app and every CLI process share it; each
   re-reads it and merges before writing, holding a lock on `eta.json.lock` beside it so
   that two saves at once lose nothing, and writes to a temporary file that is renamed over
-  it. A save that cannot get the lock within a second is made on a later poll instead. A
-  corrupt file costs its samples and one warning, never a poll. `check --fixture` and
-  `watch --fixture` learn in memory only.
-- **Keyed by the server, the project and the watch's `id`**, so two configurations that
+  it. While another process holds the lock, polling goes on and the save is made on a later
+  poll; a command that is about to exit waits up to a second for it instead. On a file
+  system that cannot lock files (some network mounts) saves are made without a lock, and
+  two in the same few milliseconds can lose a sample. A corrupt file costs its samples and
+  one warning, never a poll. `check --fixture` and `watch --fixture` learn in memory only.
+- **Keyed by the forge, the server, the project and the watch's `id`**, so two configurations that
   each have a `main-push` on another project do not share an estimate. Renaming a watch,
-  or pointing it at another project, starts its history again; so does writing a numeric
-  `project` as a path. Two servers under one host and port (`https://host/a` and
-  `https://host/b`) count as one.
+  or pointing it at another project, starts its history again; so does replacing a
+  numeric `project` with its `group/name` path. Two servers on one host
+  (`https://host/a` and `https://host/b`) are two.
 - **After an upgrade from 2.3.0 or older the history starts again.** Those versions kept
   samples under the `id` alone, which does not say which project they measured. They stay
   in the file and are not used: an estimate is back after 3 deploys, counting the ones
   still in the watch's rows. An older version that reads the newer file finds its own
-  samples and leaves the newer ones alone.
+  samples and keeps the newer ones, but it takes no lock: running beside a newer version it
+  can overwrite a sample saved at the same moment. Restart the app and every `watch` after
+  upgrading.
 
 `eta = false` on a watch turns all of it off: nothing is recorded and nothing is shown.
 In `check --json` and `watch --json` a running row with an estimate carries

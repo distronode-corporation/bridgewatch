@@ -349,12 +349,17 @@ Rules the shell can rely on:
   other is the deploy-time history, `eta.json` beside it). A corrupt one costs
   one repeated notification, never a crash. It is rewritten only on a tick that
   recorded something.
-- Every save of either file is a read, merge and write under a lock on
+- A save of either file is a read, merge and write under a lock on
   `<file>.lock` beside it, so two processes on one file keep each other's
-  records. A save that finds the lock held for a second returns `WouldBlock`
-  and writes nothing; the poller makes it on a later tick.
+  records. A file system that cannot lock is saved to without one, and there
+  two saves in the same few milliseconds can lose a record.
+- A save that finds the lock held for a second returns `WouldBlock` and writes
+  nothing. A tick waits 50 ms at most and leaves the save to a later one, so a
+  program that stops polling calls `Poller::save_pending` before it exits, as
+  `check`, `wait` and `watch` do.
 - The ledger keeps about 2000 keys and trims the oldest pipeline ids first, but
-  never a key of a pipeline some watch still has on screen, so a quiet project
+  never a key of a pipeline some watch, of this process or another, still has
+  on screen, so a quiet project
   watched beside a busy one is not announced again on every tick.
 - A notification whose template fails to render is not recorded, so it is
   retried every tick until the template is fixed. It is logged at `warn` the

@@ -2018,6 +2018,50 @@ fn against(config: &Path, dir: &TempDir) -> Command {
     cmd
 }
 
+/// `check` and `wait` poll once and exit, so a deploy time their one tick could
+/// not save, because another process was saving, is saved before they do.
+#[test]
+fn a_one_shot_command_saves_its_deploy_time_once_the_file_is_free() {
+    use std::io::BufRead as _;
+    let sha = "4cfaced9f2ed6cdfbf5e64d9dcfde0a0d0b2a1c3";
+    let pipeline = format!(
+        r#"{{"id":9,"status":"success","ref":"main","sha":"{sha}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}"#
+    );
+    let job = r#"[{"id":1,"name":"ship","stage":"deploy","status":"success","allow_failure":false,"finished_at":"2026-01-05T10:10:00Z","web_url":"http://x/1"}]"#;
+    let (base, _) = routed(vec![
+        ("/pipelines/9/jobs", vec![ok(job)]),
+        ("/pipelines/9/bridges", vec![ok("[]")]),
+        ("/pipelines/9", vec![ok(&pipeline)]),
+        ("/pipelines", vec![ok(&format!("[{pipeline}]"))]),
+    ]);
+    for args in [vec!["check"], vec!["wait", "--sha", sha]] {
+        let dir = TempDir::new("one-shot-eta");
+        let config = loopback_config(&dir, &base, "deploy_markers = [\"ship\"]\n");
+        let state = match cfg!(target_os = "macos") {
+            true => dir.0.join("Library/Application Support/bridgewatch"),
+            false => dir.0.join("bridgewatch"),
+        };
+        std::fs::create_dir_all(&state).expect("state directory");
+        let held = std::fs::File::create(state.join("eta.json.lock")).expect("lock file");
+        held.lock().expect("locks");
+        let mut child = against(&config, &dir)
+            .args(&args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawns");
+        // The verdict is printed after the tick and before the last save.
+        let mut said = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().expect("piped"))
+            .read_line(&mut said)
+            .expect("the verdict");
+        assert!(!state.join("eta.json").exists(), "the tick saved: {said}");
+        drop(held);
+        assert_eq!(child.wait().expect("exits").code(), Some(0), "{args:?}");
+        let saved = std::fs::read_to_string(state.join("eta.json")).expect("eta.json");
+        assert!(saved.contains(r#""secs":600"#), "{args:?}: {saved}");
+    }
+}
+
 #[test]
 fn log_prints_the_tail_and_says_when_it_is_long_empty_or_unreadable() {
     let (base, _) = routed(vec![(

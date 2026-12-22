@@ -58,7 +58,13 @@ Which desktops report a click on a notification (`tauri-plugin-notification` 2.8
 
 What has been said is kept in the state directory, so a restart does not say it again:
 `notify.json` for the app and `notify-cli.json` for the CLI's `watch`. A save holds a lock
-on `<name>.lock` beside the file and keeps what other processes wrote to it.
+on `<name>.lock` beside the file and keeps what other processes wrote to it. On a file
+system that cannot lock files (some network mounts) it saves without the lock, and two
+saves in the same few milliseconds can lose a record, which can be said again after a
+restart.
+
+The ledger keeps about 2000 records and drops those of the oldest pipelines first, but none
+of a pipeline that a primary watch of any process last had on screen.
 
 A token or sign-in warning is remembered under the account's name, its server and where
 its token comes from (the environment variable's name, the credential store entry's

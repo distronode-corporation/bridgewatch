@@ -25,6 +25,7 @@ use crate::model::{Bridge, Pipeline, PipelineDetail};
 use crate::notify::{
     Notification, NotifyLedger, account_key, notifications_for, token_notifications,
 };
+use crate::state;
 use crate::status::{JobClass, Status};
 use crate::verdict::{
     DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
@@ -483,6 +484,36 @@ impl Poller {
         self
     }
 
+    /// Save what no tick could, because another process held the lock: for a
+    /// program that polls no more and is about to exit. Does nothing when
+    /// everything is saved, and waits up to a second per file otherwise.
+    pub fn save_pending(&mut self) {
+        self.save_state(state::LOCK_WAIT);
+    }
+
+    /// Write what the ledger and the history learned, waiting at most `wait`
+    /// for each file's lock. What could not be saved is kept for the next call:
+    /// a restart would lose it.
+    fn save_state(&mut self, wait: std::time::Duration) {
+        // Only when something was recorded: an idle tick leaves the file alone.
+        if let Some(path) = &self.ledger_path
+            && let Err(e) = self.ledger.save_if_changed_within(path, wait)
+        {
+            tracing::warn!(error = %e, "could not persist the notification ledger");
+        }
+        // Only when a sample arrived, which is once per deployed pipeline, so
+        // a `check` against a settled estate reads the file once and writes
+        // nothing.
+        if self.eta_unsaved
+            && let Some(path) = &self.eta_path
+        {
+            match self.eta.save_merged_within(path, wait) {
+                Ok(()) => self.eta_unsaved = false,
+                Err(e) => tracing::warn!(error = %e, "could not persist the deploy-time history"),
+            }
+        }
+    }
+
     /// Read the time from `clock` rather than the wall. Only an estimate's
     /// elapsed time reads it.
     pub fn with_clock(
@@ -748,24 +779,7 @@ impl Poller {
             now_secs,
         ));
 
-        // Only when something was recorded: an idle tick leaves the file alone.
-        if let Some(path) = &self.ledger_path
-            && let Err(e) = self.ledger.save_if_changed(path)
-        {
-            tracing::warn!(error = %e, "could not persist the notification ledger");
-        }
-        // Only when a sample arrived, which is once per deployed pipeline, so
-        // a `check` against a settled estate reads the file once and writes
-        // nothing. A save that failed is tried again on every tick until one
-        // works, or a restart would lose the sample.
-        if self.eta_unsaved
-            && let Some(path) = &self.eta_path
-        {
-            match self.eta.save_merged(path) {
-                Ok(()) => self.eta_unsaved = false,
-                Err(e) => tracing::warn!(error = %e, "could not persist the deploy-time history"),
-            }
-        }
+        self.save_state(state::TICK_WAIT);
 
         let snapshot = Snapshot {
             icon_state: Snapshot::icon_from_watches(&views),
