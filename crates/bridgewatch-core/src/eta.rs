@@ -134,16 +134,19 @@ pub fn is_running(row: &PipelineView, has_markers: bool) -> bool {
     }
 }
 
-/// The key a watch's samples are kept under, and its rows on screen in the
-/// notification ledger: `<provider>|<server>|<project>|<watch id>`.
+/// The key a watch's samples are kept under:
+/// `<provider>|<server>|<project>|<watch id>`.
 ///
 /// Provider and server are the account's, so the account's alias and its token
 /// do not matter: two accounts that see the same project see the same deploys.
 ///
 /// ⚠️ An older version keyed by the id alone. A key of its is never read here
 /// (nothing says which project it measured, and two may be mixed in it) and
-/// never removed, so that version still finds it. Neither shape can be taken
-/// for the other: this one starts with a provider and a server.
+/// never removed, so that version still finds it. The two shapes share one map
+/// because that version writes back what it knows and drops the rest: samples
+/// in a field of their own would be gone after its first save. An id spelled
+/// exactly like a key of this shape would be read as one, which no id is by
+/// accident.
 pub fn watch_key(account: &Account, watch: &Watch) -> String {
     state::key(&[
         account.provider.as_str(),

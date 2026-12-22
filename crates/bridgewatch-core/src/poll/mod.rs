@@ -23,7 +23,7 @@ use crate::config::{Config, JobsMode, ProjectRef, Provider, Role, Watch, WatchRu
 use crate::eta::EtaHistory;
 use crate::model::{Bridge, Pipeline, PipelineDetail};
 use crate::notify::{
-    Notification, NotifyLedger, account_key, notifications_for, token_notifications,
+    Notification, NotifyLedger, account_key, notifications_for, screen_key, token_notifications,
 };
 use crate::state;
 use crate::status::{JobClass, Status};
@@ -90,8 +90,11 @@ struct WatchState {
     /// over a single dropped connection, while the cache still holds every
     /// detail the last tick built — an answer that is both wrong and available.
     last_view: Option<WatchView>,
-    /// What the state files know this watch by ([`crate::eta::watch_key`]).
+    /// What the deploy-time history knows this watch by
+    /// ([`crate::eta::watch_key`]).
     key: String,
+    /// What the ledger keeps its rows on screen under ([`screen_key`]).
+    screen_key: String,
     /// Commit titles by sha, for the rows on screen ([`fill_titles`]): `None`
     /// is a commit known to have no title to show. Trimmed to this tick's rows.
     titles: HashMap<String, Option<String>>,
@@ -176,7 +179,9 @@ impl Poller {
         ring: RequestRing,
     ) -> Result<Self, crate::config::ConfigError> {
         let mut watches = Vec::new();
+        let unknown = crate::config::Account::default();
         for watch in &config.watches {
+            let account = config.accounts.get(&watch.account).unwrap_or(&unknown);
             watches.push(WatchState {
                 rules: WatchRules::compile(watch)?,
                 policy: PollPolicy::new(
@@ -200,13 +205,8 @@ impl Poller {
                 not_found_hint: config.accounts.get(&watch.account).and_then(|a| {
                     crate::oauth::not_found_hint(a, &crate::oauth::BuiltinClients::shipped())
                 }),
-                key: crate::eta::watch_key(
-                    config
-                        .accounts
-                        .get(&watch.account)
-                        .unwrap_or(&crate::config::Account::default()),
-                    watch,
-                ),
+                key: crate::eta::watch_key(account, watch),
+                screen_key: screen_key(account, watch),
                 watch: watch.clone(),
                 cache: PipelineCache::new(),
                 last_bridges: HashMap::new(),
@@ -743,7 +743,7 @@ impl Poller {
                     log_transition(&state.watch.id, state.last_view.as_ref(), &view);
                     notifications.extend(notifications_for(
                         &state.watch,
-                        &state.key,
+                        &state.screen_key,
                         &view,
                         &mut self.ledger,
                     ));
