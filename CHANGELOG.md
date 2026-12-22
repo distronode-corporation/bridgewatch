@@ -130,6 +130,18 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   or shrank, and on Linux it was placed for that old height, which could leave its footer
   below the screen. It is now sized as its content changes, hidden or not, and placed for
   that size. The first open after a launch can still settle by a line or two (#119).
+- **The setup wizard starts over once it is finished or skipped.** It reopened on the last
+  run's Review step, with that run's answers. It now opens on step 1, filled in from the
+  file as it is, and nothing typed in the last run is kept; one closed part way still keeps
+  its place (#199).
+- **The setup wizard's buttons stay on screen.** On a step taller than the window, the mouse
+  wheel could scroll the whole page, the Back and Next row included, rather than the step
+  (#199).
+- **Settings describes the stored token as it is now.** The line under an account's token
+  could say "Stored for" a server about an entry not tied to any yet, because it was read
+  when the app started. It is read again whenever the window is focused (#199).
+- **An old error no longer sits under the next question.** In Settings and the setup wizard,
+  what the last action failed with goes when another one is asked for (#199).
 
 ## [2.3.0] - 2026-12-18
 

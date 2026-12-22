@@ -173,6 +173,17 @@ describe("TokenField, switching variant", () => {
 });
 
 describe("TokenField, the command source", () => {
+  it("drops the last answer when another source is used, so it is not read as that one's (#199)", () => {
+    const h = render("work", { own: true });
+    h.pick("command");
+    h.apply();
+    expect(host.querySelector(".message")?.textContent).toBe("A command source needs a program to run.");
+    h.type("pass gitlab", "pass gitlab/pat");
+    h.apply();
+    expect(h.edits).toHaveLength(1);
+    expect(host.querySelector(".message")).toBe(null);
+  });
+
   it("writes the command edit and leaves the question to the shell", () => {
     // Lo13: the confirmation moved into Rust, which answers the write with a
     // request and writes nothing until it comes back. A second question here
@@ -741,6 +752,26 @@ describe("TokenField, the server an own token is stored for", () => {
       await settle();
     }
     expect(h.ownStatus).toHaveBeenCalledTimes(1);
+  });
+
+  // ⛔ Settings is mounted, hidden, for the life of the app. An entry the poller
+  // bound, or one written from outside, since the last read left "Stored for X"
+  // on screen for an entry that was tied to nothing (#199).
+  it("reads again when the window is focused, so a changed entry is not described as it was (#199)", async () => {
+    const h = renderOwn([{ kind: "bound", origin: "https://gitlab.example.com" }, { kind: "legacy" }]);
+    await settle();
+    expect(line()?.textContent).toBe("Stored for https://gitlab.example.com.");
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(h.ownStatus).toHaveBeenCalledTimes(2);
+    expect(line()?.textContent).toMatch(/^A token saved by bridgewatch 1\.x is stored\. It is tied to .* the first time it is used/);
+
+    // Not while another source is chosen: nothing on screen describes the entry then.
+    host.querySelector<HTMLInputElement>('input[value="env"]')!.click();
+    flushSync();
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(h.ownStatus).toHaveBeenCalledTimes(2);
   });
 
   it("does not read an account no watch polls, and says why", async () => {

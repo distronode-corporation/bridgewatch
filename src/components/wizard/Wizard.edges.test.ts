@@ -807,3 +807,27 @@ describe("availability answers out of order", () => {
     expect(q<HTMLInputElement>('input[name="token-mode"][value="oauth"]')?.checked).toBe(true);
   });
 });
+
+describe("an error once something else is asked (#199)", () => {
+  it("is gone when a question opens: the failed test's, and the failed skip's", async () => {
+    const api = fakeApi({
+      testConnection: vi.fn<Api["testConnection"]>().mockRejectedValueOnce("no such host").mockResolvedValue({ confirm: CONFIRM } as NeedsConfirm),
+      skip: vi.fn(() => Promise.reject(new Error("the shell did not answer"))),
+    });
+    await start(api);
+    await click('input[name="token-mode"][value="paste"]');
+    const secret = q<HTMLInputElement>("#wizard-secret")!;
+    secret.value = "glpat-x";
+    secret.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    await click('[data-action="test-connection"]');
+    await click('[data-action="skip"]');
+    expect(host.textContent).toContain("no such host");
+    expect(host.textContent).toContain("the shell did not answer");
+
+    await click('[data-action="test-connection"]');
+    expect(confirmDialog()).not.toBeNull();
+    expect(host.textContent).not.toContain("no such host");
+    expect(host.textContent).not.toContain("the shell did not answer");
+  });
+});
