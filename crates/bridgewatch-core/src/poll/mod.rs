@@ -113,6 +113,8 @@ pub struct Poller {
     /// of [`Poller::tick`], so the GUI and `bridgewatch check` both learn.
     eta: EtaHistory,
     eta_path: Option<std::path::PathBuf>,
+    /// Samples were learned that no save has written yet.
+    eta_unsaved: bool,
     /// What "now" is for an estimate's elapsed time. The wall clock, except
     /// in a test that has to put a pipeline a known distance into its run.
     clock: Clock,
@@ -221,6 +223,7 @@ impl Poller {
             ledger_path: None,
             eta: EtaHistory::default(),
             eta_path: None,
+            eta_unsaved: false,
             clock: Arc::new(jiff::Timestamp::now),
             sender,
             last_any_live: false,
@@ -626,7 +629,6 @@ impl Poller {
         // One clock for the whole apply phase, so two rows of one tick cannot
         // disagree about what time it is.
         let now = (self.clock)();
-        let mut learned = false;
 
         for (state, turn) in self.watches.iter_mut().zip(turns) {
             match turn {
@@ -681,7 +683,7 @@ impl Poller {
                     // watch's state. Learning before annotating is what lets
                     // the tick that records the third sample show the first
                     // estimate.
-                    learned |= learn_eta(&mut self.eta, state, &view);
+                    self.eta_unsaved |= learn_eta(&mut self.eta, state, &view);
                     annotate_eta(&self.eta, state, &mut view, now);
                     if let Some(e) = &view.error {
                         errors.push(format!("{}: {e}", state.watch.id));
@@ -734,12 +736,15 @@ impl Poller {
         }
         // Only when a sample arrived, which is once per deployed pipeline, so
         // a `check` against a settled estate reads the file once and writes
-        // nothing.
-        if learned
+        // nothing. A save that failed is tried again on every tick until one
+        // works, or a restart would lose the sample.
+        if self.eta_unsaved
             && let Some(path) = &self.eta_path
-            && let Err(e) = self.eta.save_merged(path)
         {
-            tracing::warn!(error = %e, "could not persist the deploy-time history");
+            match self.eta.save_merged(path) {
+                Ok(()) => self.eta_unsaved = false,
+                Err(e) => tracing::warn!(error = %e, "could not persist the deploy-time history"),
+            }
         }
 
         let snapshot = Snapshot {

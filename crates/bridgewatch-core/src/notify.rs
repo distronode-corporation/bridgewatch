@@ -19,6 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{ClickTarget, Watch};
+use crate::state;
 use crate::verdict::{IconState, JobView, PipelineView, WatchView};
 
 /// The kinds of thing bridgewatch will tell you about.
@@ -114,6 +115,11 @@ pub struct NotifyLedger {
     /// Something was recorded since the ledger was loaded or last saved.
     #[serde(skip)]
     dirty: bool,
+    /// [`Self::failing`] and [`Self::tokens`] as the file had them when it was
+    /// last read or written here: what a save has to compare with to tell what
+    /// THIS process added and removed. The other two sets only grow.
+    #[serde(skip)]
+    synced: (BTreeSet<String>, BTreeSet<String>),
 }
 
 /// How many keys a ledger keeps before the oldest are dropped.
@@ -142,10 +148,10 @@ impl NotifyLedger {
 
     /// The CLI's ledger, `notify-cli.json` beside the app's.
     ///
-    /// ⛔ Separate on purpose. The app and a `bridgewatch watch` running at the
-    /// same time each load the ledger, add to their copy and write it back, so
-    /// sharing one file meant the last writer silently deleted the other's
-    /// keys and both re-announced pipelines the other had already announced.
+    /// ⛔ Separate on purpose. The app and a `bridgewatch watch` each deliver
+    /// their own notifications, so what one has said must not count as said by
+    /// the other on its next start. Every CLI process shares this one, the
+    /// `watch` the VS Code extension starts included: see [`Self::save`].
     pub fn cli_path() -> PathBuf {
         Self::path_named("notify-cli.json")
     }
@@ -165,10 +171,14 @@ impl NotifyLedger {
     /// corrupt dedupe file must not stop the app, it can only cost one repeated
     /// notification.
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+        let mut ledger = Self::read(path).unwrap_or_default();
+        ledger.synced = (ledger.failing.clone(), ledger.tokens.clone());
+        ledger
+    }
+
+    fn read(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
     }
 
     /// Write the ledger if anything was recorded since it was loaded or last
@@ -186,16 +196,66 @@ impl NotifyLedger {
         Ok(())
     }
 
-    /// Write the ledger, creating the directory if needed.
+    /// Write what this process recorded into the file, keeping what other
+    /// processes wrote to it since, and creating the directory if needed.
+    ///
+    /// ⛔ Under a lock, and into what the file holds NOW. Two `bridgewatch
+    /// watch` processes share one ledger for as long as both run, and writing
+    /// back only this process's copy deleted every key the other had recorded
+    /// since this one started: its next start then announced those again. An
+    /// error of kind `WouldBlock` means another process held the lock
+    /// throughout and nothing was written.
+    ///
+    /// ⚠️ What the others wrote goes to the file only, never into this
+    /// ledger: each process delivers to its own reader, and one must not fall
+    /// silent because another spoke first.
     ///
     /// ⚠ Through [`crate::config::write_atomic`]. A plain write that was
     /// interrupted (a full disk, a kill mid-tick) left a truncated file, which
     /// `load` reads as EMPTY: the next start then had no baselines and
     /// re-announced everything on screen.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        // Sets and maps keyed by strings: always serialisable.
-        let body = serde_json::to_string(self).expect("the ledger serialises");
-        crate::config::write_atomic(path, &body)
+    pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
+        self.save_with(path, state::LOCK_WAIT, || ())
+    }
+
+    /// [`Self::save`], waiting at most `wait` for the lock, with a step
+    /// between its read and its write: where a test puts the other process.
+    fn save_with(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+        between: impl FnOnce(),
+    ) -> std::io::Result<()> {
+        state::locked(path, wait, || {
+            let merged = Self::read(path).map(|on_disk| self.merged_into(on_disk));
+            between();
+            // Sets and maps keyed by strings: always serialisable.
+            let body = serde_json::to_string(merged.as_ref().unwrap_or(self))
+                .expect("the ledger serialises");
+            crate::config::write_atomic(path, &body)
+        })?;
+        self.synced = (self.failing.clone(), self.tokens.clone());
+        Ok(())
+    }
+
+    /// `on_disk` with this process's changes applied.
+    ///
+    /// `seen` and `baselined` are only ever added to (trimming aside), so they
+    /// are the union. `failing` and `tokens` are also cleared, and a union
+    /// would bring back what another process has cleared, or keep what this
+    /// one has: only the difference since the last sync is applied.
+    fn merged_into(&self, mut on_disk: Self) -> Self {
+        fn apply(to: &mut BTreeSet<String>, now: &BTreeSet<String>, before: &BTreeSet<String>) {
+            to.retain(|k| now.contains(k) || !before.contains(k));
+            to.extend(now.difference(before).cloned());
+        }
+        on_disk.seen.extend(self.seen.iter().cloned());
+        on_disk.baselined.extend(self.baselined.iter().cloned());
+        apply(&mut on_disk.failing, &self.failing, &self.synced.0);
+        apply(&mut on_disk.tokens, &self.tokens, &self.synced.1);
+        on_disk.on_screen = self.on_screen.clone();
+        on_disk.trim(None);
+        on_disk
     }
 
     /// Has this key already been delivered?
@@ -239,17 +299,26 @@ impl NotifyLedger {
             return;
         }
         self.dirty = true;
-        while self.seen.len() > LEDGER_MAX_KEYS {
-            let Some(victim) = self
-                .seen
-                .iter()
-                .filter(|k| **k != key && !self.is_on_screen(key_pipeline_id(k)))
-                .min_by_key(|k| (key_pipeline_id(k), k.as_str()))
-                .cloned()
-            else {
-                break;
-            };
-            self.seen.remove(&victim);
+        self.trim(Some(&key));
+    }
+
+    /// Drop the oldest pipelines' keys past the cap, by the rules
+    /// [`Self::record`] gives, and never `keep`.
+    fn trim(&mut self, keep: Option<&str>) {
+        let over = self.seen.len().saturating_sub(LEDGER_MAX_KEYS);
+        if over == 0 {
+            return;
+        }
+        let mut victims: Vec<(u64, String)> = self
+            .seen
+            .iter()
+            .filter(|k| Some(k.as_str()) != keep)
+            .map(|k| (key_pipeline_id(k), k.clone()))
+            .filter(|(id, _)| !self.is_on_screen(*id))
+            .collect();
+        victims.sort_unstable();
+        for (_, key) in victims.into_iter().take(over) {
+            self.seen.remove(&key);
         }
     }
 
@@ -864,4 +933,43 @@ pub fn token_notifications(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Two `watch` processes save the ledger they share at once: the second
+    /// arrives between the first's read and its write.
+    #[test]
+    fn a_save_that_lands_inside_another_save_loses_no_key() {
+        let dir = std::env::temp_dir().join(format!("bw-ledger-race-{}", std::process::id()));
+        let path = dir.join("notify-cli.json");
+        let mut terminal = NotifyLedger::load(&path);
+        terminal.record("1|deployed|".into());
+        let mut editor = NotifyLedger::load(&path);
+        editor.record("2|deployed|".into());
+
+        let mut inside = Ok(());
+        terminal
+            .save_with(&path, Duration::ZERO, || {
+                inside = editor.save_with(&path, Duration::ZERO, || ());
+            })
+            .expect("the first save writes");
+        if inside.is_err() {
+            editor.save(&path).expect("the second saves after it");
+        }
+
+        let kept = NotifyLedger::load(&path).seen;
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            kept.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["1|deployed|", "2|deployed|"]
+        );
+        assert_eq!(
+            inside.expect_err("held back").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

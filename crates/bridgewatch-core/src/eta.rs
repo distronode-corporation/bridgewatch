@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::state;
 use crate::verdict::PipelineView;
 
 /// How many samples a watch keeps. The newest pipelines win.
@@ -134,13 +135,10 @@ pub fn is_running(row: &PipelineView, has_markers: bool) -> bool {
 
 /// Every watch's samples, persisted beside the notification ledger.
 ///
-/// ⚠️ One file for the app AND the CLI, where the ledger keeps two. The ledger
-/// split because two writers each dropped the other's keys, which re-announced
-/// pipelines on screen. Samples cannot be wrong that way: a sample is a fact
-/// about one pipeline, so [`EtaHistory::save_merged`] re-reads the file and
-/// takes the union before it writes, and a `bridgewatch check` both learns from
-/// the app's history and adds to it. The only race left is two writes inside
-/// the same few milliseconds, which costs one sample, not a wrong one.
+/// ⚠️ One file for the app AND the CLI, where the ledger keeps two: a sample is
+/// a fact about one pipeline, so [`EtaHistory::save_merged`] re-reads the file
+/// and takes the union before it writes, and a `bridgewatch check` both learns
+/// from the app's history and adds to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtaHistory {
     /// Samples per watch id, in ascending pipeline id.
@@ -233,18 +231,38 @@ impl EtaHistory {
 
     /// Merge what is on disk into this history, then write the result.
     ///
+    /// The read, the merge and the write are one step to every other process
+    /// that saves: they happen under a lock on `<path>.lock`. An error of kind
+    /// `WouldBlock` means another process held it throughout and nothing was
+    /// written; this history still holds every sample, so a later call saves
+    /// them.
+    ///
     /// ⚠ Through [`crate::config::write_atomic`], as the ledger is: an
     /// interrupted plain write leaves a truncated file, which `load` would read
     /// as corrupt and every sample would go with it. A file that exists and
     /// does not parse is replaced by this history rather than merged, and was
     /// already warned about by `load`.
     pub fn save_merged(&mut self, path: &Path) -> std::io::Result<()> {
-        if let Ok(on_disk) = Self::read(path) {
-            self.merge(&on_disk);
-        }
-        // Maps keyed by strings: always serialisable.
-        let body = serde_json::to_string(self).expect("the history serialises");
-        crate::config::write_atomic(path, &body)
+        self.save_merged_with(path, state::LOCK_WAIT, || ())
+    }
+
+    /// [`Self::save_merged`], waiting at most `wait` for the lock, with a step
+    /// between its read and its write: where a test puts the other process.
+    fn save_merged_with(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+        between: impl FnOnce(),
+    ) -> std::io::Result<()> {
+        state::locked(path, wait, || {
+            if let Ok(on_disk) = Self::read(path) {
+                self.merge(&on_disk);
+            }
+            between();
+            // Maps keyed by strings: always serialisable.
+            let body = serde_json::to_string(self).expect("the history serialises");
+            crate::config::write_atomic(path, &body)
+        })
     }
 }
 
@@ -268,4 +286,40 @@ fn normalise(samples: &mut Vec<Sample>) {
 pub fn elapsed_since(created_at: Option<&str>, now: Timestamp) -> Option<i64> {
     let created: Timestamp = created_at?.parse().ok()?;
     Some(now.duration_since(created).as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Two processes save at once: the second arrives after the first has read
+    /// the file and before it writes. It is told to wait, and whichever writes
+    /// last still has both samples.
+    #[test]
+    fn a_save_that_lands_inside_another_save_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("bw-eta-race-{}", std::process::id()));
+        let path = dir.join("eta.json");
+        let mut app = EtaHistory::default();
+        app.record("w", 1, 600);
+        let mut cli = EtaHistory::default();
+        cli.record("w", 2, 700);
+
+        let mut inside = Ok(());
+        app.save_merged_with(&path, Duration::ZERO, || {
+            inside = cli.save_merged_with(&path, Duration::ZERO, || ());
+        })
+        .expect("the first save writes");
+        if inside.is_err() {
+            cli.save_merged(&path).expect("the second saves after it");
+        }
+
+        let kept = EtaHistory::load(&path).samples("w");
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(kept, [600, 700]);
+        assert_eq!(
+            inside.expect_err("held back").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

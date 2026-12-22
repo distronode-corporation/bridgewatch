@@ -147,8 +147,10 @@ API requests: it is learned from pipelines the watch has already fetched.
 - **Where it is kept.** `eta.json` beside the notification ledger, in the state
   directory: `~/Library/Application Support/bridgewatch` on macOS (the data directory,
   as macOS has no state directory) and `$XDG_STATE_HOME/bridgewatch` on Linux (by
-  default `~/.local/state/bridgewatch`). The app and the CLI share it; each re-reads it
-  and merges before writing, and writes to a temporary file that is renamed over it. A
+  default `~/.local/state/bridgewatch`). The app and every CLI process share it; each
+  re-reads it and merges before writing, holding a lock on `eta.json.lock` beside it so
+  that two saves at once lose nothing, and writes to a temporary file that is renamed over
+  it. A save that cannot get the lock within a second is made on a later poll instead. A
   corrupt file costs its samples and one warning, never a poll. `check --fixture` and
   `watch --fixture` learn in memory only.
 - **Keyed by the watch's `id`.** Renaming a watch starts its history again.

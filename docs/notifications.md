@@ -53,3 +53,13 @@ Which desktops report a click on a notification (`tauri-plugin-notification` 2.8
 | macOS | Yes. A notification with a link carries an **Open** button; a click on it or on the banner opens the job. |
 | Linux, BSDs | Yes, on a notification server that offers actions (GNOME Shell and KDE Plasma do); one that does not reports nothing. |
 | Windows | Only while the toast is on screen; not from the Action Center. |
+
+## What the ledger remembers
+
+What has been said is kept in the state directory, so a restart does not say it again:
+`notify.json` for the app and `notify-cli.json` for the CLI's `watch`. A save holds a lock
+on `<name>.lock` beside the file and keeps what other processes wrote to it.
+
+An older version (2.3.0 or before) takes no lock and writes its own copy of the ledger
+over the file, so what a newer one running beside it recorded since is lost and can be said
+again after a restart. Restart every `watch`, and the app, after upgrading.

@@ -21,6 +21,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `retry_pipeline`; `LogTail` gains the log's sections and styles, and `Job` gains `steps`.
   The app and the command line are unaffected, and the JSON the CLI prints only gains keys
   (#208, #212, #213).
+- **`bridgewatch-core`'s Rust API**, the state files: `NotifyLedger::save` takes `&mut
+  self` (#177).
 
 ### Added
 
@@ -160,6 +162,11 @@ one breaking change is to `bridgewatch-core`'s Rust API, for anyone building on 
 
 ### Fixed
 
+- **Two processes saving at once lose nothing.** Saving `eta.json` and the notification
+  ledgers is now one locked step across processes. For the ledger the loss was not a matter
+  of timing: two `bridgewatch watch` processes (one of them the VS Code extension's, say)
+  each wrote back their own copy, so what one had announced since the other started was
+  forgotten and could be announced again after a restart (#177).
 - **The popover on Linux has one scrollbar again.** It was sized at `100vh`, and on Linux
   WebKitGTK's `100vh` and the window's real height can differ once the popover is resized to
   fit its content, so the page itself scrolled as well as the job list: a second scrollbar,

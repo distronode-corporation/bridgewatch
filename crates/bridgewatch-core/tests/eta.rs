@@ -275,11 +275,12 @@ fn saving_merges_what_another_process_wrote_and_leaves_no_temp_file_behind() {
         [600, 700],
         "the saver learns the union too"
     );
-    let names: Vec<String> = std::fs::read_dir(dir.path())
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
         .expect("list")
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, ["eta.json"]);
+    names.sort();
+    assert_eq!(names, ["eta.json", "eta.json.lock"]);
 }
 
 // --- Through the poller --------------------------------------------------

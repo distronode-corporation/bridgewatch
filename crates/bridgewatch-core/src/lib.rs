@@ -58,6 +58,7 @@ pub mod model;
 pub mod notify;
 pub mod oauth;
 pub mod poll;
+mod state;
 pub mod status;
 pub mod token;
 pub mod verdict;

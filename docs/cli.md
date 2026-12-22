@@ -66,7 +66,10 @@ A GitHub job in `check --json` and `watch --json` also carries its `steps`, desc
 has no `steps` key.
 
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
-write the GUI's notification ledger; it keeps its own.
+write the GUI's notification ledger; it keeps its own, `notify-cli.json`. Several `watch`
+processes at once (one in a terminal, one started by the VS Code extension) share that one:
+each tells its own reader everything, and a save keeps what the others recorded. See
+[What the ledger remembers](notifications.md#what-the-ledger-remembers).
 
 **`wait`** is for scripts and coding agents: push, then `bridgewatch wait`, and the exit
 code says whether it went green and whether it deployed, with the codes `check` uses

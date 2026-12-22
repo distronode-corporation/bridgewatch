@@ -349,6 +349,10 @@ Rules the shell can rely on:
   other is the deploy-time history, `eta.json` beside it). A corrupt one costs
   one repeated notification, never a crash. It is rewritten only on a tick that
   recorded something.
+- Every save of either file is a read, merge and write under a lock on
+  `<file>.lock` beside it, so two processes on one file keep each other's
+  records. A save that finds the lock held for a second returns `WouldBlock`
+  and writes nothing; the poller makes it on a later tick.
 - The ledger keeps about 2000 keys and trims the oldest pipeline ids first, but
   never a key of a pipeline some watch still has on screen, so a quiet project
   watched beside a busy one is not announced again on every tick.
