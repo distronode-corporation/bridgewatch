@@ -123,10 +123,6 @@ fn a_null_updated_at_is_a_stable_revision() {
     assert!(cache.needs_refresh(&row(6, "success", Some("t1"))));
 }
 
-/// A detail one of whose requests failed is re-fetched even though the pipeline
-/// is settled and has not moved.
-///
-/// ⛔ This is the difference between a transient failure and a permanent one.
 /// A parent whose trigger jobs do not wait for their children settles first, and
 /// its row never moves again. The child is what says when to stop asking.
 #[test]
@@ -165,6 +161,10 @@ fn a_settled_pipeline_with_a_live_child_is_refetched_until_the_child_settles() {
     }
 }
 
+/// A detail one of whose requests failed is re-fetched even though the pipeline
+/// is settled and has not moved.
+///
+/// ⛔ This is the difference between a transient failure and a permanent one.
 /// The saving the cache exists for — a settled pipeline is not asked for again —
 /// becomes permanent silence when what is stored is missing a child: the
 /// revision never moves again, so nothing is ever re-planned, and a bridge keeps
