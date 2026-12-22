@@ -10,6 +10,7 @@ they agree with a release tag.
     python3 scripts/check-version.py            # the four agree with each other
     python3 scripts/check-version.py v0.1.2     # ...and with this tag
     python3 scripts/check-version.py 0.1.2      # a bare version works too
+    python3 scripts/check-version.py --self-test # prove each rule works
 
 The version is written down four times and none is derived from another:
 
@@ -47,8 +48,11 @@ release.yml with the tag (so a mistagged tree never reaches a build).
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -64,36 +68,36 @@ TAURI_CONFIGS = (
 )
 
 
-def cargo_version() -> str:
-    with (ROOT / "Cargo.toml").open("rb") as fh:
+def cargo_version(root: Path) -> str:
+    with (root / "Cargo.toml").open("rb") as fh:
         return tomllib.load(fh)["workspace"]["package"]["version"]
 
 
-def package_json_version(name: str) -> str:
-    return json.loads((ROOT / name).read_text(encoding="utf-8"))["version"]
+def package_json_version(root: Path, name: str) -> str:
+    return json.loads((root / name).read_text(encoding="utf-8"))["version"]
 
 
-def tauri_configs_with_a_version() -> list[str]:
+def tauri_configs_with_a_version(root: Path) -> list[str]:
     return [
         name
         for name in TAURI_CONFIGS
-        if "version" in json.loads((ROOT / name).read_text(encoding="utf-8"))
+        if "version" in json.loads((root / name).read_text(encoding="utf-8"))
     ]
 
 
-def main(argv: list[str]) -> int:
+def check(root: Path, tag: str | None) -> int:
     found = {
-        "Cargo.toml": cargo_version(),
-        "package.json": package_json_version("package.json"),
-        "packaging/npm/package.json": package_json_version("packaging/npm/package.json"),
-        "editors/vscode/package.json": package_json_version("editors/vscode/package.json"),
+        "Cargo.toml": cargo_version(root),
+        "package.json": package_json_version(root, "package.json"),
+        "packaging/npm/package.json": package_json_version(root, "packaging/npm/package.json"),
+        "editors/vscode/package.json": package_json_version(root, "editors/vscode/package.json"),
     }
 
     width = max(len(name) for name in found)
     for name, value in found.items():
         print(f"  {name:<{width}}  {value}")
 
-    stray = tauri_configs_with_a_version()
+    stray = tauri_configs_with_a_version(root)
     if stray:
         print(
             f"\nERROR: {', '.join(stray)} sets `version`. Remove it: Tauri reads the\n"
@@ -113,24 +117,139 @@ def main(argv: list[str]) -> int:
 
     version = distinct.pop()
 
-    if len(argv) > 1:
+    if tag is not None:
         # Accept `v0.1.2` and `0.1.2`. A tag with any other shape is a mistake
         # worth stopping on rather than normalising away: release.yml only fires
         # on `v*.*.*`, so anything else here means the caller is not the tag.
-        expected = argv[1]
+        expected = tag
         expected = expected[1:] if expected.startswith("v") else expected
         if expected != version:
             print(
-                f"\nERROR: the tree says {version} but the tag says {argv[1]}.\n"
+                f"\nERROR: the tree says {version} but the tag says {tag}.\n"
                 f"       Bump Cargo.toml and the three package.json files, then move the tag.",
                 file=sys.stderr,
             )
             return 1
-        print(f"\nversion {version} agrees with tag {argv[1]}")
+        print(f"\nversion {version} agrees with tag {tag}")
         return 0
 
     print(f"\nversion {version} is consistent across all four files")
     return 0
+
+
+def self_test() -> int:
+    """Prove each rule in `check` fires, against throwaway trees.
+
+    Without this, nothing shows a rule still works: the real tree agrees,
+    so the check would keep passing even if one file stopped being read.
+    """
+    agreeing = {
+        "Cargo.toml": "1.2.3",
+        "package.json": "1.2.3",
+        "packaging/npm/package.json": "1.2.3",
+        "editors/vscode/package.json": "1.2.3",
+    }
+    # Written out again rather than read from TAURI_CONFIGS: a config dropped
+    # from that tuple would otherwise drop its case here too, and the self-test
+    # would keep passing without the rule. Listed here, its case fails instead.
+    tauri_configs = (
+        "src-tauri/tauri.conf.json",
+        "src-tauri/tauri.linux.conf.json",
+        "src-tauri/tauri.licenses.conf.json",
+    )
+    # (name, literal overrides, Tauri configs given a version, tag, exit, output)
+    cases = [
+        (
+            "agreeing literals pass",
+            {},
+            {},
+            None,
+            0,
+            "version 1.2.3 is consistent across all four files",
+        )
+    ]
+    for name in agreeing:
+        cases.append(
+            (f"{name} bumped alone fails", {name: "9.9.9"}, {}, None, 1, "disagree")
+        )
+    for name in tauri_configs:
+        cases.append(
+            (
+                f"version in {name} fails",
+                {},
+                {name: "1.2.3"},
+                None,
+                1,
+                f"ERROR: {name} sets `version`",
+            )
+        )
+    cases += [
+        ("matching v-prefixed tag passes", {}, {}, "v1.2.3", 0, "agrees with tag"),
+        ("matching bare tag passes", {}, {}, "1.2.3", 0, "agrees with tag"),
+        ("mismatched v-prefixed tag fails", {}, {}, "v9.9.9", 1, "but the tag says"),
+        ("mismatched bare tag fails", {}, {}, "9.9.9", 1, "but the tag says"),
+        ("double-v tag fails", {}, {}, "vv1.2.3", 1, "but the tag says"),
+        ("empty tag fails", {}, {}, "", 1, "but the tag says"),
+    ]
+
+    failures = 0
+    for name, overrides, tauri_versions, tag, wanted_code, wanted_text in cases:
+        versions = {**agreeing, **overrides}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # A dependency's version rides along: only [workspace.package]
+            # counts, so this must not be read as the workspace version.
+            (root / "Cargo.toml").write_text(
+                "[workspace.package]\n"
+                f'version = "{versions["Cargo.toml"]}"\n\n'
+                "[dependencies]\n"
+                'serde = { version = "9.9.9" }\n',
+                encoding="utf-8",
+            )
+            for literal in agreeing:
+                if literal == "Cargo.toml":
+                    continue
+                path = root / literal
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    json.dumps({"version": versions[literal]}), encoding="utf-8"
+                )
+            for config in tauri_configs:
+                path = root / config
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = (
+                    {"version": tauri_versions[config]}
+                    if config in tauri_versions
+                    else {}
+                )
+                path.write_text(json.dumps(data), encoding="utf-8")
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                with contextlib.redirect_stderr(output):
+                    code = check(root, tag)
+
+        if code != wanted_code or wanted_text not in output.getvalue():
+            failures += 1
+            print(
+                f"self-test: FAIL {name}: exit {code}, wanted {wanted_code} and "
+                f"{wanted_text!r} in the output, got: {output.getvalue().strip()}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"self-test: ok {name}")
+
+    if failures:
+        print(f"self-test: {failures} of {len(cases)} cases failed", file=sys.stderr)
+        return 1
+    print(f"self-test: ok ({len(cases)} cases)")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv[1:] == ["--self-test"]:
+        return self_test()
+    return check(ROOT, argv[1] if len(argv) > 1 else None)
 
 
 if __name__ == "__main__":

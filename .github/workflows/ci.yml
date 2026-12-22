@@ -413,6 +413,10 @@ jobs:
       # reappearing). The only thing that catches a partial bump.
       - name: The version literals agree
         run: python3 scripts/check-version.py
+      # The version check's own rules, against planted trees. The real check above
+      # would keep passing on this tree even if one literal stopped being read.
+      - name: The version check refuses what it should
+        run: python3 scripts/check-version.py --self-test
 
       # The coverage check's own rules, against planted reports and floors files. The
       # real check runs in `coverage`, straight after the tests that produce the report.
