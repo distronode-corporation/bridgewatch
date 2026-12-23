@@ -373,6 +373,124 @@ async fn a_settled_childs_bridges_are_kept_from_the_last_tick_and_not_asked_agai
     assert_eq!((child("jobs"), child("bridges")), (1, 1));
 }
 
+/// A trigger job that settled green when it created its child, and the child's
+/// own status: what GitLab answers without `strategy: depend`.
+fn undepending(name: &str, child: u64, child_status: &str) -> String {
+    bridge(name, child).replace(
+        "\"ref\":\"main\",\n            \"status\":\"success\"",
+        &format!(r#""ref":"main","status":"{child_status}""#),
+    )
+}
+
+fn child_job(id: u64, name: &str, status: &str) -> String {
+    format!(r#"{{"id":{id},"name":"{name}","status":"{status}","allow_failure":false}}"#)
+}
+
+/// ⛔ The parent has settled and its list row never moves again, but the child
+/// it triggered has not: it is polled until it does, and its failure is seen.
+#[tokio::test]
+async fn a_child_that_outlives_its_green_trigger_is_polled_until_it_settles() {
+    for (dive, reads_jobs) in [("*", true), ("", false)] {
+        let raw = format!("{ONE}dive = {{ bridges = \"{dive}\" }}\n");
+        let t = Arc::new(ScriptTransport::new());
+        for _ in 0..3 {
+            t.reply(
+                "/projects/1/pipelines?",
+                200,
+                &format!("[{}]", row(7, "success")),
+            );
+        }
+        for status in ["running", "failed"] {
+            t.reply("/pipelines/7/jobs", 200, "[]");
+            t.reply(
+                "/pipelines/7/bridges",
+                200,
+                &format!("[{}]", undepending("trigger:child", 8, status)),
+            );
+            if reads_jobs {
+                t.reply(
+                    "/pipelines/8/jobs",
+                    200,
+                    &format!("[{}]", child_job(80, "build", status)),
+                );
+            }
+        }
+        let mut poller = scripted(&raw, &t);
+
+        let tick = poller.tick().await;
+        let seen = &tick.snapshot.watches[0].rows[0];
+        assert_eq!(seen.bridges[0].verdict, "running", "dive {dive:?}");
+        assert_eq!(seen.state.as_str(), "running", "dive {dive:?}");
+        assert!(seen.live, "dive {dive:?}");
+
+        let tick = poller.tick().await;
+        let seen = &tick.snapshot.watches[0].rows[0];
+        assert_eq!(seen.bridges[0].verdict, "failed", "dive {dive:?}");
+        assert_eq!(seen.state.as_str(), "failed", "dive {dive:?}");
+        assert!(!seen.live, "dive {dive:?}");
+        let failed = if reads_jobs { "build" } else { "trigger:child" };
+        assert_eq!(seen.failures, [failed], "dive {dive:?}");
+
+        // Everything has settled, so the next tick is the list and nothing else.
+        let before = t.requests().len();
+        poller.tick().await;
+        assert_eq!(t.requests().len(), before + 1, "dive {dive:?}");
+        assert_eq!(t.remaining(), 0, "dive {dive:?}");
+    }
+}
+
+/// The same one level down: the child settled green the moment it created the
+/// grandchild, so only the child's own bridges say how the grandchild is.
+#[tokio::test]
+async fn a_grandchild_that_outlives_its_green_trigger_is_polled_until_it_settles() {
+    let raw = format!("{ONE}dive = {{ bridges = \"*\", depth = 2 }}\n");
+    let t = Arc::new(ScriptTransport::new());
+    for _ in 0..3 {
+        t.reply(
+            "/projects/1/pipelines?",
+            200,
+            &format!("[{}]", row(7, "success")),
+        );
+    }
+    t.reply("/pipelines/8/jobs", 200, "[]");
+    for status in ["running", "failed"] {
+        t.reply("/pipelines/7/jobs", 200, "[]");
+        t.reply(
+            "/pipelines/7/bridges",
+            200,
+            &format!("[{}]", bridge("trigger:child", 8)),
+        );
+        t.reply(
+            "/pipelines/8/bridges",
+            200,
+            &format!("[{}]", undepending("trigger:grandchild", 9, status)),
+        );
+        t.reply(
+            "/pipelines/9/jobs",
+            200,
+            &format!("[{}]", child_job(90, "build", status)),
+        );
+    }
+    let mut poller = scripted(&raw, &t);
+
+    let tick = poller.tick().await;
+    let seen = &tick.snapshot.watches[0].rows[0];
+    assert_eq!(seen.bridges[0].verdict, "running");
+    assert_eq!(seen.bridges[0].bridges[0].verdict, "running");
+    assert_eq!(seen.state.as_str(), "running");
+
+    let tick = poller.tick().await;
+    let seen = &tick.snapshot.watches[0].rows[0];
+    assert_eq!(seen.bridges[0].verdict, "failed");
+    assert_eq!(seen.state.as_str(), "failed");
+    assert_eq!(seen.failures, ["build"]);
+
+    let before = t.requests().len();
+    poller.tick().await;
+    assert_eq!(t.requests().len(), before + 1);
+    assert_eq!(t.remaining(), 0);
+}
+
 #[tokio::test]
 async fn a_deploy_older_than_a_full_history_is_not_learned_and_nothing_is_written() {
     let file = TempPath::new("bw-poll-edges-eta");

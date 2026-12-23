@@ -20,7 +20,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `job_log_tail` is now a provided method over it), `cancel_job`, `cancel_pipeline` and
   `retry_pipeline`; `LogTail` gains the log's sections and styles, and `Job` gains `steps`.
   The app and the command line are unaffected, and the JSON the CLI prints only gains keys
-  (#208, #212, #213).
+  (#208, #212, #213). `BridgeView` has a private field, so other crates read it but can no
+  longer build one with a struct literal (#222).
 
 ### Added
 
@@ -80,6 +81,31 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `security-extended` queries. Default setup does not analyse a pull request from a fork,
   so the code scanning rule on `main` held every such pull request; the workflow analyses
   them like any other.
+
+### Fixed
+
+- **A child pipeline that outlives its trigger job no longer reads as passed.** Without
+  `strategy: depend`, GitLab turns a trigger job green as soon as its child exists. A
+  bridge walked into by `dive` then read `passed` while the child was still running, so a
+  pipeline without a deploy marker showed the green outline check, and once the parent had
+  finished its child was never looked at again, so a later failure was missed. The bridge
+  now reads `running` until the child settles (or `awaiting_gate`, when only a manual job
+  is left), at every level `dive.depth` reaches, and the pipeline is polled until then
+  (#192).
+- **A parent job that failed before the deploy is no longer excused by its namesake in a
+  child.** When a child pipeline's job of the same name failed after the deploy marker,
+  the parent's earlier failure was taken for that one, and the pipeline read `deployed` or
+  `deployed_with_failure` instead of `failed`. Each job is now compared with the marker on
+  its own (#193).
+- **With `dive.depth` above 1, a failure in the lane that deployed is no longer called a
+  sibling's.** When the marker was in a grandchild pipeline, the bridge it was under was
+  listed in `sibling_failures`, so `sibling_failure = "ignore"` hid a failure in the
+  deploying lane itself. Such a failure now takes the `post_deploy_failure` policy and is
+  listed in `deploy_failures`, or in `post_deploy_failures` when it started after the
+  marker, as one in the marker's own pipeline is (#196).
+- **A pipeline waiting on a manual trigger job says so.** `gates` listed manual jobs only,
+  so a pipeline parked on a manual trigger job, in the parent or in a child, named nothing
+  and `notify.gate_opened` stayed silent. Manual trigger jobs are now listed too (#222).
 
 ### Deprecated
 

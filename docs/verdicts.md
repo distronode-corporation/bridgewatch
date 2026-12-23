@@ -28,7 +28,18 @@ reads the parent's jobs and bridges, then the jobs of every child pipeline that 
 selects, classifies each job, and looks for the `deploy_markers` across all of them. On
 GitHub the "parent" is a workflow run (with no bridges), or with `group = "commit"` the
 push, whose bridges are its runs and whose own jobs are empty. The same rules apply to
-both. The state is the first rule that matches:
+both.
+
+A trigger job without `strategy: depend` turns green the moment its child pipeline
+exists, so the child says how that lane is doing: a bridge whose child is still going
+reads `running` even under a green trigger job (or `awaiting_gate`, when all that is left
+is a manual job, or `failed`, when a job has failed and nothing is left to run), as it does
+under a trigger job that waits, and keeps being checked until the child settles, even when
+the parent pipeline finished long before. Once the child has finished green, an optional
+manual job or trigger job left in it does not hold the bridge back: it reads `passed`, and
+what is waiting is still listed in `gates`.
+
+The state is the first rule that matches:
 
 1. **`unknown`** if the pipeline's job lists could not be read and nothing was cached.
 2. **`failed`** if no marker succeeded and the markers' own pipeline has a blocking
@@ -43,8 +54,13 @@ both. The state is the first rule that matches:
 4. If a marker succeeded and no marker can still move: **`failed`** when a sibling failure or post-deploy failure
    applies with policy `fail`; **`deployed_with_failure`** when one applies with policy
    `downgrade`; otherwise **`deployed`**. A sibling failure is a failed or dead bridge
-   other than the one carrying the marker; a post-deploy failure is a blocking job that
-   started after the marker, or one in the marker's own pipeline.
+   of the parent other than the one the marker is under, however deep; a post-deploy
+   failure is a blocking job that started after the marker, or a failure in the marker's
+   own lane: in its own pipeline or, with `dive.depth` above 1, in a pipeline between
+   the parent and it, or a failed or dead bridge under any of those. Of the marker's
+   lane, `deploy_failures` lists what did not start after the marker and
+   `post_deploy_failures` what did, a bridge with no job to name by when its trigger job
+   started.
 5. **`running`** if a marker is in flight, or there is no marker and something is live.
    A job waiting on a manual gate is not live. A marker still queued after another one
    succeeded counts as in flight, and so does a live trigger job that `dive` would walk
@@ -60,5 +76,7 @@ both. The state is the first rule that matches:
 
 `[verdict].script` replaces all of this for a watch's pipelines if your project needs
 different rules. `bridgewatch check --json` prints each pipeline's facts (`deploy`,
-`failures`, `warnings`, `gates`, `sibling_failures`, `post_deploy_failures`, the bridges
-and their jobs), which is the fastest way to see why a pipeline got the state it did.
+`failures`, `warnings`, `gates`, `sibling_failures`, `post_deploy_failures`,
+`deploy_failures` for the marker's own lane, the bridges and their jobs), which is the
+fastest way to see why a pipeline got the state it did. `gates` names manual trigger jobs
+as well as manual jobs.
