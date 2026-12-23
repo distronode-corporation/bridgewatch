@@ -476,7 +476,7 @@ async fn the_type_it_hint_names_what_each_provider_takes() {
 
 #[test]
 fn what_people_type_for_a_project_is_understood() {
-    let p = |s: &str| wizard::parse_project_input(s, Provider::Gitlab);
+    let p = |s: &str| wizard::parse_project_input(s, Provider::Gitlab, "https://gitlab.com");
     assert_eq!(p(" 12345678 ").unwrap(), ProjectRef::Id(12345678));
     for typed in [
         "acme-corp/monorepo",
@@ -508,6 +508,66 @@ fn what_people_type_for_a_project_is_understood() {
     }
 }
 
+/// A GitLab served under a path: the prefix is the instance's, not the group's.
+#[test]
+fn a_url_under_the_base_url_s_path_loses_that_path() {
+    let base = "https://gitlab.example.com/gitlab";
+    let p = |s: &str, base: &str| wizard::parse_project_input(s, Provider::Gitlab, base).unwrap();
+    let app = ProjectRef::Path("acme/app".into());
+    for typed in [
+        "https://gitlab.example.com/gitlab/acme/app",
+        "https://gitlab.example.com/gitlab/acme/app.git",
+        "https://gitlab.example.com/gitlab/acme/app/",
+        "https://gitlab.example.com/gitlab/acme/app/-/pipelines/1",
+        "https://gitlab.example.com/gitlab/acme/app?ref=main#readme",
+        " https://gitlab.example.com/gitlab/acme/app ",
+        "acme/app",
+    ] {
+        assert_eq!(p(typed, base), app, "{typed}");
+        assert_eq!(
+            p(typed, "https://gitlab.example.com/gitlab/"),
+            app,
+            "{typed}"
+        );
+    }
+    // Not below that path, or on another host: nothing is taken off.
+    for (typed, path) in [
+        ("gitlab/acme/app", "gitlab/acme/app"),
+        (
+            "https://gitlab.example.com/gitlab-org/app",
+            "gitlab-org/app",
+        ),
+        (
+            "https://elsewhere.example.com/gitlab/acme/app",
+            "gitlab/acme/app",
+        ),
+    ] {
+        assert_eq!(p(typed, base), ProjectRef::Path(path.into()), "{typed}");
+    }
+    // The instance's own page names no project.
+    assert!(wizard::parse_project_input(base, Provider::Gitlab, base).is_err());
+}
+
+#[tokio::test]
+async fn a_pasted_url_under_a_path_prefix_asks_for_the_project_itself() {
+    let t = Routed::new().route(
+        "/projects/acme%2Fapp",
+        200,
+        r#"{"id":7,"path_with_namespace":"acme/app","name":"app","default_branch":"main",
+            "web_url":"https://gitlab.example.com/gitlab/acme/app"}"#,
+    );
+    let resolved = wizard::resolve_project(
+        &client(t.clone()),
+        Provider::Gitlab,
+        "https://gitlab.example.com/gitlab",
+        "https://gitlab.example.com/gitlab/acme/app",
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved.project, ProjectRef::Id(7));
+    assert_eq!(t.seen(), ["/projects/acme%2Fapp"]);
+}
+
 #[tokio::test]
 async fn a_typed_path_resolves_to_id_path_and_default_branch() {
     let t = Routed::new().route(
@@ -519,6 +579,7 @@ async fn a_typed_path_resolves_to_id_path_and_default_branch() {
     let resolved = wizard::resolve_project(
         &client(t.clone()),
         Provider::Gitlab,
+        "https://gitlab.com",
         "https://gitlab.com/g/sub/app.git",
     )
     .await
@@ -536,9 +597,14 @@ async fn a_typed_path_resolves_to_id_path_and_default_branch() {
 
 #[tokio::test]
 async fn an_unknown_project_is_not_found_by_name() {
-    let err = wizard::resolve_project(&client(Routed::new()), Provider::Gitlab, "123")
-        .await
-        .unwrap_err();
+    let err = wizard::resolve_project(
+        &client(Routed::new()),
+        Provider::Gitlab,
+        "https://gitlab.com",
+        "123",
+    )
+    .await
+    .unwrap_err();
     let WizardError::NotFound { what } = &err else {
         panic!("{err:?}")
     };
@@ -1458,9 +1524,14 @@ async fn failures_serialise_with_a_kind_and_the_steps_to_revisit() {
     assert_eq!(json["kind"], "token_in_config");
     assert!(!json.to_string().contains("WIZARDSECRET"), "{json}");
 
-    let err = wizard::resolve_project(&client(Routed::new()), Provider::Gitlab, "nope")
-        .await
-        .unwrap_err();
+    let err = wizard::resolve_project(
+        &client(Routed::new()),
+        Provider::Gitlab,
+        "https://gitlab.com",
+        "nope",
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.to_failure().kind, wizard::FailureKind::Answers);
     assert_eq!(err.step_issues()[0].step, WizardStep::Project);
 }
@@ -1694,7 +1765,7 @@ fn a_gitlab_config_gains_no_provider_line() {
 
 #[test]
 fn what_people_type_for_a_github_repository_is_understood() {
-    let p = |s: &str| wizard::parse_project_input(s, Provider::Github);
+    let p = |s: &str| wizard::parse_project_input(s, Provider::Github, "https://api.github.com");
     for typed in [
         "acme-corp/monorepo",
         " acme-corp/monorepo ",
@@ -1756,7 +1827,7 @@ fn a_pasted_url_loses_its_query_and_fragment() {
         ),
     ] {
         assert_eq!(
-            wizard::parse_project_input(url, provider).unwrap(),
+            wizard::parse_project_input(url, provider, &provider.default_base_url()).unwrap(),
             ProjectRef::Path("acme-corp/monorepo".into()),
             "{url}"
         );
@@ -1774,6 +1845,7 @@ async fn a_github_repository_resolves_to_the_path_it_must_be_written_as() {
     let resolved = wizard::resolve_project(
         &gh_client(t.clone()),
         Provider::Github,
+        "https://api.github.com",
         "https://github.com/acme-corp/monorepo/actions",
     )
     .await

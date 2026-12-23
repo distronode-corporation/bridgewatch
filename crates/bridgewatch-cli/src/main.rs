@@ -806,7 +806,7 @@ fn init(config_args: &ConfigArgs, args: InitArgs, store: &dyn TokenProvider) -> 
     let usage = |e: WizardError| Failure::new(exit::USAGE, e);
     let provider: config::Provider = args.provider.into();
     let base_url = args.base_url.unwrap_or_else(|| provider.default_base_url());
-    let project = wizard::parse_project_input(&args.project, provider).map_err(usage)?;
+    let project = wizard::parse_project_input(&args.project, provider, &base_url).map_err(usage)?;
     // ⛔ The two CLI flags are not interchangeable and neither is a synonym for
     // "the provider's CLI": `glab` and `gh` write different service names, so
     // the wrong one names an item that does not exist and the failure arrives

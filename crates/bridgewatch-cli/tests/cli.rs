@@ -943,6 +943,23 @@ fn init_prints_a_config_that_validates_and_writes_nothing() {
     assert_eq!(code(&check), 0, "{}", stderr(&check));
 }
 
+/// A URL pasted from a GitLab served under a path names the project below it.
+#[test]
+fn init_takes_a_project_url_below_the_base_url_s_path() {
+    let dir = TempDir::new("init-prefix");
+    let path = dir.0.join("config.toml");
+    let out = run(bin().args(["--config"]).arg(&path).args([
+        "init",
+        "--base-url",
+        "https://gitlab.example.com/gitlab",
+        "--project",
+        "https://gitlab.example.com/gitlab/acme/app",
+    ]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("project = \"acme/app\""), "{text}");
+}
+
 /// With no token flag, github.com and gitlab.com sign in (the wizard's
 /// preselection too), and the next step is printed: the exact `auth login`
 /// command for the account written. The file it prints validates.
