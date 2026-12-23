@@ -857,7 +857,7 @@ jobs:
           set -euo pipefail
           for t in universal-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             [ -s "$RUNNER_TEMP/bin/cli-$t/bridgewatch" ] || {
-              echo "::error::This run no longer has the cli-$t binary: the cli jobs' artifacts are kept for 7 days. Use \"Re-run all jobs\", not \"Re-run failed jobs\"."
+              echo "::error::This run no longer has all three cli binaries: the cli jobs' artifacts are kept for 7 days. Use \"Re-run all jobs\", not \"Re-run failed jobs\"."
               exit 1
             }
           done

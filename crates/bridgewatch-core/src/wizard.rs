@@ -930,8 +930,10 @@ pub fn parse_project_input(
             )),
         };
     }
-    let below = crate::oauth::origin_of(trimmed)
-        .and_then(|origin| crate::actions::rest_on(provider, base_url, &origin, trimmed));
+    // Without its query and fragment: a slash in one of them starts no path.
+    let address = trimmed.split(['?', '#']).next().unwrap_or("");
+    let below = crate::oauth::origin_of(address)
+        .and_then(|origin| crate::actions::rest_on(provider, base_url, &origin, address));
     let mut path = trimmed;
     let mut was_url = false;
     for scheme in ["https://", "http://"] {

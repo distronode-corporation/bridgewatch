@@ -544,6 +544,29 @@ fn a_url_under_the_base_url_s_path_loses_that_path() {
     ] {
         assert_eq!(p(typed, base), ProjectRef::Path(path.into()), "{typed}");
     }
+    // A URL with no path names no project, whatever its query or fragment holds.
+    for (typed, provider, base) in [
+        (
+            "https://gitlab.com?next=/acme/app",
+            Provider::Gitlab,
+            "https://gitlab.com",
+        ),
+        (
+            "https://gitlab.com#/acme/app",
+            Provider::Gitlab,
+            "https://gitlab.com",
+        ),
+        (
+            "https://github.com?next=/acme/app",
+            Provider::Github,
+            "https://api.github.com",
+        ),
+    ] {
+        assert!(
+            wizard::parse_project_input(typed, provider, base).is_err(),
+            "{typed}"
+        );
+    }
     // The instance's own page names no project.
     assert!(wizard::parse_project_input(base, Provider::Gitlab, base).is_err());
 }
