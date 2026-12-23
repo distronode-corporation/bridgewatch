@@ -108,19 +108,16 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **A pipeline waiting on a manual trigger job says so.** `gates` listed manual jobs only,
   so a pipeline parked on a manual trigger job, in the parent or in a child, named nothing
   and `notify.gate_opened` stayed silent. Manual trigger jobs are now listed too (#222).
+- **A project URL on a GitLab served under a path**, such as
+  `https://gitlab.example.com/gitlab/acme/app`, now names `acme/app` in `bridgewatch init`
+  and in the setup wizard. It kept the server's own path (`gitlab/acme/app`), a project that
+  does not exist (#195).
 
 ### Deprecated
 
 - **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
   next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
   `failures` (#203).
-
-### Fixed
-
-- **A project URL on a GitLab served under a path**, such as
-  `https://gitlab.example.com/gitlab/acme/app`, now names `acme/app` in `bridgewatch init`
-  and in the setup wizard. It kept the server's own path (`gitlab/acme/app`), a project that
-  does not exist (#195).
 
 ## [2.3.0] - 2026-12-18
 
