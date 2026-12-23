@@ -128,12 +128,13 @@ This is the whole contract; the GUI renders exactly this and computes nothing.
       "deploy": "live",                    // absent|in_progress|live|failed|dead|canceled|unknown
       "deploy_marker": { "name": "deploy:origins", "id": 16556..., "pipeline_id": 2857465135,
                          "web_url": "...", "started_at": "2026-09-17T14:40:34.699Z" },
-      "deploy_failures": [],               // blocking jobs in the marker's pipeline, if it failed
+      "deploy_failures": [],               // blocking failures in the marker's pipeline; if it is
+                                           // live, those in its lane not started after the marker
       "failures": ["verify:android"],      // blocking failures + any dead bridge's name
       "warnings": ["dependency-scanning:python-resolution"],
       "gates": ["verify:web_coverage_full 1/4", "ios:smoke"],
       "post_deploy_failures": [],          // blocking failures that started after the marker
-      "sibling_failures": ["trigger:android"],  // failed/dead bridges other than the marker's
+      "sibling_failures": ["trigger:android"],  // failed/dead parent bridges, less the one over a marker that succeeded
       "created_at": "...", "updated_at": "...",
       // Only on a row still on its way to a deploy, once the watch has 3 samples,
       // and while elapsed <= 2 x typical; absent (not null) otherwise:

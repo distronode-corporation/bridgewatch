@@ -30,7 +30,7 @@ ref      = "main"                      # exact, glob ("pf/*") or regex ("re:^rel
 sources  = ["push"]                    # any GitLab pipeline source; [] = all
 role     = "primary"                   # primary drives the icon; secondary is rows only
 show     = { max_rows = 5, settled = 1 }   # unsettled pipelines listed, plus N most recent settled; jobs = "failures" | "all" overrides [ui].jobs
-poll     = { live_secs = 5, idle_secs = 60 }   # live tick: 1 list + 2 per live or changed pipeline + 1 per live dived child
+poll     = { live_secs = 5, idle_secs = 60 }   # live tick: 1 list + 2 per pipeline that is live, changed or has a live child + 1 per live dived child
 dive     = { bridges = "*", exclude = [], depth = 1 }   # which trigger jobs to walk into (glob), how deep
 deploy_markers = ["deploy:origins", "deploy:marketing"] # names or "re:" regex; the first listed with a success = deployed
 sibling_failure = "downgrade"          # downgrade | fail | ignore
