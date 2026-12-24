@@ -32,6 +32,18 @@ pub struct MarkerJob {
     pub started_at: Option<String>,
 }
 
+impl MarkerJob {
+    /// Did a job start **after** this marker did?
+    ///
+    /// The comparison is on `started_at`, falling back to job id when it is null:
+    /// a job that never ran has no start time, and ids are monotonic per
+    /// instance. Takes [`Job::order_key`]. Ask it of the job itself: names repeat
+    /// between a parent and its children, so a name cannot answer it.
+    pub fn precedes(&self, order_key: (Option<&str>, u64)) -> bool {
+        order_key > (self.started_at.as_deref(), self.id)
+    }
+}
+
 /// What the deploy markers say happened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -300,16 +312,13 @@ fn still_moving<'a>(
         .map(|(m, _, _)| m.name.as_str())
 }
 
-/// Blocking failures that started **after** the winning marker did.
-///
-/// The comparison is on `started_at`, falling back to job id when it is null —
-/// a job that never ran has no start time, and ids are monotonic per instance.
+/// Blocking failures that started **after** the winning marker did
+/// ([`MarkerJob::precedes`]).
 pub fn post_deploy_failures(
     scopes: &[JobScope<'_>],
     rules: &WatchRules,
     marker: &MarkerJob,
 ) -> Vec<String> {
-    let marker_key = (marker.started_at.as_deref(), marker.id);
     let mut out = Vec::new();
     for scope in scopes {
         for job in scope.jobs {
@@ -319,7 +328,7 @@ pub fn post_deploy_failures(
             if !classify(job, rules).is_blocking_failure() {
                 continue;
             }
-            if job.order_key() > marker_key {
+            if marker.precedes(job.order_key()) {
                 out.push(job.name.clone());
             }
         }
@@ -347,7 +356,6 @@ pub fn marker_scope_failures(
     rules: &WatchRules,
     marker: &MarkerJob,
 ) -> Vec<String> {
-    let marker_key = (marker.started_at.as_deref(), marker.id);
     let mut out = Vec::new();
     for scope in scopes {
         if scope.pipeline_id != marker.pipeline_id {
@@ -360,7 +368,7 @@ pub fn marker_scope_failures(
             if !classify(job, rules).is_blocking_failure() {
                 continue;
             }
-            if job.order_key() <= marker_key {
+            if !marker.precedes(job.order_key()) {
                 out.push(job.name.clone());
             }
         }

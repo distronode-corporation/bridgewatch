@@ -97,9 +97,12 @@ To change what the stand-in serves, rewrite its state file: it is read on every 
 `linux/e2e.sh` runs the parts of a whole run that need no judgement, and asserts each one,
 printing PASS or FAIL: the app starts and registers its tray item, the tray menu has its
 items, the poll loop asks the stand-in with the made-up token and swaps the tray icon for
-the failed glyph, the global shortcut shows and hides the popover, a config reload replaces
+the failed glyph, a new failure is notified and a click on it asks to open the failed job,
+the global shortcut shows and hides the popover, a config reload replaces
 the shortcut, "Show status" opens the popover at its configured width with its page drawn,
-"For 1 hour" and "Resume" pause and resume notifications, "Settings…" opens Settings, and
+"For 1 hour" and "Resume" pause and resume notifications, the tray asks to open the
+pipelines page, the config file and the log folder, "Launch at login" adds and removes the
+login item in the run's own HOME, "Settings…" and "Setup wizard…" open their windows, and
 "Quit bridgewatch" ends the app with status 0 and removes its tray images.
 
 ```

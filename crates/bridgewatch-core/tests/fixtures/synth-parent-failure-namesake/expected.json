@@ -1,0 +1,85 @@
+{
+  "source": "SYNTHESISED, not recorded. No recording has a parent and a child with a failed job of the same name on both sides of a deploy marker. Parent `lint` failed at 09:02; in the child of trigger:website `deploy:origins` succeeded from 09:05 and a second `lint` failed from 09:10. Ids, sha and timestamps are invented; the keys are the ones a recording keeps.",
+  "note": "Two jobs called `lint` (#193). The parent's failed before the deploy, which is `failed` whatever the policy says; the child's failed after it. Compared by name, the child's excused the parent's and the row read `deployed_with_failure`, or `deployed` under `ignore`. `failures` names both, one each.",
+  "cases": [
+    {
+      "name": "downgrade (default)",
+      "icon_state": "failed",
+      "watches": {
+        "main-push": {
+          "icon_state": "failed",
+          "rows": [
+            {
+              "id": 2900000201,
+              "state": "failed",
+              "deploy": "live",
+              "deploy_marker": "deploy:origins",
+              "failures": [
+                "lint",
+                "lint"
+              ],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [],
+              "post_deploy_failures": [
+                "lint"
+              ],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "failed"
+              }
+            }
+          ]
+        },
+        "hourly": {
+          "icon_state": null,
+          "rows": []
+        },
+        "preflights": {
+          "icon_state": null,
+          "rows": []
+        }
+      }
+    },
+    {
+      "name": "post_deploy_failure = ignore",
+      "overrides": [
+        {
+          "op": "set",
+          "path": "watches.0.post_deploy_failure",
+          "value": {
+            "string": "ignore"
+          }
+        }
+      ],
+      "icon_state": "failed",
+      "watches": {
+        "main-push": {
+          "icon_state": "failed",
+          "rows": [
+            {
+              "id": 2900000201,
+              "state": "failed",
+              "deploy": "live",
+              "deploy_marker": "deploy:origins",
+              "failures": [
+                "lint",
+                "lint"
+              ],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [],
+              "post_deploy_failures": [
+                "lint"
+              ],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "failed"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -273,6 +273,16 @@ pub struct Bridge {
     pub downstream_pipeline: Option<DownstreamPipeline>,
 }
 
+impl Bridge {
+    /// True while the child exists and has not settled, whatever the trigger
+    /// job's own status says. See [`Self::status`] for why the two differ.
+    pub fn child_is_live(&self) -> bool {
+        self.downstream_pipeline
+            .as_ref()
+            .is_some_and(|down| down.status.is_live())
+    }
+}
+
 /// The child pipeline a [`Bridge`] created.
 ///
 /// `project_id` matters: a multi-project trigger creates the child in another
@@ -335,6 +345,15 @@ impl PipelineDetail {
             child_jobs: std::collections::BTreeMap::new(),
             child_bridges: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// True while any child read here has not settled, at whatever level. The
+    /// parent may have: a trigger job without `strategy: depend` does not wait.
+    pub fn has_live_child(&self) -> bool {
+        self.bridges
+            .iter()
+            .chain(self.child_bridges.values().flatten())
+            .any(Bridge::child_is_live)
     }
 }
 

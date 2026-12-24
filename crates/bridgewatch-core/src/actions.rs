@@ -19,7 +19,7 @@
 //! `Display` is built without one.
 
 use crate::client::{CiClient, ClientError, JobActionOutcome, LogTail, LogView};
-use crate::config::{Account, Config, ProjectRef, Provider};
+use crate::config::{Config, ProjectRef, Provider};
 
 /// A job, resolved against the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +198,7 @@ fn find(
         if account.is_some_and(|wanted| wanted != name) {
             continue;
         }
-        let Some(rest) = rest_on(acct, &url_origin, url) else {
+        let Some(rest) = rest_on(acct.provider, &acct.base_url, &url_origin, url) else {
             continue;
         };
         on_host += 1;
@@ -230,13 +230,18 @@ fn find(
     }
 }
 
-/// The part of `url` after `account`'s web root, when the URL is on it: the
+/// The part of `url` after an instance's web root, when the URL is on it: the
 /// path below a GitLab `base_url` (path prefix included), or below a github
 /// account's web origin. Query and fragment are dropped.
-fn rest_on(account: &Account, url_origin: &str, url: &str) -> Option<String> {
-    let root = match account.provider {
-        Provider::Gitlab => account.base_url.trim().trim_end_matches('/').to_string(),
-        Provider::Github => crate::client::github::web_origin(&account.base_url)
+pub(crate) fn rest_on(
+    provider: Provider,
+    base_url: &str,
+    url_origin: &str,
+    url: &str,
+) -> Option<String> {
+    let root = match provider {
+        Provider::Gitlab => base_url.trim().trim_end_matches('/').to_string(),
+        Provider::Github => crate::client::github::web_origin(base_url)
             .trim_end_matches('/')
             .to_string(),
     };
