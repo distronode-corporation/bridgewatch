@@ -44,6 +44,9 @@ impl Drop for TempPath {
     }
 }
 
+/// The key the example's primary watch keeps its samples under.
+const MAIN_PUSH: &str = "gitlab|https://gitlab.com|12345678|main-push";
+
 /// When the synthetic pipeline below was created.
 const CREATED: &str = "2026-01-05T10:00:00Z";
 
@@ -91,7 +94,7 @@ fn seeded_history(secs: &[u64]) -> TempPath {
     let file = TempPath::new("bw-eta-history");
     let mut history = EtaHistory::default();
     for (i, s) in secs.iter().enumerate() {
-        assert!(history.record("main-push", i as u64 + 1, *s));
+        assert!(history.record(MAIN_PUSH, i as u64 + 1, *s));
     }
     history.save_merged(&file.path()).expect("history saves");
     file
@@ -275,11 +278,12 @@ fn saving_merges_what_another_process_wrote_and_leaves_no_temp_file_behind() {
         [600, 700],
         "the saver learns the union too"
     );
-    let names: Vec<String> = std::fs::read_dir(dir.path())
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
         .expect("list")
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, ["eta.json"]);
+    names.sort();
+    assert_eq!(names, ["eta.json", "eta.json.lock"]);
 }
 
 // --- Through the poller --------------------------------------------------
@@ -290,11 +294,14 @@ async fn a_deployed_pipeline_is_recorded_once_from_its_push_to_its_marker_finish
     let mut poller = poller_over(&dir, &[]);
     poller.tick().await;
     // `created_at` 06:44:27.662, `deploy:origins` finished 06:57:47.209.
-    assert_eq!(poller.eta_history().samples("main-push"), [799]);
+    assert_eq!(poller.eta_history().samples(MAIN_PUSH), [799]);
     poller.tick().await;
-    assert_eq!(poller.eta_history().samples("main-push"), [799]);
+    assert_eq!(poller.eta_history().samples(MAIN_PUSH), [799]);
     assert!(
-        poller.eta_history().samples("hourly").is_empty(),
+        poller
+            .eta_history()
+            .samples("gitlab|https://gitlab.com|12345678|hourly")
+            .is_empty(),
         "a watch with no deployed row learns nothing"
     );
 }
@@ -307,7 +314,7 @@ async fn a_secondary_watch_with_deploy_markers_learns_too() {
         &[set_main("role", EditValue::String("secondary".into()))],
     );
     poller.tick().await;
-    assert_eq!(poller.eta_history().samples("main-push"), [799]);
+    assert_eq!(poller.eta_history().samples(MAIN_PUSH), [799]);
 }
 
 #[tokio::test]
@@ -315,7 +322,7 @@ async fn a_watch_with_eta_off_neither_records_nor_shows_an_estimate() {
     let dir = support::fixtures_dir().join("4cfaced9-deployed");
     let mut poller = poller_over(&dir, &[set_main("eta", EditValue::Boolean(false))]);
     poller.tick().await;
-    assert!(poller.eta_history().samples("main-push").is_empty());
+    assert!(poller.eta_history().samples(MAIN_PUSH).is_empty());
 
     let fixture = running_fixture("deploy:origins", "running");
     let history = seeded_history(&[600, 660, 720]);
@@ -431,7 +438,7 @@ async fn a_new_sample_is_written_to_the_file_and_a_tick_without_one_writes_nothi
     let file = TempPath::new("bw-eta-persist");
     let mut poller = poller_over(&dir, &[]).with_eta_history(file.path());
     poller.tick().await;
-    assert_eq!(EtaHistory::load(&file.path()).samples("main-push"), [799]);
+    assert_eq!(EtaHistory::load(&file.path()).samples(MAIN_PUSH), [799]);
 
     // Nothing new to learn: the file is left alone, so deleting it proves a
     // second tick did not write.

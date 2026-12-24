@@ -24,6 +24,10 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   The app and the command line are unaffected, and the JSON the CLI prints only gains keys
   (#208, #212, #213). `BridgeView` has a private field, so other crates read it but can no
   longer build one with a struct literal (#222).
+- **`bridgewatch-core`'s Rust API**, the state files: `NotifyLedger::save` takes `&mut
+  self`, `token_notifications` takes each account's `account_key`, and `notifications_for`
+  takes the watch's `notify::screen_key`. A program that stops polling, or replaces its
+  `Poller`, calls the new `Poller::save_pending` first (#176, #177).
 
 ### Added
 
@@ -118,6 +122,36 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
   next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
   `failures` (#203).
+
+### Fixed
+
+- **Two configurations no longer share one deploy estimate.** Deploy times were kept under
+  the watch's `id` alone in the one `eta.json` a user has, so two configurations with a
+  `main-push` on different projects mixed their samples, and a pipeline whose number had
+  been seen in the other project was never measured. They are now kept per forge, server,
+  project and watch. **After the upgrade a watch learns its estimate again**, from its next 3
+  deploys: the old samples do not say which project they measured, so they stay in the file
+  unused (#175).
+- **One account's token warning no longer silences another's.** Token warnings were
+  remembered under the account's name, so two configurations with a `gitlab` account on
+  different servers, or with different tokens, suppressed or cleared each other's. They are
+  now remembered per name, server and token source; no token, or anything made from one, is
+  written. A warning already given is not repeated by the upgrade (#176).
+- **Two processes saving at once no longer drop each other's records.** Saving `eta.json`
+  and the notification ledgers is now one locked step across processes. A file system that
+  cannot lock a file (some network mounts) is saved to without the lock, as before, and
+  there two saves in the same few milliseconds can still lose a record. What the last poll
+  could not save because another process was saving is tried again, for up to a second per
+  file, before `check`, `wait` or `watch` exits and when the app quits or reloads its
+  configuration; for that, SIGTERM now ends `watch` as Ctrl-C does, with the last verdict's
+  exit code. **Restart the app and every `watch` after upgrading**, the VS Code extension's
+  included (reload its window): a process of an older version takes no lock, and while it
+  runs it still overwrites what the newer ones save. For the ledger the loss was not a
+  matter of timing: two `bridgewatch watch` processes (one of them the VS Code extension's,
+  say) each wrote back their own copy, so what one had announced since the other started
+  was forgotten and could be announced again after a restart. Nor does one trim what
+  another still has on screen, also when the two show different branches under one watch
+  `id` (#177).
 
 ## [2.3.0] - 2026-12-18
 

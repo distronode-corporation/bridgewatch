@@ -165,7 +165,8 @@ enum Command {
     /// Poll continuously, printing one line per change.
     Watch(WatchArgs),
     /// Wait for one commit's pipeline on a watch to finish, then exit with its
-    /// verdict code. For scripts and coding agents. Read-only.
+    /// verdict code. For scripts and coding agents. Changes nothing on GitLab or
+    /// GitHub; deploy times it learns are saved locally, as `check` does.
     Wait(wait::WaitArgs),
     /// Sign in with GitHub or GitLab, sign out, or show who is signed in, for
     /// an account whose token source is token = { oauth = .. }.
@@ -1524,6 +1525,7 @@ async fn check(config_args: &ConfigArgs, args: CheckArgs) -> Outcome {
     } else {
         print!("{}", render::snapshot(&tick.snapshot));
     }
+    poller.save_pending();
     Ok(exit_code(&tick.snapshot))
 }
 
@@ -1568,18 +1570,31 @@ fn code_for(state: IconState) -> i32 {
 }
 
 async fn watch(config_args: &ConfigArgs, args: WatchArgs) -> Outcome {
-    watch_until(
-        config_args,
-        args,
-        tokio::signal::ctrl_c(),
-        NotifyLedger::cli_path(),
-    )
-    .await
+    watch_until(config_args, args, stop_signal(), NotifyLedger::cli_path()).await
+}
+
+/// Ctrl-C or, where there is one, SIGTERM: how the VS Code extension stops its
+/// `watch`, and what a service manager sends. Its default action would end the
+/// process without the last save.
+#[cfg(unix)]
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM can be handled");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}
+
+/// Ctrl-C.
+#[cfg(not(unix))]
+async fn stop_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// [`watch`], stopped by `interrupt` and keeping its notification ledger at
-/// `ledger` (unless a fixture is played): Ctrl-C and the CLI's ledger, from
-/// `watch`.
+/// `ledger` (unless a fixture is played): [`stop_signal`] and the CLI's ledger,
+/// from `watch`.
 async fn watch_until<F: Future>(
     config_args: &ConfigArgs,
     args: WatchArgs,
@@ -1633,11 +1648,11 @@ async fn watch_until<F: Future>(
     }
 
     let mut wake = bridgewatch_core::poll::WakeWatch::new();
-    loop {
+    let verdict = loop {
         wake.reset();
         let mut tick = tokio::select! {
             tick = poller.tick() => tick,
-            _ = &mut interrupt => return Ok(verdict),
+            _ = &mut interrupt => break verdict,
         };
         apply_selection_state(&mut tick.snapshot, &args.watches);
         verdict = exit_code(&tick.snapshot);
@@ -1677,7 +1692,7 @@ async fn watch_until<F: Future>(
         }
 
         if limit.is_some_and(|l| ticks >= l) {
-            return Ok(exit_code(&tick.snapshot));
+            break verdict;
         }
 
         // A wake from sleep polls at once: the sleep runs on the monotonic
@@ -1685,9 +1700,11 @@ async fn watch_until<F: Future>(
         tokio::select! {
             _ = tokio::time::sleep(tick.next_interval) => {}
             _ = wake.woke() => {}
-            _ = &mut interrupt => return Ok(verdict),
+            _ = &mut interrupt => break verdict,
         }
-    }
+    };
+    poller.save_pending();
+    Ok(verdict)
 }
 
 async fn fixture(config_args: &ConfigArgs, action: FixtureAction) -> Outcome {

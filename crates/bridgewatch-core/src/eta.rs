@@ -14,10 +14,10 @@
 //! job finished. The estimate is the median of the last [`MAX_SAMPLES`], and it
 //! is only offered once there are [`MIN_SAMPLES`] of them.
 //!
-//! ⚠️ Samples are keyed by the watch's `id`, which is the only identity a watch
-//! has: renaming a watch starts its history again, and pointing an existing id
-//! at another project keeps the old project's samples until newer ones push
-//! them out. Neither is worth a second key in the file.
+//! Samples are keyed by what the watch points at as well as its `id`
+//! ([`watch_key`]): the file is one per user, and two configurations may each
+//! have a `main-push` on a different project. Renaming a watch, or pointing it
+//! at another project, starts its history again.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::config::{Account, Watch};
+use crate::state;
 use crate::verdict::PipelineView;
 
 /// How many samples a watch keeps. The newest pipelines win.
@@ -132,18 +134,37 @@ pub fn is_running(row: &PipelineView, has_markers: bool) -> bool {
     }
 }
 
+/// The key a watch's samples are kept under:
+/// `<provider>|<server>|<project>|<watch id>`.
+///
+/// Provider and server are the account's, so the account's alias and its token
+/// do not matter: two accounts that see the same project see the same deploys.
+///
+/// ⚠️ An older version keyed by the id alone. A key of its is never read here
+/// (nothing says which project it measured, and two may be mixed in it) and
+/// never removed, so that version still finds it. The two shapes share one map
+/// because that version writes back what it knows and drops the rest: samples
+/// in a field of their own would be gone after its first save. An id spelled
+/// exactly like a key of this shape would be read as one, which no id is by
+/// accident.
+pub fn watch_key(account: &Account, watch: &Watch) -> String {
+    state::key(&[
+        account.provider.as_str(),
+        &state::server(&account.base_url),
+        &state::project(&watch.project),
+        &watch.id,
+    ])
+}
+
 /// Every watch's samples, persisted beside the notification ledger.
 ///
-/// ⚠️ One file for the app AND the CLI, where the ledger keeps two. The ledger
-/// split because two writers each dropped the other's keys, which re-announced
-/// pipelines on screen. Samples cannot be wrong that way: a sample is a fact
-/// about one pipeline, so [`EtaHistory::save_merged`] re-reads the file and
-/// takes the union before it writes, and a `bridgewatch check` both learns from
-/// the app's history and adds to it. The only race left is two writes inside
-/// the same few milliseconds, which costs one sample, not a wrong one.
+/// ⚠️ One file for the app AND the CLI, where the ledger keeps two: a sample is
+/// a fact about one pipeline, so [`EtaHistory::save_merged`] re-reads the file
+/// and takes the union before it writes, and a `bridgewatch check` both learns
+/// from the app's history and adds to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtaHistory {
-    /// Samples per watch id, in ascending pipeline id.
+    /// Samples per [`watch_key`], in ascending pipeline id.
     #[serde(default)]
     pub watches: BTreeMap<String, Vec<Sample>>,
 }
@@ -185,15 +206,15 @@ impl EtaHistory {
         Ok(history)
     }
 
-    /// Record one sample. Returns `false`, and changes nothing, when that
+    /// Record one sample under a watch's key. Returns `false`, and changes nothing, when that
     /// pipeline already has one, when `secs` is zero, or when the pipeline is
     /// older than every one of a full set of samples (it would be trimmed
     /// straight back out).
-    pub fn record(&mut self, watch: &str, pipeline_id: u64, secs: u64) -> bool {
+    pub fn record(&mut self, key: &str, pipeline_id: u64, secs: u64) -> bool {
         if secs == 0 {
             return false;
         }
-        let samples = self.watches.entry(watch.to_string()).or_default();
+        let samples = self.watches.entry(key.to_string()).or_default();
         if samples.iter().any(|s| s.pipeline_id == pipeline_id) {
             return false;
         }
@@ -203,16 +224,16 @@ impl EtaHistory {
     }
 
     /// Has this pipeline been measured for this watch?
-    pub fn contains(&self, watch: &str, pipeline_id: u64) -> bool {
+    pub fn contains(&self, key: &str, pipeline_id: u64) -> bool {
         self.watches
-            .get(watch)
+            .get(key)
             .is_some_and(|s| s.iter().any(|s| s.pipeline_id == pipeline_id))
     }
 
     /// A watch's samples, in seconds, oldest pipeline first.
-    pub fn samples(&self, watch: &str) -> Vec<u64> {
+    pub fn samples(&self, key: &str) -> Vec<u64> {
         self.watches
-            .get(watch)
+            .get(key)
             .map(|s| s.iter().map(|s| s.secs).collect())
             .unwrap_or_default()
     }
@@ -233,15 +254,42 @@ impl EtaHistory {
 
     /// Merge what is on disk into this history, then write the result.
     ///
+    /// The read, the merge and the write are one step to every other process
+    /// that saves: they happen under a lock on `<path>.lock`. An error of kind
+    /// `WouldBlock` means another process held it throughout and nothing was
+    /// written; this history still holds every sample, so a later call saves
+    /// them.
+    ///
     /// ⚠ Through [`crate::config::write_atomic`], as the ledger is: an
     /// interrupted plain write leaves a truncated file, which `load` would read
     /// as corrupt and every sample would go with it. A file that exists and
     /// does not parse is replaced by this history rather than merged, and was
     /// already warned about by `load`.
     pub fn save_merged(&mut self, path: &Path) -> std::io::Result<()> {
+        self.save_merged_within(path, state::LOCK_WAIT)
+    }
+
+    /// [`Self::save_merged`], waiting at most `wait` for the lock.
+    pub(crate) fn save_merged_within(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+    ) -> std::io::Result<()> {
+        self.save_merged_with(path, wait, &mut || ())
+    }
+
+    /// [`Self::save_merged_within`], with a step between its read and its write: where a test puts the other process.
+    fn save_merged_with(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+        between: &mut dyn FnMut(),
+    ) -> std::io::Result<()> {
+        let _lock = state::lock(path, wait)?;
         if let Ok(on_disk) = Self::read(path) {
             self.merge(&on_disk);
         }
+        between();
         // Maps keyed by strings: always serialisable.
         let body = serde_json::to_string(self).expect("the history serialises");
         crate::config::write_atomic(path, &body)
@@ -268,4 +316,64 @@ fn normalise(samples: &mut Vec<Sample>) {
 pub fn elapsed_since(created_at: Option<&str>, now: Timestamp) -> Option<i64> {
     let created: Timestamp = created_at?.parse().ok()?;
     Some(now.duration_since(created).as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_key_names_the_server_the_project_and_the_watch_and_nothing_of_the_account() {
+        let key = |alias: &str, account: &str, project: &str| {
+            let raw = format!(
+                "[accounts.{alias}]\n{account}\n[[watches]]\nid = \"main\"\n\
+                 account = \"{alias}\"\nproject = {project}\n"
+            );
+            let config: crate::Config = toml::from_str(&raw).expect("deserialises");
+            watch_key(&config.accounts[alias], &config.watches[0])
+        };
+        let env = r#"token = { env = "A" }"#;
+        assert_eq!(key("a", env, "7"), "gitlab|https://gitlab.com|7|main");
+        assert_eq!(key("b", "token = { own = true }", "7"), key("a", env, "7"));
+        assert_ne!(key("a", env, "8"), key("a", env, "7"));
+        assert_eq!(
+            key("a", "provider = \"github\"", "\"Acme/App\""),
+            "github|https://api.github.com|acme/app|main"
+        );
+        let on = |provider: &str| {
+            let raw = format!("provider = \"{provider}\"\nbase_url = \"https://ci.example\"");
+            key("a", &raw, "\"acme/app\"")
+        };
+        assert_ne!(on("gitlab"), on("github"), "two forges on one host");
+    }
+
+    /// Two processes save at once: the second arrives after the first has read
+    /// the file and before it writes. It is told to wait, and whichever writes
+    /// last still has both samples.
+    #[test]
+    fn a_save_that_lands_inside_another_save_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("bw-eta-race-{}", std::process::id()));
+        let path = dir.join("eta.json");
+        let mut app = EtaHistory::default();
+        app.record("w", 1, 600);
+        let mut cli = EtaHistory::default();
+        cli.record("w", 2, 700);
+
+        let mut inside = Ok(());
+        app.save_merged_with(&path, Duration::ZERO, &mut || {
+            inside = cli.save_merged_with(&path, Duration::ZERO, &mut || ());
+        })
+        .expect("the first save writes");
+        let after = cli.save_merged(&path);
+
+        let kept = EtaHistory::load(&path).samples("w");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(after.is_ok());
+        assert_eq!(kept, [600, 700]);
+        assert_eq!(
+            inside.expect_err("held back").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

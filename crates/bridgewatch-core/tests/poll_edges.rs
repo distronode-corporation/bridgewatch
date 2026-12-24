@@ -170,7 +170,12 @@ async fn a_ledger_or_history_that_cannot_be_saved_is_a_warning_and_the_tick_goes
     assert!(tick.snapshot.watches.iter().all(|w| w.error.is_none()));
     // Both were learned and kept in memory; neither reached the disk.
     assert!(poller.ledger().is_baselined("main-push"));
-    assert_eq!(poller.eta_history().samples("main-push"), [799]);
+    assert_eq!(
+        poller
+            .eta_history()
+            .samples("gitlab|https://gitlab.com|12345678|main-push"),
+        [799]
+    );
     assert!(std::fs::read_to_string(&blocker.0).unwrap() == "not a directory");
 }
 
@@ -496,7 +501,11 @@ async fn a_deploy_older_than_a_full_history_is_not_learned_and_nothing_is_writte
     let file = TempPath::new("bw-poll-edges-eta");
     let mut full = bridgewatch_core::eta::EtaHistory::default();
     for n in 0..bridgewatch_core::eta::MAX_SAMPLES as u64 {
-        assert!(full.record("main-push", u64::MAX - n, 100));
+        assert!(full.record(
+            "gitlab|https://gitlab.com|12345678|main-push",
+            u64::MAX - n,
+            100
+        ));
     }
     full.save_merged(&file.0).expect("history saves");
     let written = std::fs::metadata(&file.0).unwrap().modified().unwrap();
@@ -506,7 +515,9 @@ async fn a_deploy_older_than_a_full_history_is_not_learned_and_nothing_is_writte
     let mut poller = poller.with_eta_history(file.0.clone());
     poller.tick().await;
     assert_eq!(
-        poller.eta_history().samples("main-push"),
+        poller
+            .eta_history()
+            .samples("gitlab|https://gitlab.com|12345678|main-push"),
         vec![100; bridgewatch_core::eta::MAX_SAMPLES]
     );
     assert_eq!(

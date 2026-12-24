@@ -7,9 +7,9 @@
 //!
 //! For scripts and coding agents: "I pushed; tell me when it is green, and
 //! whether it deployed". It is `check` in a loop, narrowed to one commit: the
-//! same poller, the same rules, the same exit codes. It reads and never
-//! writes, so a read-only token is enough, and it keeps no notification
-//! ledger.
+//! same poller, the same rules, the same exit codes. It only reads from the
+//! forge, so a read-only token is enough, and it keeps no notification ledger.
+//! Like `check`, it adds the deploy times it learns to the shared `eta.json`.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -358,6 +358,7 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
     if let Some(err) = err {
         eprintln!("{err}");
     }
+    poller.save_pending();
     Ok(code)
 }
 

@@ -22,7 +22,10 @@ use crate::client::{AnnotationAnswer, CiClient, ClientError, ListQuery, RequestR
 use crate::config::{Config, JobsMode, ProjectRef, Provider, Role, Watch, WatchRules};
 use crate::eta::EtaHistory;
 use crate::model::{Bridge, Pipeline, PipelineDetail};
-use crate::notify::{Notification, NotifyLedger, notifications_for, token_notifications};
+use crate::notify::{
+    Notification, NotifyLedger, account_key, notifications_for, screen_key, token_notifications,
+};
+use crate::state;
 use crate::status::{JobClass, Status};
 use crate::verdict::{
     DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
@@ -87,6 +90,11 @@ struct WatchState {
     /// over a single dropped connection, while the cache still holds every
     /// detail the last tick built — an answer that is both wrong and available.
     last_view: Option<WatchView>,
+    /// What the deploy-time history knows this watch by
+    /// ([`crate::eta::watch_key`]).
+    key: String,
+    /// What the ledger keeps its rows on screen under ([`screen_key`]).
+    screen_key: String,
     /// Commit titles by sha, for the rows on screen ([`fill_titles`]): `None`
     /// is a commit known to have no title to show. Trimmed to this tick's rows.
     titles: HashMap<String, Option<String>>,
@@ -113,6 +121,11 @@ pub struct Poller {
     /// of [`Poller::tick`], so the GUI and `bridgewatch check` both learn.
     eta: EtaHistory,
     eta_path: Option<std::path::PathBuf>,
+    /// Samples were learned that no save has written yet.
+    eta_unsaved: bool,
+    /// What each account's token warnings are kept under, by account name
+    /// ([`crate::notify::account_key`]).
+    token_keys: BTreeMap<String, String>,
     /// What "now" is for an estimate's elapsed time. The wall clock, except
     /// in a test that has to put a pipeline a known distance into its run.
     clock: Clock,
@@ -166,7 +179,9 @@ impl Poller {
         ring: RequestRing,
     ) -> Result<Self, crate::config::ConfigError> {
         let mut watches = Vec::new();
+        let unknown = crate::config::Account::default();
         for watch in &config.watches {
+            let account = config.accounts.get(&watch.account).unwrap_or(&unknown);
             watches.push(WatchState {
                 rules: WatchRules::compile(watch)?,
                 policy: PollPolicy::new(
@@ -190,6 +205,8 @@ impl Poller {
                 not_found_hint: config.accounts.get(&watch.account).and_then(|a| {
                     crate::oauth::not_found_hint(a, &crate::oauth::BuiltinClients::shipped())
                 }),
+                key: crate::eta::watch_key(account, watch),
+                screen_key: screen_key(account, watch),
                 watch: watch.clone(),
                 cache: PipelineCache::new(),
                 last_bridges: HashMap::new(),
@@ -221,6 +238,12 @@ impl Poller {
             ledger_path: None,
             eta: EtaHistory::default(),
             eta_path: None,
+            eta_unsaved: false,
+            token_keys: config
+                .accounts
+                .iter()
+                .map(|(name, account)| (name.clone(), account_key(name, account)))
+                .collect(),
             clock: Arc::new(jiff::Timestamp::now),
             sender,
             last_any_live: false,
@@ -461,6 +484,37 @@ impl Poller {
         self
     }
 
+    /// Save what no tick could, because another process held the lock: for a
+    /// program that polls no more with this poller, as it is about to exit or
+    /// to build another. Does nothing when everything is saved, and waits up to
+    /// a second per file otherwise.
+    pub fn save_pending(&mut self) {
+        self.save_state(state::LOCK_WAIT);
+    }
+
+    /// Write what the ledger and the history learned, waiting at most `wait`
+    /// for each file's lock. What could not be saved is kept for the next call:
+    /// a restart would lose it.
+    fn save_state(&mut self, wait: std::time::Duration) {
+        // Only when something was recorded: an idle tick leaves the file alone.
+        if let Some(path) = &self.ledger_path
+            && let Err(e) = self.ledger.save_if_changed_within(path, wait)
+        {
+            tracing::warn!(error = %e, "could not persist the notification ledger");
+        }
+        // Only when a sample arrived, which is once per deployed pipeline, so
+        // a `check` against a settled estate reads the file once and writes
+        // nothing.
+        if self.eta_unsaved
+            && let Some(path) = &self.eta_path
+        {
+            match self.eta.save_merged_within(path, wait) {
+                Ok(()) => self.eta_unsaved = false,
+                Err(e) => tracing::warn!(error = %e, "could not persist the deploy-time history"),
+            }
+        }
+    }
+
     /// Read the time from `clock` rather than the wall. Only an estimate's
     /// elapsed time reads it.
     pub fn with_clock(
@@ -626,7 +680,6 @@ impl Poller {
         // One clock for the whole apply phase, so two rows of one tick cannot
         // disagree about what time it is.
         let now = (self.clock)();
-        let mut learned = false;
 
         for (state, turn) in self.watches.iter_mut().zip(turns) {
             match turn {
@@ -681,13 +734,18 @@ impl Poller {
                     // watch's state. Learning before annotating is what lets
                     // the tick that records the third sample show the first
                     // estimate.
-                    learned |= learn_eta(&mut self.eta, state, &view);
+                    self.eta_unsaved |= learn_eta(&mut self.eta, state, &view);
                     annotate_eta(&self.eta, state, &mut view, now);
                     if let Some(e) = &view.error {
                         errors.push(format!("{}: {e}", state.watch.id));
                     }
                     log_transition(&state.watch.id, state.last_view.as_ref(), &view);
-                    notifications.extend(notifications_for(&state.watch, &view, &mut self.ledger));
+                    notifications.extend(notifications_for(
+                        &state.watch,
+                        &state.screen_key,
+                        &view,
+                        &mut self.ledger,
+                    ));
                     state.last_view = Some(view.clone());
                     views.push(view);
                 }
@@ -722,25 +780,12 @@ impl Poller {
         notifications.extend(token_notifications(
             &tokens,
             &healthy,
+            &self.token_keys,
             &mut self.ledger,
             now_secs,
         ));
 
-        // Only when something was recorded: an idle tick leaves the file alone.
-        if let Some(path) = &self.ledger_path
-            && let Err(e) = self.ledger.save_if_changed(path)
-        {
-            tracing::warn!(error = %e, "could not persist the notification ledger");
-        }
-        // Only when a sample arrived, which is once per deployed pipeline, so
-        // a `check` against a settled estate reads the file once and writes
-        // nothing.
-        if learned
-            && let Some(path) = &self.eta_path
-            && let Err(e) = self.eta.save_merged(path)
-        {
-            tracing::warn!(error = %e, "could not persist the deploy-time history");
-        }
+        self.save_state(state::TICK_WAIT);
 
         let snapshot = Snapshot {
             icon_state: Snapshot::icon_from_watches(&views),
@@ -914,7 +959,7 @@ fn learn_eta(history: &mut EtaHistory, state: &WatchState, view: &WatchView) -> 
         let Some(marker) = &row.deploy_marker else {
             continue;
         };
-        if history.contains(&state.watch.id, row.id) {
+        if history.contains(&state.key, row.id) {
             continue;
         }
         // ⚠ Usually this tick's cached detail. A list failure shows the last
@@ -933,7 +978,7 @@ fn learn_eta(history: &mut EtaHistory, state: &WatchState, view: &WatchView) -> 
         let Some(secs) = crate::eta::deploy_sample(row.created_at.as_deref(), finished_at) else {
             continue;
         };
-        if history.record(&state.watch.id, row.id, secs) {
+        if history.record(&state.key, row.id, secs) {
             tracing::debug!(
                 watch = %state.watch.id,
                 pipeline = row.id,
@@ -955,7 +1000,7 @@ fn annotate_eta(
     now: jiff::Timestamp,
 ) {
     let has_markers = !state.watch.deploy_markers.is_empty();
-    let samples = history.samples(&state.watch.id);
+    let samples = history.samples(&state.key);
     for row in &mut view.rows {
         row.eta = if state.watch.eta && crate::eta::is_running(row, has_markers) {
             crate::eta::elapsed_since(row.created_at.as_deref(), now)

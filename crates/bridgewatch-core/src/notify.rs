@@ -18,7 +18,8 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ClickTarget, Watch};
+use crate::config::{Account, ClickTarget, TokenSource, Watch};
+use crate::state;
 use crate::verdict::{IconState, JobView, PipelineView, WatchView};
 
 /// The kinds of thing bridgewatch will tell you about.
@@ -104,16 +105,39 @@ pub struct NotifyLedger {
     #[serde(default)]
     pub failing: BTreeSet<String>,
     /// Token-health warnings already delivered (F3), apart from `seen` so the
-    /// pipeline-keyed trimming never drops one: `<account>|<state>|...`.
+    /// pipeline-keyed trimming never drops one: `<account key>|<state>|...`,
+    /// with [`account_key`] in front.
     #[serde(default)]
     pub tokens: BTreeSet<String>,
     /// The pipeline ids each primary watch last had on screen, which trimming
-    /// never touches. Rebuilt by every tick, so never written to disk.
-    #[serde(skip)]
+    /// never touches, by [`screen_key`]: the file is one per user, and two
+    /// configurations may show different rows of one project. Rebuilt by every
+    /// tick, and in the file so that another process's save does not trim them
+    /// either. A watch that is no longer configured keeps its last few there.
+    #[serde(default)]
     on_screen: BTreeMap<String, BTreeSet<u64>>,
     /// Something was recorded since the ledger was loaded or last saved.
     #[serde(skip)]
     dirty: bool,
+    /// What this process and the file last agreed on.
+    #[serde(skip)]
+    synced: Synced,
+}
+
+/// The parts of a [`NotifyLedger`] that lose entries as well as gain them, as
+/// they were when it was last loaded or saved: what a save compares with to
+/// tell what THIS process changed. The other two sets only grow.
+///
+/// ⛔ An entry this process changes is put here as the opposite of what it is
+/// now, so that it differs even when it was changed back before the save.
+/// Another process may have changed it in the file in between, and compared
+/// with what was loaded, a warning taken back and given again looked like
+/// nothing to save.
+#[derive(Debug, Clone, Default)]
+struct Synced {
+    failing: BTreeSet<String>,
+    tokens: BTreeSet<String>,
+    on_screen: BTreeMap<String, BTreeSet<u64>>,
 }
 
 /// How many keys a ledger keeps before the oldest are dropped.
@@ -142,10 +166,10 @@ impl NotifyLedger {
 
     /// The CLI's ledger, `notify-cli.json` beside the app's.
     ///
-    /// ⛔ Separate on purpose. The app and a `bridgewatch watch` running at the
-    /// same time each load the ledger, add to their copy and write it back, so
-    /// sharing one file meant the last writer silently deleted the other's
-    /// keys and both re-announced pipelines the other had already announced.
+    /// ⛔ Separate on purpose. The app and a `bridgewatch watch` each deliver
+    /// their own notifications, so what one has said must not count as said by
+    /// the other on its next start. Every CLI process shares this one, the
+    /// `watch` the VS Code extension starts included: see [`Self::save`].
     pub fn cli_path() -> PathBuf {
         Self::path_named("notify-cli.json")
     }
@@ -165,10 +189,22 @@ impl NotifyLedger {
     /// corrupt dedupe file must not stop the app, it can only cost one repeated
     /// notification.
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+        let mut ledger = Self::read(path).unwrap_or_default();
+        ledger.sync();
+        ledger
+    }
+
+    fn sync(&mut self) {
+        self.synced = Synced {
+            failing: self.failing.clone(),
+            tokens: self.tokens.clone(),
+            on_screen: self.on_screen.clone(),
+        };
+    }
+
+    fn read(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
     }
 
     /// Write the ledger if anything was recorded since it was loaded or last
@@ -178,24 +214,88 @@ impl NotifyLedger {
     /// something is live, and a tick that learned nothing used to rewrite up
     /// to [`LEDGER_MAX_KEYS`] keys anyway.
     pub fn save_if_changed(&mut self, path: &Path) -> std::io::Result<()> {
+        self.save_if_changed_within(path, state::LOCK_WAIT)
+    }
+
+    /// [`Self::save_if_changed`], waiting at most `wait` for the lock.
+    pub(crate) fn save_if_changed_within(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+    ) -> std::io::Result<()> {
         if !self.dirty {
             return Ok(());
         }
-        self.save(path)?;
+        self.save_with(path, wait, &mut || ())?;
         self.dirty = false;
         Ok(())
     }
 
-    /// Write the ledger, creating the directory if needed.
+    /// Write what this process recorded into the file, keeping what other
+    /// processes wrote to it since, and creating the directory if needed.
+    ///
+    /// ⛔ Under a lock, and into what the file holds NOW. Two `bridgewatch
+    /// watch` processes share one ledger for as long as both run, and writing
+    /// back only this process's copy deleted every key the other had recorded
+    /// since this one started: its next start then announced those again. An
+    /// error of kind `WouldBlock` means another process held the lock
+    /// throughout and nothing was written.
+    ///
+    /// ⚠️ What the others wrote goes to the file only, never into this
+    /// ledger: each process delivers to its own reader, and one must not fall
+    /// silent because another spoke first.
     ///
     /// ⚠ Through [`crate::config::write_atomic`]. A plain write that was
     /// interrupted (a full disk, a kill mid-tick) left a truncated file, which
     /// `load` reads as EMPTY: the next start then had no baselines and
     /// re-announced everything on screen.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
+        self.save_with(path, state::LOCK_WAIT, &mut || ())
+    }
+
+    /// [`Self::save`], waiting at most `wait` for the lock, with a step
+    /// between its read and its write: where a test puts the other process.
+    fn save_with(
+        &mut self,
+        path: &Path,
+        wait: std::time::Duration,
+        between: &mut dyn FnMut(),
+    ) -> std::io::Result<()> {
+        let _lock = state::lock(path, wait)?;
+        let merged = Self::read(path).map(|on_disk| self.merged_into(on_disk));
+        between();
         // Sets and maps keyed by strings: always serialisable.
-        let body = serde_json::to_string(self).expect("the ledger serialises");
-        crate::config::write_atomic(path, &body)
+        let body =
+            serde_json::to_string(merged.as_ref().unwrap_or(self)).expect("the ledger serialises");
+        crate::config::write_atomic(path, &body)?;
+        self.sync();
+        Ok(())
+    }
+
+    /// `on_disk` with this process's changes applied.
+    ///
+    /// `seen` and `baselined` are only ever added to, so they are the union. A
+    /// key another process trimmed may be in it again, but is among the oldest
+    /// here too, so the trim below drops it and nothing newer. The rest also
+    /// loses entries, and a union would bring back what another process has
+    /// cleared, or keep what this one has: only the difference since the last
+    /// sync is applied.
+    fn merged_into(&self, mut on_disk: Self) -> Self {
+        fn apply(to: &mut BTreeSet<String>, now: &BTreeSet<String>, before: &BTreeSet<String>) {
+            to.retain(|k| now.contains(k) || !before.contains(k));
+            to.extend(now.difference(before).cloned());
+        }
+        on_disk.seen.extend(self.seen.iter().cloned());
+        on_disk.baselined.extend(self.baselined.iter().cloned());
+        apply(&mut on_disk.failing, &self.failing, &self.synced.failing);
+        apply(&mut on_disk.tokens, &self.tokens, &self.synced.tokens);
+        for (watch, ids) in &self.on_screen {
+            if self.synced.on_screen.get(watch) != Some(ids) {
+                on_disk.on_screen.insert(watch.clone(), ids.clone());
+            }
+        }
+        on_disk.trim(None);
+        on_disk
     }
 
     /// Has this key already been delivered?
@@ -239,17 +339,26 @@ impl NotifyLedger {
             return;
         }
         self.dirty = true;
-        while self.seen.len() > LEDGER_MAX_KEYS {
-            let Some(victim) = self
-                .seen
-                .iter()
-                .filter(|k| **k != key && !self.is_on_screen(key_pipeline_id(k)))
-                .min_by_key(|k| (key_pipeline_id(k), k.as_str()))
-                .cloned()
-            else {
-                break;
-            };
-            self.seen.remove(&victim);
+        self.trim(Some(&key));
+    }
+
+    /// Drop the oldest pipelines' keys past the cap, by the rules
+    /// [`Self::record`] gives, and never `keep`.
+    fn trim(&mut self, keep: Option<&str>) {
+        let over = self.seen.len().saturating_sub(LEDGER_MAX_KEYS);
+        if over == 0 {
+            return;
+        }
+        let mut victims: Vec<(u64, String)> = self
+            .seen
+            .iter()
+            .filter(|k| Some(k.as_str()) != keep)
+            .map(|k| (key_pipeline_id(k), k.clone()))
+            .filter(|(id, _)| !self.is_on_screen(*id))
+            .collect();
+        victims.sort_unstable();
+        for (_, key) in victims.into_iter().take(over) {
+            self.seen.remove(&key);
         }
     }
 
@@ -283,12 +392,47 @@ impl NotifyLedger {
         let was = self.failing.contains(watch);
         if failing && !was {
             self.failing.insert(watch.to_string());
+            self.synced.failing.remove(watch);
             self.dirty = true;
         } else if !failing && was {
             self.failing.remove(watch);
+            self.synced.failing.insert(watch.to_string());
             self.dirty = true;
         }
         was
+    }
+
+    /// Record a token warning under the account's own key, taking over the one
+    /// an older version keyed by the alias alone. Returns whether it is new.
+    fn record_token(&mut self, own: &str, alias: &str, state: &str) -> bool {
+        let said_before_upgrade = own != alias && self.forget_token(&format!("{alias}|{state}"));
+        let key = format!("{own}|{state}");
+        let new = self.tokens.insert(key.clone());
+        if new {
+            self.synced.tokens.remove(&key);
+            self.dirty = true;
+        }
+        new && !said_before_upgrade
+    }
+
+    /// Drop a token warning's key. Returns whether it was there.
+    fn forget_token(&mut self, key: &str) -> bool {
+        let was = self.tokens.remove(key);
+        if was {
+            self.synced.tokens.insert(key.to_string());
+            self.dirty = true;
+        }
+        was
+    }
+
+    /// Record which pipelines a watch has on screen. Only a change is worth a
+    /// save: an idle tick shows what the last one did.
+    fn show(&mut self, screen_key: &str, rows: BTreeSet<u64>) {
+        if self.on_screen.get(screen_key) != Some(&rows) {
+            self.on_screen.insert(screen_key.to_string(), rows);
+            self.synced.on_screen.remove(screen_key);
+            self.dirty = true;
+        }
     }
 }
 
@@ -377,8 +521,12 @@ fn newest_settled(view: &WatchView) -> Option<(&PipelineView, bool)> {
 /// Returns an empty list for a secondary watch, and for a watch that has not yet
 /// been baselined — in which case every key that *would* have fired is recorded,
 /// so the next tick only reports genuine changes.
+///
+/// `screen_key` is the watch's [`screen_key`]: what the ledger keeps the rows on
+/// screen under.
 pub fn notifications_for(
     watch: &Watch,
+    screen_key: &str,
     view: &WatchView,
     ledger: &mut NotifyLedger,
 ) -> Vec<Notification> {
@@ -398,9 +546,7 @@ pub fn notifications_for(
 
     // Before anything is recorded, so a row of this tick cannot be trimmed to
     // make room for another of its own keys.
-    ledger
-        .on_screen
-        .insert(watch.id.clone(), view.rows.iter().map(|r| r.id).collect());
+    ledger.show(screen_key, view.rows.iter().map(|r| r.id).collect());
 
     let baselining = !ledger.is_baselined(&watch.id);
     let mut out = Vec::new();
@@ -762,42 +908,102 @@ pub fn batch(notifications: Vec<Notification>) -> Vec<Notification> {
     }]
 }
 
+/// What an account's token warnings are kept under:
+/// `<alias>|<server>|<token source>`.
+///
+/// The ledger is shared by every configuration, and two of them may each have
+/// a `gitlab` account on another server or with another token. Who the token
+/// belongs to is not asked: that costs a request, and a refused token cannot
+/// answer it.
+///
+/// ⛔ The source is WHERE the token comes from (a variable's name, a credential
+/// store entry's), never the token or anything derived from it. A `command` is
+/// its program alone, because an argument can hold a token
+/// (`["sh", "-c", "echo glpat-..."]`): two accounts with the same alias and
+/// server that run one program with different arguments share a key.
+pub fn account_key(alias: &str, account: &Account) -> String {
+    let server = state::server(&account.base_url);
+    let source: Vec<&str> = match &account.token {
+        TokenSource::Keyring { service, user } => vec!["keyring", service, user],
+        TokenSource::Env(name) => vec!["env", name],
+        TokenSource::Command(argv) => {
+            let program = argv.first().map(String::as_str).unwrap_or_default();
+            vec!["command", program]
+        }
+        // Both are stored per alias, and bound to the server.
+        TokenSource::Own(_) => vec!["own"],
+        TokenSource::Oauth(_) => vec!["oauth"],
+    };
+    state::key(&[&[alias, &server], source.as_slice()].concat())
+}
+
+/// What the rows a watch has on screen are kept under: its
+/// [`crate::eta::watch_key`] and every setting that picks the rows.
+///
+/// ⛔ The settings are part of it. Two configurations can give one id to two
+/// branches of a project, and under one key each save would replace what the
+/// other has on screen, and leave it to be trimmed and announced again. `mine`
+/// means the account's own pipelines, so there the account is part of it too.
+pub fn screen_key(account: &Account, watch: &Watch) -> String {
+    let sources: Vec<&str> = watch.sources.iter().map(String::as_str).collect();
+    let window = watch.commit_group_window().map(|secs| secs.to_string());
+    let owner = watch.mine.then(|| account_key(&watch.account, account));
+    let picks = state::key(&[
+        &watch.ref_pattern,
+        &state::key(&sources),
+        watch.workflow.as_deref().unwrap_or_default(),
+        &window.unwrap_or_default(),
+        &owner.unwrap_or_default(),
+        &watch.show.max_rows.to_string(),
+        &watch.show.settled.to_string(),
+    ]);
+    format!("{}|{picks}", crate::eta::watch_key(account, watch))
+}
+
 /// The token-health notifications of one tick: each warning ONCE.
 ///
 /// `health` is every account with something to say at `now` (Unix seconds,
 /// the clock [`crate::health::assess`] read); `healthy` the accounts whose
 /// credential an answer accepted this tick, whether or not an expiry still
 /// warns: their "revoked", "invalid" and dateless "expired" records are
-/// forgotten, so a later refusal is said again.
+/// forgotten, so a later refusal is said again. `keys` is each account's
+/// [`account_key`] by alias; an account missing from it is keyed by its alias.
 ///
 /// The keys (in [`NotifyLedger::tokens`]):
 ///
-/// - `expiring`: `<account>|expiring|<hours>|<expires_at>`, at 72 and 24 h. A
-///   credential first seen inside 24 h records the 72 h key unsaid, so it is
+/// - `expiring`: `<account key>|expiring|<hours>|<expires_at>`, at 72 and 24 h.
+///   A credential first seen inside 24 h records the 72 h key unsaid, so it is
 ///   one warning, not two at once.
-/// - `expired`: `<account>|expired|<expires_at or ->`, and both warnings'
+/// - `expired`: `<account key>|expired|<expires_at or ->`, and both warnings'
 ///   keys unsaid.
-/// - `revoked` and `invalid`: `<account>|revoked`, `<account>|invalid`.
+/// - `revoked` and `invalid`: `<account key>|revoked`, `<account key>|invalid`.
 ///
 /// A new expiry (a token replaced) is a new key, and warns again.
+///
+/// ⚠️ An older version wrote the alias alone in front. Such a key counts as
+/// said for the first account of that alias to reach it, and becomes that
+/// account's own, so upgrading does not repeat a warning. A healthy account
+/// clears it with its own: whose it was is not known, and a warning said
+/// twice is better than one never said.
 pub fn token_notifications(
     health: &[crate::health::TokenHealth],
     healthy: &[String],
+    keys: &BTreeMap<String, String>,
     ledger: &mut NotifyLedger,
     now: i64,
 ) -> Vec<Notification> {
     use crate::health::{ExpiryOf, HealthState, WARN_HOURS};
+    let key_of = |account: &String| keys.get(account).unwrap_or(account).clone();
     for account in healthy {
         // `expired|-` too: an expiry nobody stated is no date to key on, so
         // a later one would be silenced by this one (cubic, #66).
-        for key in [
-            format!("{account}|{}", HealthState::Revoked.as_str()),
-            format!("{account}|{}", HealthState::Invalid.as_str()),
-            format!("{account}|{}|-", HealthState::Expired.as_str()),
+        for state in [
+            HealthState::Revoked.as_str().to_string(),
+            HealthState::Invalid.as_str().to_string(),
+            format!("{}|-", HealthState::Expired.as_str()),
         ] {
-            if ledger.tokens.remove(&key) {
-                ledger.dirty = true;
-            }
+            ledger.forget_token(&format!("{}|{state}", key_of(account)));
+            ledger.forget_token(&format!("{account}|{state}"));
         }
     }
     let mut out = Vec::new();
@@ -806,8 +1012,8 @@ pub fn token_notifications(
             .expires_at
             .map(|a| a.to_string())
             .unwrap_or_else(|| "-".into());
-        let warning = |hours: u32| format!("{}|expiring|{hours}|{at}", h.account);
-        let (key, unsaid): (String, Vec<String>) = match h.state {
+        let warning = |hours: u32| format!("expiring|{hours}|{at}");
+        let (said, unsaid): (String, Vec<String>) = match h.state {
             HealthState::Expiring => {
                 let hours = h.warn_hours.unwrap_or(WARN_HOURS[0]);
                 let wider = WARN_HOURS
@@ -818,22 +1024,21 @@ pub fn token_notifications(
                 (warning(hours), wider)
             }
             HealthState::Expired => (
-                format!("{}|expired|{at}", h.account),
+                format!("expired|{at}"),
                 WARN_HOURS.iter().map(|w| warning(*w)).collect(),
             ),
             HealthState::Revoked | HealthState::Invalid => {
-                (format!("{}|{}", h.account, h.state.as_str()), Vec::new())
+                (h.state.as_str().to_string(), Vec::new())
             }
         };
-        for k in unsaid {
-            if ledger.tokens.insert(k) {
-                ledger.dirty = true;
-            }
+        let own = key_of(&h.account);
+        for state in unsaid {
+            ledger.record_token(&own, &h.account, &state);
         }
-        if !ledger.tokens.insert(key.clone()) {
+        if !ledger.record_token(&own, &h.account, &said) {
             continue;
         }
-        ledger.dirty = true;
+        let key = format!("{own}|{said}");
         let what = match h.of {
             ExpiryOf::Token => "token",
             ExpiryOf::SignIn => "sign-in",
@@ -864,4 +1069,140 @@ pub fn token_notifications(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Each source names where the token is, and a command's arguments, which
+    /// can be the token itself, are left out.
+    #[test]
+    fn an_account_key_names_the_server_and_the_source_and_holds_no_token() {
+        let key = |token: &str| {
+            let raw = format!("base_url = \"https://u:glpat-x@ci.example/git/\"\ntoken = {token}");
+            account_key("lab", &toml::from_str(&raw).expect("deserialises"))
+        };
+        for (token, source) in [
+            (r#"{ env = "TOK" }"#, "env|TOK"),
+            (
+                r#"{ keyring = { service = "s", user = "u" } }"#,
+                "keyring|s|u",
+            ),
+            (
+                r#"{ command = ["sh", "-c", "echo glpat-x"] }"#,
+                "command|sh",
+            ),
+            (r#"{ own = true }"#, "own"),
+            (r#"{ oauth = true }"#, "oauth"),
+        ] {
+            assert_eq!(key(token), format!("lab|https://ci.example/git|{source}"));
+        }
+    }
+
+    /// Every setting that picks the rows is in the key, and nothing else is.
+    #[test]
+    fn a_screen_key_tells_apart_what_shows_different_rows() {
+        let key = |account: &str, watch: &str| {
+            let raw = format!(
+                "[accounts.a]\n{account}\n[[watches]]\nid = \"w\"\naccount = \"a\"\n\
+                 project = 7\n{watch}\n"
+            );
+            let config: crate::Config = toml::from_str(&raw).expect("deserialises");
+            screen_key(&config.accounts["a"], &config.watches[0])
+        };
+        let env = r#"token = { env = "A" }"#;
+        let own = "token = { own = true }";
+        let picks = [
+            "",
+            "ref = \"next\"",
+            "sources = [\"push\"]",
+            "sources = [\"push\", \"web\"]",
+            "workflow = \"ci.yml\"",
+            "group = \"commit\"",
+            "group = \"commit\"\nfan_out_secs = 5",
+            "mine = true",
+            "show = { max_rows = 2 }",
+            "show = { settled = 0 }",
+        ];
+        let keys: BTreeSet<String> = picks.iter().map(|w| key(env, w)).collect();
+        assert_eq!(keys.len(), picks.len(), "{keys:?}");
+        assert!(
+            keys.iter()
+                .all(|k| k.starts_with("gitlab|https://gitlab.com|7|w|"))
+        );
+        assert_ne!(key(env, "mine = true"), key(own, "mine = true"));
+        assert_eq!(
+            key(env, ""),
+            key(own, "eta = false\nshow = { jobs = \"failures\" }")
+        );
+    }
+
+    /// What this process last did to a record counts, also when it did two
+    /// things since its last save and is back where it was: another process may
+    /// have changed the file in between.
+    #[test]
+    fn a_record_changed_and_changed_back_before_a_save_is_still_saved() {
+        let dir = std::env::temp_dir().join(format!("bw-ledger-back-{}", std::process::id()));
+        let path = dir.join("notify-cli.json");
+        let mut ours = NotifyLedger::default();
+        ours.record_token("a", "a", "revoked");
+        ours.set_failing("red", true);
+        ours.save(&path).expect("saves");
+        let mut other = NotifyLedger::load(&path);
+        other.forget_token("a|revoked");
+        other.record_token("b", "b", "revoked");
+        other.set_failing("red", false);
+        other.set_failing("green", true);
+        other.save(&path).expect("saves");
+
+        // Accepted and refused again; warned about and accepted again.
+        ours.forget_token("a|revoked");
+        assert!(ours.record_token("a", "a", "revoked"), "said again");
+        ours.record_token("b", "b", "revoked");
+        ours.forget_token("b|revoked");
+        ours.set_failing("red", false);
+        ours.set_failing("red", true);
+        ours.set_failing("green", true);
+        ours.set_failing("green", false);
+        ours.save_if_changed(&path).expect("saves");
+
+        let kept = NotifyLedger::load(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(kept.tokens, ["a|revoked".to_string()].into());
+        assert_eq!(kept.failing, ["red".to_string()].into());
+    }
+
+    /// Two `watch` processes save the ledger they share at once: the second
+    /// arrives between the first's read and its write.
+    #[test]
+    fn a_save_that_lands_inside_another_save_loses_no_key() {
+        let dir = std::env::temp_dir().join(format!("bw-ledger-race-{}", std::process::id()));
+        let path = dir.join("notify-cli.json");
+        let mut terminal = NotifyLedger::load(&path);
+        terminal.record("1|deployed|".into());
+        let mut editor = NotifyLedger::load(&path);
+        editor.record("2|deployed|".into());
+
+        let mut inside = Ok(());
+        terminal
+            .save_with(&path, Duration::ZERO, &mut || {
+                inside = editor.save_with(&path, Duration::ZERO, &mut || ());
+            })
+            .expect("the first save writes");
+        let after = editor.save(&path);
+
+        let kept = NotifyLedger::load(&path).seen;
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(after.is_ok());
+        assert_eq!(
+            kept.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["1|deployed|", "2|deployed|"]
+        );
+        assert_eq!(
+            inside.expect_err("held back").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

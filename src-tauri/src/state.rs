@@ -19,7 +19,7 @@ use bridgewatch_core::config::{Config, PollConfig, RateLimitBackoff};
 use bridgewatch_core::poll::{PollNow, PollPolicy};
 use bridgewatch_core::verdict::Snapshot;
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use bridgewatch_core::token::{AskOnce, SystemTokenProvider};
 
@@ -70,6 +70,8 @@ pub struct Inner {
     /// The failures acknowledged in the popover, which the tray draws a level
     /// lower. In memory, like a pause: nothing about them is written anywhere.
     pub acks: bridgewatch_core::verdict::Acknowledgements,
+    /// The poll loop, from `poller::start` until `poller::stop`.
+    pub poll_task: Option<tauri::async_runtime::JoinHandle<()>>,
 }
 
 /// Shared application state, reachable from every command and from the poller.
@@ -85,6 +87,9 @@ pub struct AppState {
     /// Raised to ask the poller to retry its refused accounts now, in place
     /// (`Poller::retry_refused`): after a token is saved, and on a Refresh.
     pub retry_refused: Arc<Notify>,
+    /// True once the app is quitting, which ends the poll loop. See
+    /// `poller::stop`.
+    pub quitting: watch::Sender<bool>,
     /// The outstanding confirmation for a sensitive write, if any.
     pub confirmations: crate::guard::Confirmations,
     /// The credential store the poller reads through: the system's, asking
@@ -182,10 +187,12 @@ impl AppState {
                 refused: Vec::new(),
                 quiet: Default::default(),
                 acks: Default::default(),
+                poll_task: None,
             }),
             poll_now: Arc::new(Notify::new()),
             reload: Arc::new(Notify::new()),
             retry_refused: Arc::new(Notify::new()),
+            quitting: watch::Sender::new(false),
             confirmations: Default::default(),
             approvals: AskOnce::new(SystemTokenProvider),
         }

@@ -87,7 +87,8 @@ A write (retry or play) takes the same path in reverse, only from an account wit
   from gh, glab, an environment variable or a command are read where they are, never copied.
 - **The state directory** (`~/Library/Application Support/bridgewatch` on macOS,
   `$XDG_STATE_HOME/bridgewatch` on Linux): the notification ledgers (`notify.json` for the app,
-  `notify-cli.json` for the CLI) and `eta.json`.
+  `notify-cli.json` for the CLI) and `eta.json`. Each has an empty `<name>.lock` beside it, which a
+  save locks, where the file system can, for its read, merge and write.
 - **The log directory**: the app's daily log files, seven days kept (see [SECURITY.md](SECURITY.md#the-log-file)).
 - **In memory only**: the last snapshot, the request ring, the confirmation ids for pending edits.
 

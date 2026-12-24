@@ -53,3 +53,33 @@ Which desktops report a click on a notification (`tauri-plugin-notification` 2.8
 | macOS | Yes. A notification with a link carries an **Open** button; a click on it or on the banner opens the job. |
 | Linux, BSDs | Yes, on a notification server that offers actions (GNOME Shell and KDE Plasma do); one that does not reports nothing. |
 | Windows | Only while the toast is on screen; not from the Action Center. |
+
+## What the ledger remembers
+
+What has been said is kept in the state directory, so a restart does not say it again:
+`notify.json` for the app and `notify-cli.json` for the CLI's `watch`. A save holds a lock
+on `<name>.lock` beside the file and keeps what other processes wrote to it. On a file
+system that cannot lock files (some network mounts) it saves without the lock, and two
+saves in the same few milliseconds can lose a record, which can be said again after a
+restart.
+
+The ledger keeps about 2000 records and drops those of the oldest pipelines first, but none
+of a pipeline that a primary watch of any process last had on screen.
+
+A token or sign-in warning is remembered under the account's name, its server and where
+its token comes from (the environment variable's name, the credential store entry's
+service and user, the program a `command` runs), never the token. So two configurations
+that each have an account called `gitlab`, on different servers or with different token
+sources, are warned about separately. A `command`'s arguments are left out, because they
+can hold a token: two accounts with the same name and server that run the same program
+with different arguments count as one.
+
+After an upgrade from 2.3.0 or older, whose ledgers name the account alone, a warning
+already given is not repeated, and the rest of the ledger is used as it is. Where two
+configurations did share an account name, the first of them to have that warning takes the
+old record, so its own warning can be missed once in the notifications; the popover still
+shows it. An older version that reads the newer ledger ignores the newer records and may
+repeat a token warning once. An older version still running beside a newer one is worse: it
+takes no lock and writes its own copy of the ledger over the file, so what the newer one
+recorded since is lost and can be said again after a restart. Restart every `watch`, and
+the app, after upgrading.

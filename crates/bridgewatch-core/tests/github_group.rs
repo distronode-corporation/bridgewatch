@@ -965,7 +965,12 @@ async fn a_commit_group_that_deployed_records_its_push_to_marker_time() {
     assert_eq!(row.deploy, "live");
     assert_eq!(row.deploy_marker.as_ref().unwrap().pipeline_id, 4201);
     // 09:00:00 (the earliest run) to 09:11:00.
-    assert_eq!(poller.eta_history().samples("bw-push"), [660]);
+    assert_eq!(
+        poller
+            .eta_history()
+            .samples("github|https://api.github.com|acme-corp/monorepo|bw-push"),
+        [660]
+    );
 }
 
 /// Post-deploy and marker-scope failures read the runs as scopes, unchanged.
