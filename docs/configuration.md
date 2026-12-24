@@ -70,8 +70,8 @@ Accounts of both providers can sit in one file:
 | `dive.depth` | Levels of child pipeline to walk [1]. GitLab only: GitHub runs do not nest. |
 | `dive.only_when` | Walk only into bridges in this status, e.g. `"failed"` [unset]. |
 | `deploy_markers` | Job names or `re:` patterns whose success means "deployed". With several, a success counts only once none of the others is still in flight; config order then decides which success is reported [`[]`]. |
-| `sibling_failure` | What a failed or dead bridge other than the marker's does to a deploy: `downgrade`, `fail` or `ignore` [`downgrade`]. |
-| `post_deploy_failure` | The same for a blocking failure after the marker, or in the marker's own pipeline [`downgrade`]. |
+| `sibling_failure` | What a failed or dead bridge of the parent does to a deploy, except the one a marker in a child pipeline is under: `downgrade`, `fail` or `ignore` [`downgrade`]. |
+| `post_deploy_failure` | The same for a blocking failure after the marker, or in the marker's own lane (see [Verdict rules](verdicts.md#verdict-rules)) [`downgrade`]. |
 | `eta` | Learn how long this watch's deploys take and show it on a running row, see [Deploy ETA](app.md#deploy-eta) [true]. |
 | `[watches.jobs]` | Job-name pattern (literal or `re:`) to `gate`, `warning`, `blocking` or `ignore`. File order, first match wins. Applies to bridges too. On GitHub it is the only way to tolerate a failure. |
 | `notify.deployed`, `notify.blocking_failure`, `notify.finished` | Notify on these events [true]. A pipeline is reported failing once, see [Notifications and noise](notifications.md). |

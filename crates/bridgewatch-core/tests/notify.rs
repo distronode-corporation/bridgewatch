@@ -822,6 +822,43 @@ fn a_trigger_job_that_has_not_created_its_child_yet_raises_no_blocking_failure()
     }
 }
 
+/// ⛔ A pipeline parked on a manual trigger job, with no manual job anywhere, is
+/// still waiting for a person. `gate_opened` names what it waits for, so an
+/// empty `gates` kept it silent.
+#[test]
+fn a_pipeline_parked_on_a_nested_trigger_job_says_its_gate_opened() {
+    use bridgewatch_core::verdict::{DetailSource, evaluate_pipeline};
+
+    let mut watch = support::config_with(&[]).watches.remove(0);
+    watch.notify.gate_opened = true;
+    let rules = bridgewatch_core::config::WatchRules::compile(&watch).unwrap();
+    let detail: bridgewatch_core::model::PipelineDetail =
+        serde_json::from_value(serde_json::json!({
+            "pipeline": { "id": 7, "ref": "main", "status": "running", "sha": "abc" },
+            "jobs": [],
+            "bridges": [{
+                "id": 70, "name": "trigger:website", "status": "pending",
+                "downstream_pipeline": { "id": 8, "status": "manual" }
+            }],
+            "child_jobs": { "8": [] },
+            "child_bridges": { "8": [{
+                "id": 80, "name": "trigger:store", "status": "manual",
+                "downstream_pipeline": null
+            }] }
+        }))
+        .unwrap();
+    let (row, _) = evaluate_pipeline(&detail, DetailSource::Fetched, &watch, &rules, None);
+    assert_eq!(row.state.as_str(), "parked_gate");
+
+    let mut ledger = NotifyLedger::default();
+    ledger.baseline(&watch.id);
+    let said = notifications_for(&watch, &view_of(&watch, row), &mut ledger);
+    assert_eq!(
+        said.iter().map(|n| n.key.as_str()).collect::<Vec<_>>(),
+        ["7|gate_opened|trigger:store"]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Trimming a full ledger, and writing it only when it changed
 // ---------------------------------------------------------------------------

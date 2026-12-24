@@ -1,0 +1,43 @@
+[
+  {
+    "allow_failure": false,
+    "created_at": "2026-09-17T09:00:02.000Z",
+    "downstream_pipeline": {
+      "created_at": "2026-09-17T09:00:00.000Z",
+      "finished_at": "2026-09-17T09:12:00.000Z",
+      "id": 2900000202,
+      "iid": 14202,
+      "name": null,
+      "project_id": 12345678,
+      "ref": "main",
+      "sha": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "source": "parent_pipeline",
+      "started_at": "2026-09-17T09:01:05.000Z",
+      "status": "failed",
+      "updated_at": "2026-09-17T09:12:00.000Z",
+      "web_url": "https://gitlab.com/acme-corp/monorepo/-/pipelines/2900000202"
+    },
+    "finished_at": "2026-09-17T09:12:00.000Z",
+    "id": 17000000202,
+    "name": "trigger:website",
+    "pipeline": {
+      "created_at": "2026-09-17T09:00:00.000Z",
+      "finished_at": "2026-09-17T09:13:00.000Z",
+      "id": 2900000201,
+      "iid": 14201,
+      "name": null,
+      "project_id": 12345678,
+      "ref": "main",
+      "sha": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "source": "push",
+      "started_at": "2026-09-17T09:00:01.000Z",
+      "status": "failed",
+      "updated_at": "2026-09-17T09:13:00.000Z",
+      "web_url": "https://gitlab.com/acme-corp/monorepo/-/pipelines/2900000201"
+    },
+    "stage": "trigger",
+    "started_at": "2026-09-17T09:01:03.000Z",
+    "status": "failed",
+    "web_url": "https://gitlab.com/acme-corp/monorepo/-/jobs/17000000202"
+  }
+]

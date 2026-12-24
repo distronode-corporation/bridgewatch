@@ -468,6 +468,36 @@ async fn a_depth_two_dive_costs_two_more_requests() {
     );
 }
 
+/// Every trigger job in the fixture is green and the parent has settled, but a
+/// child and a grandchild are still running. The parent's row will not move
+/// again, so the second tick has to ask for them of its own accord, and for
+/// nothing that has settled.
+#[tokio::test]
+async fn a_live_child_under_a_green_trigger_is_asked_for_again() {
+    use bridgewatch_core::config::edit::{Edit, EditValue};
+
+    let dir = support::fixtures_dir().join("synth-green-trigger-live-child");
+    let config = support::config_with(&[Edit::Set {
+        path: "watches.0.dive.depth".into(),
+        value: EditValue::Integer(2),
+    }]);
+    let (mut poller, transport) = support::fixture_poller(&config, &dir);
+    poller.tick().await;
+    let first = transport.seen().len();
+    let second = poller.tick().await;
+    let again = transport.seen().split_off(first);
+
+    assert!(second.snapshot.watches[0].rows[0].live);
+    let asked = |path: &str| again.iter().any(|p| p.contains(path));
+    assert!(asked("/pipelines/2900000101/bridges"), "{again:#?}");
+    assert!(asked("/pipelines/2900000102/jobs"), "{again:#?}");
+    assert!(
+        asked("/pipelines/2900000103/bridges") && asked("/pipelines/2900000104/jobs"),
+        "the settled child's own trigger jobs say how the grandchild is: {again:#?}"
+    );
+    assert!(!asked("/pipelines/2900000103/jobs"), "{again:#?}");
+}
+
 // ---------------------------------------------------------------------------
 // The list query, and what it can and cannot push to the API
 // ---------------------------------------------------------------------------

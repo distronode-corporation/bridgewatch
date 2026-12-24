@@ -1,0 +1,17 @@
+[
+  {
+    "created_at": "2026-09-17T09:00:00.000Z",
+    "finished_at": "2026-09-17T09:13:00.000Z",
+    "id": 2900000201,
+    "iid": 14201,
+    "name": null,
+    "project_id": 12345678,
+    "ref": "main",
+    "sha": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+    "source": "push",
+    "started_at": "2026-09-17T09:00:01.000Z",
+    "status": "failed",
+    "updated_at": "2026-09-17T09:13:00.000Z",
+    "web_url": "https://gitlab.com/acme-corp/monorepo/-/pipelines/2900000201"
+  }
+]
