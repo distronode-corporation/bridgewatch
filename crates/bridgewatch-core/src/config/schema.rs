@@ -959,7 +959,8 @@ impl Default for PollConfig {
 ///
 /// ```text
 /// 1 list
-/// + 2 per live or changed pipeline (/jobs and /bridges)
+/// + 2 per pipeline that is live, changed or has a live child
+///   (/jobs and /bridges)
 /// + 1 per dived child that is live or moved (/jobs, in the child's project)
 /// ```
 ///

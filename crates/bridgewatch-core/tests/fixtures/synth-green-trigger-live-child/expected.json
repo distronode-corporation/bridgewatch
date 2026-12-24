@@ -1,0 +1,77 @@
+{
+  "source": "SYNTHESISED, not recorded. No recording has a green trigger job over a child that has not settled. The shape is the one GitLab documents for a trigger without it, where the trigger job succeeds as soon as the child pipeline is created: parent (settled) -> trigger:website (success) -> a running child, and parent -> trigger:apps (success) -> a settled child -> trigger:store (success) -> a running grandchild. Ids, sha and timestamps are invented; the keys are the ones a recording keeps.",
+  "note": "The parent and every trigger job are green while two pipelines under them still run (#192). Going by the trigger job, the bridges read `passed` and the row drew the outline check. `trigger:apps` is live only through its grandchild, so depth 1 honestly calls it `passed` and depth 2 does not. The settled parent's own row never moves again, so the poller must keep asking; planner.rs reads this fixture for that.",
+  "cases": [
+    {
+      "name": "depth 1 reads the running child",
+      "icon_state": "running",
+      "watches": {
+        "main-push": {
+          "icon_state": "running",
+          "rows": [
+            {
+              "id": 2900000101,
+              "state": "running",
+              "deploy": "absent",
+              "deploy_marker": null,
+              "failures": [],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [],
+              "post_deploy_failures": [],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "running",
+                "trigger:apps": "passed"
+              }
+            }
+          ]
+        },
+        "hourly": {
+          "icon_state": null,
+          "rows": []
+        },
+        "preflights": {
+          "icon_state": null,
+          "rows": []
+        }
+      }
+    },
+    {
+      "name": "depth 2 reads the running grandchild too",
+      "overrides": [
+        {
+          "op": "set",
+          "path": "watches.0.dive.depth",
+          "value": {
+            "integer": 2
+          }
+        }
+      ],
+      "icon_state": "running",
+      "watches": {
+        "main-push": {
+          "icon_state": "running",
+          "rows": [
+            {
+              "id": 2900000101,
+              "state": "running",
+              "deploy": "absent",
+              "deploy_marker": null,
+              "failures": [],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [],
+              "post_deploy_failures": [],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "running",
+                "trigger:apps": "running"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

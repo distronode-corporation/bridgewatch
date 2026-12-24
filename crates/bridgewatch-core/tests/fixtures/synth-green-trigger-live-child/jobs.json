@@ -1,0 +1,28 @@
+[
+  {
+    "allow_failure": false,
+    "created_at": "2026-09-17T09:00:02.000Z",
+    "finished_at": "2026-09-17T09:02:00.000Z",
+    "id": 17000000101,
+    "name": "verify:web_lint",
+    "pipeline": {
+      "created_at": "2026-09-17T09:00:00.000Z",
+      "finished_at": "2026-09-17T09:03:00.000Z",
+      "id": 2900000101,
+      "iid": 14101,
+      "name": null,
+      "project_id": 12345678,
+      "ref": "main",
+      "sha": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "source": "push",
+      "started_at": "2026-09-17T09:00:01.000Z",
+      "status": "success",
+      "updated_at": "2026-09-17T09:03:00.000Z",
+      "web_url": "https://gitlab.com/acme-corp/monorepo/-/pipelines/2900000101"
+    },
+    "stage": "verify",
+    "started_at": "2026-09-17T09:01:00.000Z",
+    "status": "success",
+    "web_url": "https://gitlab.com/acme-corp/monorepo/-/jobs/17000000101"
+  }
+]

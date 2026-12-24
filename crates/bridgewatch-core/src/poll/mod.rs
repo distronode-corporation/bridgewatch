@@ -1302,8 +1302,8 @@ struct ChildFetch {
     project: ProjectRef,
     /// Its jobs are due: the planner says they may have moved.
     jobs: bool,
-    /// Its own bridges are wanted: the dive goes deeper, and they are due or
-    /// were never read.
+    /// Its own bridges are wanted: the dive goes deeper, and they are due, were
+    /// never read, or named a child that was still live.
     bridges: bool,
     /// Its bridges as of the previous tick, for the next level's planner.
     previous: Option<Vec<Bridge>>,
@@ -1392,6 +1392,11 @@ async fn fetch_detail(
                     .as_ref()
                     .and_then(|d| d.child_bridges.get(&down.id).cloned());
                 let is_due = due.contains(&down.id);
+                // A settled child can have triggered one that has not settled,
+                // and only its own bridges say when that one does.
+                let nested_moves = nested_previous
+                    .as_ref()
+                    .is_none_or(|bridges| bridges.iter().any(Bridge::child_is_live));
                 let child_project = down
                     .project_id
                     .map(ProjectRef::Id)
@@ -1401,7 +1406,7 @@ async fn fetch_detail(
                     id: down.id,
                     project: child_project,
                     jobs: is_due,
-                    bridges: level < depth && (is_due || nested_previous.is_none()),
+                    bridges: level < depth && (is_due || nested_moves),
                     previous: nested_previous,
                 });
             }

@@ -1,0 +1,166 @@
+{
+  "source": "SYNTHESISED, not recorded, on the shape of synth-dive-depth-two: no recording has a grandchild. Parent -> trigger:website -> a child whose `build:mirror` failed at 09:02 -> trigger:deploy -> a grandchild whose `deploy:origins` succeeded from 09:05. The child failed, and trigger:website with it. Ids, sha and timestamps are invented; the keys are the ones a recording keeps.",
+  "note": "The marker is in a grandchild and what broke is in the pipeline between it and the parent, so it broke in the lane that deployed (#196). trigger:website used to be listed in `sibling_failures`, and `sibling_failure = \"ignore\"`, which is about the other lanes, turned the row `deployed`.",
+  "cases": [
+    {
+      "name": "depth 2, siblings ignored",
+      "overrides": [
+        {
+          "op": "set",
+          "path": "watches.0.dive.depth",
+          "value": {
+            "integer": 2
+          }
+        },
+        {
+          "op": "set",
+          "path": "watches.0.sibling_failure",
+          "value": {
+            "string": "ignore"
+          }
+        }
+      ],
+      "icon_state": "deployed_with_failure",
+      "watches": {
+        "main-push": {
+          "icon_state": "deployed_with_failure",
+          "rows": [
+            {
+              "id": 2900000301,
+              "state": "deployed_with_failure",
+              "deploy": "live",
+              "deploy_marker": "deploy:origins",
+              "failures": [
+                "build:mirror"
+              ],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [
+                "build:mirror"
+              ],
+              "post_deploy_failures": [],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "failed"
+              }
+            }
+          ]
+        },
+        "hourly": {
+          "icon_state": null,
+          "rows": []
+        },
+        "preflights": {
+          "icon_state": null,
+          "rows": []
+        }
+      }
+    },
+    {
+      "name": "depth 2, siblings and the lane ignored",
+      "overrides": [
+        {
+          "op": "set",
+          "path": "watches.0.dive.depth",
+          "value": {
+            "integer": 2
+          }
+        },
+        {
+          "op": "set",
+          "path": "watches.0.sibling_failure",
+          "value": {
+            "string": "ignore"
+          }
+        },
+        {
+          "op": "set",
+          "path": "watches.0.post_deploy_failure",
+          "value": {
+            "string": "ignore"
+          }
+        }
+      ],
+      "icon_state": "deployed",
+      "watches": {
+        "main-push": {
+          "icon_state": "deployed",
+          "rows": [
+            {
+              "id": 2900000301,
+              "state": "deployed",
+              "deploy": "live",
+              "deploy_marker": "deploy:origins",
+              "failures": [
+                "build:mirror"
+              ],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [
+                "build:mirror"
+              ],
+              "post_deploy_failures": [],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "failed"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "depth 2, post_deploy_failure = fail",
+      "overrides": [
+        {
+          "op": "set",
+          "path": "watches.0.dive.depth",
+          "value": {
+            "integer": 2
+          }
+        },
+        {
+          "op": "set",
+          "path": "watches.0.sibling_failure",
+          "value": {
+            "string": "ignore"
+          }
+        },
+        {
+          "op": "set",
+          "path": "watches.0.post_deploy_failure",
+          "value": {
+            "string": "fail"
+          }
+        }
+      ],
+      "icon_state": "failed",
+      "watches": {
+        "main-push": {
+          "icon_state": "failed",
+          "rows": [
+            {
+              "id": 2900000301,
+              "state": "failed",
+              "deploy": "live",
+              "deploy_marker": "deploy:origins",
+              "failures": [
+                "build:mirror"
+              ],
+              "warnings": [],
+              "gates": [],
+              "deploy_failures": [
+                "build:mirror"
+              ],
+              "post_deploy_failures": [],
+              "sibling_failures": [],
+              "bridges": {
+                "trigger:website": "failed"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

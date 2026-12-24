@@ -207,13 +207,25 @@ fn raw_verdict(
         .filter(|(c, _)| c.is_warning_failure())
         .map(|(_, j)| j.name.clone())
         .collect();
-    let gates: Vec<String> = classified
+    let mut gates: Vec<String> = classified
         .iter()
         .filter(|(c, _)| c.is_gate())
         .map(|(_, j)| j.name.clone())
         .collect();
-    let any_live =
-        classified.iter().any(|(c, _)| c.is_live()) || nested.iter().any(|(_, v)| v.is_live());
+    // A grandchild parked at a gate parks this child, named as a failure above
+    // is. Without it a child waiting on nothing else would read `running`, and
+    // be polled at the live interval, for as long as nobody pressed the button.
+    for (nested_name, nested_verdict) in nested {
+        if let BridgeVerdict::AwaitingGate { jobs } = nested_verdict {
+            if jobs.is_empty() {
+                gates.push(nested_name.clone());
+            } else {
+                gates.extend(jobs.iter().cloned());
+            }
+        }
+    }
+    let nested_live = nested.iter().any(|(_, v)| v.is_live());
+    let any_live = classified.iter().any(|(c, _)| c.is_live()) || nested_live;
 
     // The table in the README, in order. Cancellation is checked first because a
     // cancelled child leaves half-run jobs that would otherwise read as gaps.
@@ -223,7 +235,11 @@ fn raw_verdict(
             _ => BridgeVerdict::Canceled,
         };
     }
-    if bridge.status.is_live() {
+    // ⛔ Without `strategy: depend` the trigger job is `success` from the moment
+    // the child exists, so a green trigger over a live child is a live lane and
+    // not a passed one. The child PIPELINE's status decides that, never a job's:
+    // GitLab can leave a job `created` for good in a pipeline that has settled.
+    if bridge.status.is_live() || (bridge.status.is_success() && downstream.status.is_live()) {
         if any_live {
             return BridgeVerdict::Running;
         }
@@ -245,6 +261,11 @@ fn raw_verdict(
         return BridgeVerdict::Failed { jobs: Vec::new() };
     }
     if bridge.status.is_success() {
+        // The same again one level down: the child has settled green over a
+        // grandchild that has not.
+        if nested_live {
+            return BridgeVerdict::Running;
+        }
         if !warnings.is_empty() {
             return BridgeVerdict::PassedWithWarnings { jobs: warnings };
         }

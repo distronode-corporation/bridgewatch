@@ -7,7 +7,8 @@
 //! A settled pipeline's jobs cannot change, so re-fetching them every minute is
 //! pure rate-limit spend. The cache keys on pipeline id and stores the
 //! `(status, updated_at)` the snapshot was built from; a settled pipeline is
-//! re-fetched only when its list row's `updated_at` moves.
+//! re-fetched only when its list row's `updated_at` moves, or while a child it
+//! triggered has not settled yet.
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,11 +55,19 @@ impl PipelineCache {
     /// A live pipeline always does. A settled one does only when its revision
     /// has moved, which is the whole saving — unless what is cached is known to
     /// be incomplete, in which case the saving would be permanent silence.
+    ///
+    /// ⛔ Nor is a settled row over a live child settled: a trigger job without
+    /// `strategy: depend` lets the parent finish first, and nothing the child
+    /// does afterwards moves the parent's revision. It is asked for again until
+    /// the last child has settled, and then no more.
     pub fn needs_refresh(&self, row: &Pipeline) -> bool {
         match self.entries.get(&row.id) {
             None => true,
             Some(entry) => {
-                entry.incomplete || row.status.is_live() || entry.revision != row.revision()
+                entry.incomplete
+                    || row.status.is_live()
+                    || entry.revision != row.revision()
+                    || entry.detail.has_live_child()
             }
         }
     }

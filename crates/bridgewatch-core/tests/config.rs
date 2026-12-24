@@ -420,6 +420,7 @@ fn an_edit_preserves_comments_and_key_order() {
     for inline in [
         "# any number of accounts; self-managed instances welcome",
         "# names or \"re:\" regex; the first listed with a success = deployed",
+        "# live tick: 1 list + 2 per pipeline that is live, changed or has a live child + 1 per dived child that is live or moved",
         "# gate | warning | blocking | ignore",
         "# minijinja over the verdict view model",
     ] {

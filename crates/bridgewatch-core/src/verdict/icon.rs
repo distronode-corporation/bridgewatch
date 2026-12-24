@@ -102,8 +102,8 @@ pub struct PipelineFacts<'a> {
     pub parent_blocking: bool,
     /// Any bridge is `failed` or `dead`.
     pub bridge_failed_or_dead: bool,
-    /// A failed or dead bridge that is **not** the one carrying the deploy
-    /// marker.
+    /// A failed or dead bridge of the parent that is **not** the one the deploy
+    /// marker is under.
     pub sibling_failure: bool,
     /// A blocking failure that started after the marker succeeded.
     pub post_deploy_failure: bool,
@@ -115,10 +115,10 @@ pub struct PipelineFacts<'a> {
     pub parent_not_built: bool,
     /// Any blocking failure anywhere that was looked.
     pub any_blocking_failure: bool,
-    /// A blocking failure in the marker's own pipeline that did not start after
-    /// the marker. Carried separately because it is neither a sibling bridge's
+    /// A blocking failure in the marker's own lane that did not start after the
+    /// marker. Carried separately because it is neither a sibling bridge's
     /// failure nor a post-deploy one, and collapsing it into either would hide
-    /// it: see [`super::deploy::marker_scope_failures`].
+    /// it: see [`super::deploy::marker_scope_failures`] for its own pipeline.
     pub marker_scope_failure: bool,
     /// Neither `/jobs` nor `/bridges` could be read for this pipeline and
     /// nothing was cached, so every list the rules consult is empty for want of

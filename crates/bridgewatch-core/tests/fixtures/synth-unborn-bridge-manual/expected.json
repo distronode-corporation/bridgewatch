@@ -23,7 +23,8 @@
                 "test:ios:ui",
                 "test:ios:app",
                 "build:ios:sim",
-                "publish:android_bundle"
+                "publish:android_bundle",
+                "trigger:website"
               ],
               "post_deploy_failures": [],
               "sibling_failures": [

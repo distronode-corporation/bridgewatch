@@ -149,6 +149,10 @@ pub struct BridgeView {
     pub bridges: Vec<BridgeView>,
     /// Link to the trigger job.
     pub web_url: Option<String>,
+    /// The trigger job's start and id, for the post-deploy comparison
+    /// ([`MarkerJob::precedes`]). Not part of the view model.
+    #[serde(skip)]
+    order: (Option<String>, u64),
 }
 
 /// One pipeline, as the GUI draws it and as a Rhai verdict script receives it.
@@ -178,18 +182,23 @@ pub struct PipelineView {
     pub deploy: String,
     /// The marker job that succeeded, when one did.
     pub deploy_marker: Option<MarkerJob>,
-    /// Blocking failures in the marker's own pipeline, when the deploy failed.
+    /// Blocking failures in the marker's own pipeline, whether they stopped the
+    /// deploy or it succeeded around them. When it succeeded, also those in the
+    /// rest of its lane: the pipelines between the parent and the marker's, and
+    /// the failed bridges under them.
     pub deploy_failures: Vec<String>,
     /// Every blocking failure, plus the name of any bridge whose child was
     /// never created. This is the list a notification quotes.
     pub failures: Vec<String>,
     /// Tolerated failures worth showing.
     pub warnings: Vec<String>,
-    /// Jobs waiting on a human.
+    /// Jobs and trigger jobs waiting on a human.
     pub gates: Vec<String>,
-    /// Blocking failures that started after the deploy marker succeeded.
+    /// Blocking failures that started after the deploy marker succeeded: jobs
+    /// anywhere, and failed bridges in the marker's lane with no job to name.
     pub post_deploy_failures: Vec<String>,
-    /// Failed or dead bridges other than the one carrying the deploy marker.
+    /// Failed or dead bridges of the parent, other than the one the deploy
+    /// marker is under.
     pub sibling_failures: Vec<String>,
     /// The bridges, in the order GitLab returned them.
     pub bridges: Vec<BridgeView>,
@@ -429,6 +438,7 @@ fn resolve_bridges(
             jobs,
             bridges: deeper.into_iter().map(|(_, v)| v).collect(),
             web_url: b.web_url.clone(),
+            order: (b.started_at.clone(), b.id),
         };
         out.push((verdict, view));
     }
@@ -468,6 +478,64 @@ fn flatten<'a>(views: &'a [BridgeView], out: &mut Vec<&'a BridgeView>) {
     for v in views {
         out.push(v);
         flatten(&v.bridges, out);
+    }
+}
+
+/// The pipelines on the way down from the parent to pipeline `id`: the child,
+/// then the grandchild, ending with `id` itself. Empty when no bridge leads to
+/// it, which is what a marker in the parent's own jobs gives.
+fn path_to(bridges: &[BridgeView], id: u64) -> Vec<u64> {
+    for b in bridges {
+        let Some(child) = b.child_id else { continue };
+        if child == id {
+            return vec![child];
+        }
+        let below = path_to(&b.bridges, id);
+        if !below.is_empty() {
+            return [vec![child], below].concat();
+        }
+    }
+    Vec::new()
+}
+
+/// What broke in the lane that deployed, on either side of the marker.
+#[derive(Default)]
+struct LaneFailures {
+    /// What did not start after the marker.
+    before: Vec<String>,
+    /// What did.
+    after: Vec<String>,
+}
+
+impl LaneFailures {
+    fn add(&mut self, name: &str, order_key: (Option<&str>, u64), marker: &MarkerJob) {
+        let side = if marker.precedes(order_key) {
+            &mut self.after
+        } else {
+            &mut self.before
+        };
+        side.push(name.to_string());
+    }
+}
+
+/// What broke below one bridge: the blocking failures of its child, and of
+/// everything under it that is part of the `path` to the marker or that failed.
+///
+/// A bridge off the path goes by its verdict, as a sibling at the top level
+/// does, so one that is tolerated or still running adds nothing. A failed one
+/// with no job to name is named by its trigger job, and compared with the marker
+/// by when that started.
+fn failures_below(bridge: &BridgeView, path: &[u64], marker: &MarkerJob, out: &mut LaneFailures) {
+    for j in bridge.jobs.iter().filter(|j| j.class.is_blocking_failure()) {
+        out.add(&j.name, (j.started_at.as_deref(), j.id), marker);
+    }
+    for b in &bridge.bridges {
+        let failed = b.verdict == "failed" || b.verdict == "dead";
+        if b.child_id.is_some_and(|id| path.contains(&id)) || !b.verdict_jobs.is_empty() && failed {
+            failures_below(b, path, marker, out);
+        } else if failed {
+            out.add(&b.name, (b.order.0.as_deref(), b.order.1), marker);
+        }
     }
 }
 
@@ -534,23 +602,65 @@ pub fn evaluate_pipeline(
         .map(|b| b.name.as_str());
     let outcome = deploy::outcome(&scopes, rules, any_dead_bridge, unread_live_carrier);
 
-    let post_deploy_failures = outcome
+    let mut post_deploy_failures = outcome
         .marker()
         .map(|m| deploy::post_deploy_failures(&scopes, rules, m))
         .unwrap_or_default();
-    let marker_scope_failures = outcome
+    let mut marker_scope_failures = outcome
         .marker()
         .map(|m| deploy::marker_scope_failures(&scopes, rules, m))
         .unwrap_or_default();
 
-    let marker_pipeline = outcome.marker().map(|m| m.pipeline_id);
+    // The lane that deployed: every pipeline from the parent's child down to the
+    // one holding the marker.
+    let lane = outcome
+        .marker()
+        .map(|m| path_to(&bridges, m.pipeline_id))
+        .unwrap_or_default();
+    // ⛔ With `dive.depth` above 1 the marker can be in a grandchild. The bridge
+    // it is under is then not the marker's own pipeline, and not a sibling
+    // either: reading it as one let `sibling_failure = "ignore"`, which is about
+    // the OTHER lanes, hide a failure in the lane that deployed. What broke under
+    // it belongs with the marker's own pipeline instead.
+    if let Some(marker) = outcome.marker()
+        && let Some(carrier) = bridges
+            .iter()
+            .find(|b| b.child_id.is_some() && b.child_id == lane.first().copied())
+    {
+        let mut broke = LaneFailures::default();
+        failures_below(carrier, &lane, marker, &mut broke);
+        // The lane failed and nothing in it says why (a trigger job that failed
+        // over a child that was cancelled, say). It is still a failure to report,
+        // whatever else failed after the marker in the parent or another lane.
+        if lane.len() > 1
+            && carrier.verdict == "failed"
+            && broke.before.is_empty()
+            && broke.after.is_empty()
+        {
+            if carrier.verdict_jobs.is_empty() {
+                broke.before.push(carrier.name.clone());
+            } else {
+                broke.before.extend(carrier.verdict_jobs.iter().cloned());
+            }
+        }
+        // Both lists already hold some of these jobs: the marker's own pipeline,
+        // and every job that started after the marker.
+        for (all, lane) in [
+            (&mut marker_scope_failures, broke.before),
+            (&mut post_deploy_failures, broke.after),
+        ] {
+            all.extend(lane);
+            all.sort();
+            all.dedup();
+        }
+    }
     // Siblings are top-level bridges only: a failure further down has already
     // been carried up into its own parent bridge's verdict, and counting it
     // twice would make one break look like two.
     let sibling_failures: Vec<String> = bridges
         .iter()
         .filter(|b| b.verdict == "failed" || b.verdict == "dead")
-        .filter(|b| b.child_id.is_none() || b.child_id != marker_pipeline)
+        .filter(|b| b.child_id.is_none_or(|id| !lane.contains(&id)))
         .map(|b| b.name.clone())
         .collect();
 
@@ -581,9 +691,14 @@ pub fn evaluate_pipeline(
     // failure and takes that policy. Counting it here as well would let rule 1
     // fire first, so `post_deploy_failure = "downgrade"` could never apply to a
     // job in the parent even though README rule 6 says it does.
-    let parent_blocking = parent_failures
-        .iter()
-        .any(|name| !post_deploy_failures.contains(name));
+    // ⛔ Asked of each job, never of its name: a child's `lint` that failed after
+    // the marker says nothing about the parent's `lint` that failed before it.
+    let parent_blocking = match outcome.marker() {
+        Some(marker) => parent_classified
+            .iter()
+            .any(|(c, j)| c.is_blocking_failure() && !marker.precedes(j.order_key())),
+        None => !parent_failures.is_empty(),
+    };
 
     let mut failures = parent_failures.clone();
     for b in &bridges {
@@ -625,7 +740,7 @@ pub fn evaluate_pipeline(
     // Every job waiting on a human, wherever it is. A gate inside a child whose
     // bridge already read `passed` still costs somebody a button press, and a
     // list that only covered `awaiting_gate` bridges would hide exactly those.
-    let gates: Vec<String> = parent_classified
+    let mut gates: Vec<String> = parent_classified
         .iter()
         .filter(|(c, _)| c.is_gate())
         .map(|(_, j)| j.name.clone())
@@ -637,6 +752,14 @@ pub fn evaluate_pipeline(
                 .map(|j| j.name.clone()),
         )
         .collect();
+    // ⛔ A manual trigger job is a gate itself and is in no job list. Without its
+    // name here the row read `parked_gate` while `gate_opened` had nothing to
+    // say. Only one with no child yet: once there is a child, what waits is in it.
+    for b in &all_bridges {
+        if b.verdict == "awaiting_gate" && b.child_id.is_none() && !gates.contains(&b.name) {
+            gates.push(b.name.clone());
+        }
+    }
 
     // A pipeline is live only when a job or a bridge is actually in flight.
     // The pipeline's own `running` is not enough: a parent sits `running` for as
