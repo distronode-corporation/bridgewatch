@@ -96,16 +96,19 @@ compares the wall clock with the monotonic clock, which stops during sleep, and 
 forward).
 
 What a live tick costs, per GitLab watch: one pipeline-list request, plus two (`/jobs` and
-`/bridges`) for each pipeline that is live or changed, plus one for each dived child
-pipeline that is live or moved. A settled, unchanged pipeline is served from cache, so an
-idle watch costs its list request only. For the shipped example (a push pipeline with
-four child pipelines, plus two secondary watches) that is 9 requests a tick, 108 a
-minute at 5 s. GitLab.com currently allows authenticated API traffic of 2,000 requests a
-minute per user. GitLab.com has also published proposed per-plan limits, not in effect
-as of this release, whose Free-plan figure is 100 a minute; under those a busy estate on
-a Free account would be rate limited while a pipeline runs, and bridgewatch would back
-off (up to `rate_limit_backoff.max_secs`). Raise `live_secs` if that matters to you.
-GitHub's budget is far smaller and counts differently, see [Rate limits](github-actions.md#rate-limits).
+`/bridges`) for each pipeline that is live or changed, or that finished while a child
+pipeline of it is still going, plus one for each dived child pipeline that is live or
+moved. With `dive.depth` above 1, a child above the deepest level costs one more for its
+own `/bridges`, and that one alone once it has settled but a pipeline below it has not. A
+settled, unchanged pipeline whose children have settled too is served from cache, so an
+idle watch costs its list request only. For the shipped example (a push pipeline with four
+child pipelines, plus two secondary watches) that is 9 requests a tick, 108 a minute at 5
+s. GitLab.com currently allows authenticated API traffic of 2,000 requests a minute per
+user. GitLab.com has also published proposed per-plan limits, not in effect as of this
+release, whose Free-plan figure is 100 a minute; under those a busy estate on a Free
+account would be rate limited while a pipeline runs, and bridgewatch would back off (up to
+`rate_limit_backoff.max_secs`). Raise `live_secs` if that matters to you. GitHub's budget
+is far smaller and counts differently, see [Rate limits](github-actions.md#rate-limits).
 
 ## My builds
 

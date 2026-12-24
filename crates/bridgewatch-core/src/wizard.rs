@@ -890,7 +890,9 @@ pub struct QuickWatch {
 ///
 /// GitLab accepts a numeric id, `group/project`, and a pasted project URL
 /// (`https://gitlab.com/group/project`, with or without `.git`, a trailing
-/// slash, a `/-/...` suffix, a query or a fragment).
+/// slash, a `/-/...` suffix, a query or a fragment). `base_url` is the
+/// account's: where it has a path of its own (a GitLab served under
+/// `https://host/gitlab`), a URL below it loses that path too.
 ///
 /// ⛔ **GitHub accepts `owner/repo` and no numeric id.** There is no
 /// `/repos/<id>` endpoint, so an id could only ever 404, and
@@ -900,7 +902,11 @@ pub struct QuickWatch {
 /// (`.../actions/runs/123`); those are trimmed, because a repository is exactly
 /// two, while a TYPED `a/b/c` is refused rather than silently truncated to
 /// something the user did not write.
-pub fn parse_project_input(input: &str, provider: Provider) -> Result<ProjectRef, WizardError> {
+pub fn parse_project_input(
+    input: &str,
+    provider: Provider,
+    base_url: &str,
+) -> Result<ProjectRef, WizardError> {
     let issue = |message: &str| {
         WizardError::Input(StepIssue {
             step: WizardStep::Project,
@@ -924,6 +930,10 @@ pub fn parse_project_input(input: &str, provider: Provider) -> Result<ProjectRef
             )),
         };
     }
+    // Without its query and fragment: a slash in one of them starts no path.
+    let address = trimmed.split(['?', '#']).next().unwrap_or("");
+    let below = crate::oauth::origin_of(address)
+        .and_then(|origin| crate::actions::rest_on(provider, base_url, &origin, address));
     let mut path = trimmed;
     let mut was_url = false;
     for scheme in ["https://", "http://"] {
@@ -932,7 +942,10 @@ pub fn parse_project_input(input: &str, provider: Provider) -> Result<ProjectRef
             // adds `?tab=readme-ov-file`); neither is part of the path, and kept
             // they made a project that 404s.
             let rest = rest.split(['?', '#']).next().unwrap_or("");
-            path = rest.split_once('/').map(|(_, p)| p).unwrap_or("");
+            path = match &below {
+                Some(below) => below,
+                None => rest.split_once('/').map(|(_, p)| p).unwrap_or(""),
+            };
             was_url = true;
         }
     }
@@ -993,13 +1006,15 @@ pub struct ResolvedProject {
     pub web_url: Option<String>,
 }
 
-/// Step 2: resolve a typed id, path or URL to a real project.
+/// Step 2: resolve a typed id, path or URL to a real project. `base_url` is
+/// the account's, as in [`parse_project_input`].
 pub async fn resolve_project(
     client: &dyn CiClient,
     provider: Provider,
+    base_url: &str,
     id_or_path: &str,
 ) -> Result<ResolvedProject, WizardError> {
-    let project = parse_project_input(id_or_path, provider)?;
+    let project = parse_project_input(id_or_path, provider, base_url)?;
     let found = client
         .project(&project)
         .await

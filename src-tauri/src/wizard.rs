@@ -431,10 +431,15 @@ pub async fn wizard_resolve_project<R: Runtime>(
         Ok(c) => c,
         Err(confirm) => return Ok(Confirmable::NeedsConfirm { confirm }),
     };
-    wizard::resolve_project(client.as_ref(), connection.provider, &id_or_path)
-        .await
-        .map(Confirmable::Ready)
-        .map_err(fail)
+    wizard::resolve_project(
+        client.as_ref(),
+        connection.provider,
+        &connection.base_url,
+        &id_or_path,
+    )
+    .await
+    .map(Confirmable::Ready)
+    .map_err(fail)
 }
 
 /// Step 4: deploy-marker suggestions from the ref's latest pipeline.
