@@ -62,6 +62,30 @@ Command: `npm ci && npx vitest run --coverage` (63 test files, 875 tests).
 Rust (core and cli) and the frontend together: 16052 of 17453 lines, 91.97%. This leaves out
 bridgewatch-app, so it is not the whole workspace.
 
+## CI, the whole workspace: 2026-12-22, pull request #227 (notifications, the login item, what the tray opens)
+
+The desktop end-to-end run now also checks notifications and a click on one, what the tray
+opens, the login item and the setup wizard's window. On pull request #227 at `253d212`
+([run 51130396734](https://github.com/distronode-corporation/bridgewatch/actions/runs/51130396734)),
+`scripts/check-coverage.py` printed:
+
+| Crate | Files | Lines | Covered | Coverage |
+| --- | ---: | ---: | ---: | ---: |
+| bridgewatch-core | 40 | 11597 | 11597 | 100.00% |
+| bridgewatch-cli | 4 | 4315 | 4315 | 100.00% |
+| bridgewatch-app | 18 | 6003 | 4975 | 82.87% |
+
+bridgewatch-app's line floor went from 81 to 82. The files with fewer uncovered lines than in
+the table of pull request #164 below, which still names what is left in the others:
+
+| File | Uncovered | What the run now reaches |
+| --- | ---: | --- |
+| `commands.rs` | 305 | The OS login item, on and off, and its mirror in the config file. |
+| `tray.rs` | 41 | The pipelines page, the config file, the log folder, the wizard and "Launch at login". |
+| `poller.rs` | 116 | A notification and a click on it. |
+
+`wizard.rs` (222), `main.rs` (50), `hotkey.rs` (11) and `links.rs` (3) each lost one to six.
+
 ## CI, the whole workspace: 2026-12-12, pull request #164 (the desktop end-to-end run)
 
 The `coverage` job now also builds the app with its frontend embedded, instrumented like the
