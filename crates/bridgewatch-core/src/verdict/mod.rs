@@ -118,7 +118,7 @@ pub fn job_duration(job: &Job) -> Option<f64> {
     let parse = |s: &Option<String>| s.as_deref().and_then(|t| t.parse::<jiff::Timestamp>().ok());
     let (start, end) = (parse(&job.started_at)?, parse(&job.finished_at)?);
     let millis = end.duration_since(start).as_millis();
-    (millis >= 0).then(|| millis as f64 / 1000.0)
+    (millis >= 0).then_some(millis as f64 / 1000.0)
 }
 
 /// One bridge, as the GUI draws it.
