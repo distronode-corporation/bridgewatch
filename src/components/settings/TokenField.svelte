@@ -153,6 +153,11 @@ SPDX-License-Identifier: Apache-2.0
    * turns "Stored for X" into "Stored for X; paste one for Y". The shell compares
    * against the FILE's base_url, so this re-reads after the file did.
    *
+   * ⛔ And when the window is focused. Settings is mounted, hidden, for the
+   * life of the app, while the poller binds a 1.x entry and other programs
+   * write the store: the answer read at launch said "Stored for X" of an entry
+   * that was tied to nothing (#199). The read is quiet, so it raises no prompt.
+   *
    * ⛔ And ONLY then. The effect below depends on one string, not on `current`:
    * `current` is a new object on every re-read of the file, so an effect
    * reading `current.kind` ran again after every save of any field, and every
@@ -357,6 +362,7 @@ SPDX-License-Identifier: Apache-2.0
   }
 
   function apply() {
+    message = "";
     switch (kind) {
       case "keyring":
         chooseKeyring();
@@ -405,6 +411,12 @@ SPDX-License-Identifier: Apache-2.0
     });
   }
 </script>
+
+<svelte:window
+  onfocus={() => {
+    if (storedKey) void loadStored();
+  }}
+/>
 
 <!-- The Sign-in card's first row: the methods, then an inset panel holding the
      chosen one's details (its status line included), then ONE row of actions. -->

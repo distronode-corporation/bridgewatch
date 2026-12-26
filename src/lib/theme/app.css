@@ -351,6 +351,14 @@ html[data-platform="linux"] {
     height: 100%;
     overflow: hidden;
   }
+  /* The setup wizard too: only its step scrolls, so the stepper and the
+     Back and Next row stay on screen (#199). */
+  html[data-window="wizard"],
+  html[data-window="wizard"] body,
+  html[data-window="wizard"] #app {
+    height: 100%;
+    overflow: hidden;
+  }
 }
 
 /* The live marker for running jobs. A plain keyframe on opacity: no

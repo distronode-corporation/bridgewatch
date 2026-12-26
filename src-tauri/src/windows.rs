@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use tauri_plugin_positioner::{Position, WindowExt};
 
 use crate::state::AppState;
@@ -90,7 +90,7 @@ pub fn show_popover(app: &AppHandle) {
         Position::TrayCenter
     };
     if window.move_window(position).is_err() {
-        let _ = window.center();
+        center_popover(app, &window);
     }
 
     let _ = window.show();
@@ -100,6 +100,43 @@ pub fn show_popover(app: &AppHandle) {
     // the last one passed on is dropped, which is what makes this and the
     // webview's own focus handler one tick between them.
     state.request_poll(bridgewatch_core::poll::PollNow::PopoverOpened);
+}
+
+/// Centre the popover for the size it is about to be shown at, in what the
+/// desktop's panels leave free of its monitor: where it goes when the tray has
+/// not said where its icon is, which on Linux it never does.
+///
+/// ⛔ Not `window.center()` alone. That reads the window's own size, and GTK
+/// gives a hidden window the size asked of it only when it is shown: resized
+/// while hidden, it was centred for its last height, and a taller one opened
+/// with its footer below the screen (#119).
+fn center_popover(app: &AppHandle, window: &WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let (Some(size), Some(monitor)) = (crate::commands::wanted_popover_size(app), monitor) else {
+        let _ = window.center();
+        return;
+    };
+    let size = size.to_physical::<u32>(monitor.scale_factor());
+    let area = monitor.work_area();
+    let _ = window.set_position(centred(area.position, area.size, size));
+}
+
+/// The top left corner that centres `size` in an area, never above or left of
+/// the area's own corner.
+fn centred(
+    origin: PhysicalPosition<i32>,
+    area: PhysicalSize<u32>,
+    size: PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    let half = |outer: u32, inner: u32| (outer.saturating_sub(inner) / 2) as i32;
+    PhysicalPosition::new(
+        origin.x + half(area.width, size.width),
+        origin.y + half(area.height, size.height),
+    )
 }
 
 /// Hide the popover.
@@ -302,6 +339,26 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_popover_is_centred_for_the_size_given_and_never_off_the_top_left() {
+        let at = |x, y, w, h, pw, ph| {
+            let p = centred(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(w, h),
+                PhysicalSize::new(pw, ph),
+            );
+            (p.x, p.y)
+        };
+        assert_eq!(at(0, 0, 1600, 1000, 440, 720), (580, 140));
+        assert_eq!(at(0, 0, 1600, 1000, 440, 304), (580, 348));
+        // A second monitor, left of the first.
+        assert_eq!(at(-1600, 0, 1600, 1000, 440, 720), (-1020, 140));
+        // Under a 40 px panel at the top.
+        assert_eq!(at(0, 40, 1600, 960, 440, 720), (580, 160));
+        // Taller than the area: its top stays on screen.
+        assert_eq!(at(0, 0, 1600, 600, 440, 720), (580, 0));
     }
 
     /// The flapping measured on the harness: in, out, in, out within a

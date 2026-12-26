@@ -45,19 +45,79 @@ SPDX-License-Identifier: Apache-2.0
   // which an `{own: true}` token source needs to find its stored token.
   const shellApi = $derived(api ?? wizardApi(initial?.account));
 
-  onMount(() => {
-    if (!inTauri()) {
-      initial = null;
-      return;
+  /** The answers on screen as text, so a file that says the same remounts nothing. */
+  let seeded = "";
+  /** Whether anything was clicked or typed since those answers were read. */
+  let touched = false;
+  let reads = 0;
+
+  /**
+   * Read the configuration and start the wizard from it, unless a run is
+   * already in progress or already has these answers.
+   */
+  async function seed() {
+    const seq = ++reads;
+    let next: Partial<WizardAnswers> | null = null;
+    if (inTauri()) {
+      try {
+        next = wizardInitial((await getConfigJson())?.config) ?? null;
+      } catch {
+        // A run on screen keeps the answers it has; a first one starts empty.
+        if (initial !== undefined) return;
+      }
     }
-    void getConfigJson()
-      .then((payload) => (initial = wizardInitial(payload?.config) ?? null))
-      .catch(() => (initial = null));
-  });
+    if (seq !== reads) return;
+    const text = JSON.stringify(next);
+    if (initial !== undefined && (touched || text === seeded)) return;
+    seeded = text;
+    initial = next;
+  }
+
+  /**
+   * The run is over: throw its wizard away and start the next one at step 1.
+   *
+   * ⛔ The shell HIDES this window, it never destroys it, so without this the
+   * finished run stayed mounted: opening the wizard again showed its Review
+   * step, and a token pasted into it stayed in the page (#199). The shell has
+   * reloaded the file by the time a save answers, so this reads the new one.
+   */
+  function restart() {
+    initial = undefined;
+    touched = false;
+    void seed();
+  }
+
+  const touch = () => (touched = true);
+
+  onMount(() => void seed());
 </script>
 
-<main class="bg-background text-foreground h-screen overflow-y-auto p-4 text-[13px]">
+<!-- Focused again: a file edited since (Skip opens it in Settings) is what an
+     untouched wizard pre-fills from. One in progress is left alone. -->
+<svelte:window
+  onfocus={() => {
+    if (!touched) void seed();
+  }}
+  onclick={touch}
+  oninput={touch}
+/>
+
+<main class="bg-background text-foreground h-full overflow-hidden p-4 text-[13px]">
   {#if initial !== undefined}
-    <Wizard api={shellApi} oauth={shellOAuth} {initial} onFinish={() => onfinish?.()} onSkip={() => onskip?.()} />
+    {#key initial}
+      <Wizard
+        api={shellApi}
+        oauth={shellOAuth}
+        {initial}
+        onFinish={() => {
+          restart();
+          onfinish?.();
+        }}
+        onSkip={() => {
+          restart();
+          onskip?.();
+        }}
+      />
+    {/key}
   {/if}
 </main>

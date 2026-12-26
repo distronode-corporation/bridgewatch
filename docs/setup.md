@@ -56,7 +56,8 @@ that contains something shaped like a GitLab token (or, for a GitHub account, a 
 token). When the file already has a primary watch, the new watch is added as
 `role = "secondary"`, so it does not take over the tray icon; tick **Make this watch
 primary too** on the review step to keep it primary. Re-open the wizard any time from the
-tray menu (**Setup wizard…**) or from Settings.
+tray menu (**Setup wizard…**) or from Settings: after Finish or Skip it starts again at the
+first step, filled in from the config file if there is one.
 
 `bridgewatch init` is the same logic from the command line, see [CLI](cli.md).
 

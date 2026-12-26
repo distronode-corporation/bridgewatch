@@ -168,6 +168,11 @@ SPDX-License-Identifier: Apache-2.0
     const keep =
       keepValidation === "if-ours" ? validation?.ok === true && text === savedText : keepValidation;
     if (keep) return;
+    showFileState();
+  }
+
+  /** List what is wrong with the file on disk, or nothing. */
+  function showFileState() {
     validationFrom = "file";
     // A first launch has no file YET: that is the wizard's moment, not an
     // error to list in red under every tab.
@@ -175,6 +180,20 @@ SPDX-License-Identifier: Apache-2.0
       status && !status.configOk && !isFirstRun(status)
         ? { ok: false, diagnostics: status.diagnostics }
         : null;
+  }
+
+  /**
+   * Something new is being asked of this window: what the LAST action came
+   * back with goes.
+   *
+   * ⛔ Its notice and its errors stayed on screen until the next answer, so
+   * while that answer was a question (Remove, Add watch, the shell's own) an
+   * old error sat under it and read as the new action's (#199). What is wrong
+   * with the file itself stays: that is still true.
+   */
+  function forgetLastAnswer() {
+    say("");
+    showFileState();
   }
 
   /**
@@ -249,6 +268,7 @@ SPDX-License-Identifier: Apache-2.0
    * load, so a bad value costs a red message rather than a broken config.
    */
   async function edit(edits: Edit[]): Promise<void> {
+    forgetLastAnswer();
     const result = await confirmed(await applyConfigEdits(edits), (id) =>
       applyConfigEdits(edits, id),
     );
@@ -279,11 +299,13 @@ SPDX-License-Identifier: Apache-2.0
   }
 
   function remove(id: string) {
+    forgetLastAnswer();
     removing = id;
     asking = "remove";
   }
 
   async function move(id: string, delta: number) {
+    forgetLastAnswer();
     // H11: the shell renumbers the watches and writes the file; the window then
     // re-reads it, so the order on screen is the file's order, never a guess.
     const result = await moveWatch(id, delta);
@@ -299,6 +321,7 @@ SPDX-License-Identifier: Apache-2.0
       say("Add an account first: a watch has to name one.");
       return;
     }
+    forgetLastAnswer();
     asking = "add";
   }
 
@@ -477,6 +500,7 @@ SPDX-License-Identifier: Apache-2.0
                 validationFrom = "file";
               }}
               onsave={async (t, base) => {
+                forgetLastAnswer();
                 const result = await confirmed(await saveConfigText(t, base), (id) =>
                   saveConfigText(t, base, id),
                 );
