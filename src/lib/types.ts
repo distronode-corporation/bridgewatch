@@ -137,6 +137,8 @@ export interface Eta {
 
 export interface WatchView {
   id: string;
+  /** What to show instead of `id`, which stays the key. The core sends it only when the config sets it. */
+  name?: string;
   role: "primary" | "secondary";
   /** Always null for a secondary watch, which never touches the tray. */
   icon_state: IconState | null;

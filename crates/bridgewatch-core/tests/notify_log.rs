@@ -28,6 +28,7 @@ fn view_with_row(watch: &bridgewatch_core::config::Watch, id: u64) -> WatchView 
     .expect("view decodes");
     WatchView {
         id: watch.id.clone(),
+        name: None,
         role: watch.role,
         icon_state: None,
         rows: vec![row],

@@ -41,6 +41,8 @@ SPDX-License-Identifier: Apache-2.0
   const acknowledgeable = $derived(
     !secondary && (watch.icon_state === "failed" || watch.icon_state === "deployed_with_failure"),
   );
+  // What the user calls it; `watch.id` stays what everything is keyed by.
+  const label = $derived(watch.name ?? watch.id);
   const TOOL_BUTTON =
     "text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring text-ui-meta h-6 shrink-0 rounded-sm px-1.5 outline-none focus-visible:ring-2";
 </script>
@@ -55,14 +57,14 @@ SPDX-License-Identifier: Apache-2.0
         type="button"
         class="disclosure text-muted-foreground hover:text-foreground -ml-1.5 inline-flex size-6 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={open}
-        aria-label={`Show all rows of ${watch.id}`}
+        aria-label={`Show all rows of ${label}`}
         onclick={() => (open = !open)}
         title={open ? "collapse" : "expand"}
       >
         <ChevronRightIcon class={["size-3.5 transition-transform", open && "rotate-90"]} aria-hidden="true" />
       </button>
     {/if}
-    <span class="id text-ui-body min-w-0 truncate font-semibold" title={watch.id}>{watch.id}</span>
+    <span class="id text-ui-body min-w-0 truncate font-semibold" title={watch.name ? `${watch.name} (${watch.id})` : watch.id}>{label}</span>
     {#if !watch.icon_state && secondary}
       <!-- ⛔ The label is the ROLE, so it is read off the role. Branching on
            `icon_state` labelled a PRIMARY watch "secondary" whenever it had no
@@ -84,8 +86,8 @@ SPDX-License-Identifier: Apache-2.0
         class={TOOL_BUTTON}
         data-slot="acknowledge"
         aria-label={acknowledged
-          ? `Undo acknowledging the failure of ${watch.id}`
-          : `Acknowledge the failure of ${watch.id}`}
+          ? `Undo acknowledging the failure of ${label}`
+          : `Acknowledge the failure of ${label}`}
         title={acknowledged
           ? "Show this failure at full level in the tray again"
           : "Draw the tray a level lower for this failure, until the next new one"}

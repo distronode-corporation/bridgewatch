@@ -118,6 +118,19 @@ describe("GitHub steps", () => {
   });
 });
 
+describe("a named watch", () => {
+  it("is called by its name in the status bar and its tooltip", () => {
+    const watch = { id: "main-push", role: "primary", icon_state: "deployed", rows: [row({ sha: "b".repeat(40), sha7: "bbbbbbb", state: "deployed" })], error: null };
+    const bar = (more: object) => statusBar(snapshot({ icon_state: "deployed", watches: [{ ...watch, ...more }], errors: [], last_poll: "x" }), NOW, { heads: new Map([["b".repeat(40), null]]) });
+    const named = bar({ name: "Website" });
+    expect(named.text).toBe("$(rocket) Website: deployed");
+    expect(named.tooltip).toContain("deployed (Website)");
+    expect(named.tooltip).toContain("\nWebsite: deployed");
+    expect(named.tooltip).not.toContain("main-push");
+    expect(bar({}).text).toBe("$(rocket) main-push: deployed");
+  });
+});
+
 describe("the deploy estimate", () => {
   it("says a typical time as the popover does", () => {
     expect([0, 45, 59, 60, 89, 90, 660, 3580, 3900, -5].map(approxDuration)).toEqual(["~0s", "~45s", "~59s", "~1m", "~1m", "~2m", "~11m", "~1h 00m", "~1h 05m", "~0s"]);

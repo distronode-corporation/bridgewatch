@@ -49,7 +49,8 @@ Accounts of both providers can sit in one file:
 
 | Key | Meaning |
 | --- | --- |
-| `id` | Required. Unique; used by `--watch`, notifications and the GUI. |
+| `id` | Required. Unique; what `--watch`, the state files and the JSON output name the watch by. |
+| `name` | What to show for the watch instead of its `id`: in the popover, the CLI's text output, notifications and the VS Code extension. Any text; blank counts as unset. `--watch` still takes the `id`, and in `check --json` and `watch --json` it is a `name` beside the `id`, in `wait --json` beside `watch`, which holds the `id` there. Only a watch that has one gets it [unset]. |
 | `account` | Required. An `[accounts.<name>]` key. |
 | `project` | Required. GitLab: numeric id or `group/path`. GitHub: `owner/repo` (a numeric id is an error). |
 | `ref` | Exact name, glob (`pf/*`), or `re:` plus a regex [`main`]. A `re:` pattern is unanchored; write `re:^…$` to match the whole ref. |
@@ -77,7 +78,7 @@ Accounts of both providers can sit in one file:
 | `notify.deployed`, `notify.blocking_failure`, `notify.finished` | Notify on these events [true]. A pipeline is reported failing once, see [Notifications and noise](notifications.md). |
 | `notify.recovered` | "Fixed again": the watch's newest settled pipeline passed where the one before it failed. It replaces that pipeline's other notifications [true]. |
 | `notify.started`, `notify.gate_opened` | Notify on these events [false]. |
-| `notify.title`, `notify.body` | MiniJinja templates over the pipeline view (`watch.id`, `kind`, `sha7`, `state`, `failures`, `failure_line`, `warnings`, `gates`, `ref`, `source`, `url`, ...). The default title adds ", fixed again" when `kind` is `recovered`; the default body puts the first failing line (`failure_line`) under the failing job names. |
+| `notify.title`, `notify.body` | MiniJinja templates over the pipeline view (`watch.id`, `watch.name`, `kind`, `sha7`, `state`, `failures`, `failure_line`, `warnings`, `gates`, `ref`, `source`, `url`, ...). The default title starts with the watch's `name`, or its `id` when it has none (`{{watch.name \| default(watch.id)}}`; the older default, `{{watch.id}}` with the rest unchanged, reads as this one), and adds ", fixed again" when `kind` is `recovered`; the default body puts the first failing line (`failure_line`) under the failing job names. |
 | `notify.click` | `first_failure_or_pipeline`, `pipeline`, `marker_job` or `none`: what clicking the notification opens. See [Failure alerts](notifications.md#failure-alerts) for which desktops report a click. |
 
 **`[icon]`**:

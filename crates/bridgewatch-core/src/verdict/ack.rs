@@ -156,6 +156,7 @@ mod tests {
         .expect("a pipeline view");
         WatchView {
             id: id.into(),
+            name: None,
             role,
             icon_state: state,
             rows: vec![row],

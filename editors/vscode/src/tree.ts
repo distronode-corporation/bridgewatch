@@ -9,7 +9,7 @@
 // gates. The vscode adapter in view.ts only turns these into TreeItems.
 
 import { canCancel, canPlay, canRetry, failureMarkdown, isPipelinePage, writeKey } from "./actions";
-import { type BridgeView, type JobStep, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, rowState } from "./snapshot";
+import { type BridgeView, type JobStep, type JobView, type JobsMode, type PipelineView, type Snapshot, type WatchView, errorLines, rowState, watchLabel } from "./snapshot";
 import {
   JOB_SEVERITY,
   LOOKS,
@@ -137,7 +137,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
   const ref: JobRef = {
     name: j.name,
     ran: jobRan(j),
-    watch: ctx.watch.id,
+    watch: watchLabel(ctx.watch),
     where: ctx.where,
     provider: ctx.watch.provider,
     retry: !busy && canRetry(j, ctx.watch.actions),
@@ -296,7 +296,7 @@ const FAILED = new Set(["failed", "canceled"]);
  */
 function pipelineRef(url: string | null, label: string, ctx: Ctx, children: boolean, running: boolean, failed: boolean): PipelineRef | null {
   if (url === null || !ctx.watch.actions || !isPipelinePage(url) || ctx.busy.has(writeKey(url))) return null;
-  return { url, label, watch: ctx.watch.id, children, cancel: running, retry: !running && failed };
+  return { url, label, watch: watchLabel(ctx.watch), children, cancel: running, retry: !running && failed };
 }
 
 function pipelineWords(ref: PipelineRef | null): string[] {
@@ -388,9 +388,9 @@ function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySe
   const children = w.error === null ? rows : [errorNode(`watch:${w.id}/error`, w.error), ...rows];
   return {
     id: `watch:${w.id}`,
-    label: w.id,
+    label: watchLabel(w),
     description: `${look.words}${w.role === "primary" ? "" : " (secondary)"}`,
-    tooltip: [`${w.id}, a ${w.role} watch: ${look.words}`, oneRef === null ? "" : `every pipeline here is on ${oneRef}`, w.error ?? ""].filter((l) => l !== "").join("\n"),
+    tooltip: [`${w.name === null ? w.id : `${w.name} (${w.id})`}, a ${w.role} watch: ${look.words}`, oneRef === null ? "" : `every pipeline here is on ${oneRef}`, w.error ?? ""].filter((l) => l !== "").join("\n"),
     icon: { id: look.icon, color: look.color },
     children,
     expanded: w.role === "primary",
@@ -406,7 +406,7 @@ function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySe
 export function buildTree(s: Snapshot, now: number, opts: TreeOptions = {}): Node[] {
   const busy = opts.busy ?? new Set<string>();
   const heads = opts.heads ?? new Map<string, string | null>();
-  return [...s.errors.map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, opts.received ?? now, busy, heads))];
+  return [...errorLines(s).map((e, i) => errorNode(`error:${i}`, e)), ...s.watches.map((w) => watchNode(w, now, opts.received ?? now, busy, heads))];
 }
 
 /** Whether anything drawn from this snapshot changes with the clock alone: an estimate, or a running job's time. */

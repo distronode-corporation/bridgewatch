@@ -1668,6 +1668,19 @@ describe("Wait for This Commit", () => {
     expect(call("wait")).toEqual(["wait", "--sha", SHA, "--json", "--watch", "other"]);
   });
 
+  it("offers a named watch by its name, and waits on it by its id", async () => {
+    const two = failedSnapshot([{ id: "other", name: "Docs site", role: "primary", icon_state: null, rows: [], error: null }]);
+    fake.state.quickPickAnswers.push("Docs site");
+    fake.state.folders = [folder("/work/app")];
+    fake.state.gitRepo = { state: { HEAD: { commit: SHA } } };
+    await start({ watch: { stdout: [`${JSON.stringify(two)}\n`], hang: true }, wait: { stdout: [waitJson({ watch: "other", name: "Docs site" })] } });
+    await until(() => roots().length === 2, 5000, "the view");
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+    expect(fake.state.quickPicks[0].items).toEqual(["main-push", "Docs site"]);
+    expect(call("wait")).toEqual(["wait", "--sha", SHA, "--json", "--watch", "other"]);
+    expect(fake.state.messages.at(-1)?.text).toContain("ca41ab2 on Docs site: ");
+  });
+
   it("stops waiting when the progress notification is cancelled", async () => {
     await waitFor({ wait: { hang: true } }, () => {
       fake.state.cancelAfterMs = 150;
@@ -2014,10 +2027,11 @@ describe("pure helpers", () => {
   });
 
   it("words every kind of wait answer", () => {
-    const base = { watch: "w", sha: SHA, exit: 0, timed_out: false, reason: null };
+    const base = { watch: "w", name: null, sha: SHA, exit: 0, timed_out: false, reason: null };
     const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
     expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
     expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");
+    expect(describeWait({ ...base, name: "Website", state: "deployed", pipeline: p }).text).toBe("ca41ab2 on Website: deployed");
     expect(describeWait({ ...base, state: "failed", pipeline: p })).toEqual({ severity: "error", text: "ca41ab2 on w: failed" });
     const noLine = waitResult({ ...base, state: "failed", pipeline: row({ parent_jobs: [job({ class: "blocking_failure" })] }) });
     expect(describeWait(noLine).text).toBe("ca41ab2 on w: failed. First failure: test");

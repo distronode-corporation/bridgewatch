@@ -17,10 +17,26 @@ pub fn snapshot(s: &Snapshot) -> String {
     if !s.errors.is_empty() {
         out.push_str("\nerrors:\n");
         for e in &s.errors {
-            out.push_str(&format!("  {e}\n"));
+            out.push_str(&format!("  {}\n", error_line(s, e)));
         }
     }
     out
+}
+
+/// One of the snapshot's errors, naming a watch as the rest of the text does.
+///
+/// The snapshot says `<watch id>: <error>`, and keeps saying it: readers of
+/// the JSON match that line against the watch's own error.
+fn error_line(s: &Snapshot, error: &str) -> String {
+    s.watches
+        .iter()
+        .find(|w| {
+            w.error
+                .as_ref()
+                .is_some_and(|e| error == format!("{}: {e}", w.id))
+        })
+        .and_then(|w| Some(format!("{}: {}", w.label(), w.error.as_ref()?)))
+        .unwrap_or_else(|| error.to_string())
 }
 
 fn watch_block(w: &WatchView) -> String {
@@ -31,7 +47,13 @@ fn watch_block(w: &WatchView) -> String {
         "secondary"
     };
     let icon = w.icon_state.map(|s| format!(" [{s}]")).unwrap_or_default();
-    out.push_str(&format!("\n{} ({role}){icon}\n", w.id));
+    // The id stays beside a name: it is what `--watch` takes.
+    let id = w
+        .name
+        .as_ref()
+        .map(|_| format!("{}, ", w.id))
+        .unwrap_or_default();
+    out.push_str(&format!("\n{} ({id}{role}){icon}\n", w.label()));
     if let Some(e) = &w.error {
         out.push_str(&format!("  error: {e}\n"));
     }
@@ -109,7 +131,7 @@ pub fn one_line(s: &Snapshot) -> String {
                     None => format!("{} {}", r.sha7, r.state),
                 })
                 .unwrap_or_else(|| "-".to_string());
-            format!("{}={head}", w.id)
+            format!("{}={head}", w.label())
         })
         .collect();
     format!(
@@ -228,6 +250,31 @@ mod tests {
             table.contains("      eta: usually ~11m, 6m 30s in\n"),
             "{table}"
         );
+    }
+
+    /// A name is what a person reads; the id stays what `--watch` takes and
+    /// what tells one state from the next.
+    #[test]
+    fn a_named_watch_is_printed_by_its_name_and_fingerprinted_by_its_id() {
+        let mut snapshot = snapshot_with_eta(None);
+        snapshot.errors = vec!["main-push: 503".into(), "other: 503".into()];
+        snapshot.watches[0].error = Some("503".into());
+        let unnamed = fingerprint(&snapshot);
+        snapshot.watches[0].name = Some("Website".into());
+        assert_eq!(
+            one_line(&snapshot),
+            "00:06:30 running | Website=0123456 running"
+        );
+        let table = super::snapshot(&snapshot);
+        assert!(
+            table.contains("\nWebsite (main-push, primary) [running]\n"),
+            "{table}"
+        );
+        assert!(
+            table.ends_with("\nerrors:\n  Website: 503\n  other: 503\n"),
+            "{table}"
+        );
+        assert_eq!(fingerprint(&snapshot), unnamed);
     }
 
     #[test]

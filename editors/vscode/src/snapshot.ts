@@ -87,6 +87,8 @@ export type PipelineView = {
 
 export type WatchView = {
   id: string;
+  /** The config's `name` for the watch (omitted when it has none): shown instead of the id, which stays the key. See {@link watchLabel}. */
+  name: string | null;
   role: "primary" | "secondary";
   /** Null for a secondary watch, which never touches the icon. */
   icon_state: IconState | null;
@@ -139,6 +141,8 @@ export type LogTail = {
 
 export type WaitResult = {
   watch: string;
+  /** The watch's `name`, omitted when it has none. */
+  name: string | null;
   sha: string;
   state: IconState | null;
   exit: number;
@@ -314,6 +318,7 @@ function watch(v: unknown, what: string): WatchView {
   const o = object(v, what);
   return {
     id: string(o, "id", what),
+    name: optString(o, "name", what),
     role: role(o.role, `${what}.role`),
     icon_state: o.icon_state === null || o.icon_state === undefined ? null : iconState(o.icon_state),
     rows: list(o, "rows", what, pipeline),
@@ -405,6 +410,7 @@ export function waitResult(v: unknown): WaitResult {
   const o = object(v, "wait");
   return {
     watch: string(o, "watch", "wait"),
+    name: optString(o, "name", "wait"),
     sha: string(o, "sha", "wait"),
     state: o.state === null || o.state === undefined ? null : iconState(o.state),
     exit: number(o, "exit", "wait"),
@@ -412,6 +418,22 @@ export function waitResult(v: unknown): WaitResult {
     reason: optString(o, "reason", "wait"),
     pipeline: o.pipeline === null || o.pipeline === undefined ? null : pipeline(o.pipeline, "wait.pipeline"),
   };
+}
+
+/** What a watch is called on screen: its name, else its id. Never a key. */
+export function watchLabel(w: Pick<WatchView, "id" | "name">): string {
+  return w.name ?? w.id;
+}
+
+/**
+ * The snapshot's errors, each naming its watch as the rest of the screen does. The CLI
+ * writes a watch's own error there as `<watch id>: <error>`.
+ */
+export function errorLines(s: Snapshot): string[] {
+  return s.errors.map((e) => {
+    const w = s.watches.find((x) => x.error !== null && e === `${x.id}: ${x.error}`);
+    return w === undefined ? e : `${watchLabel(w)}: ${w.error}`;
+  });
 }
 
 /** The newest pipeline of a watch: the highest id, the rule the core uses for its verdict. */
@@ -467,7 +489,7 @@ export function findPipeline(s: Snapshot, watchId: string, pipelineId: number): 
  * one is primary; otherwise it needs `--watch`. The candidates to offer, or an empty
  * list when the CLI will choose.
  */
-export function waitCandidates(s: Snapshot): string[] {
+export function waitCandidates(s: Snapshot): WatchView[] {
   if (s.watches.length <= 1 || primaryWatches(s).length === 1) return [];
-  return s.watches.map((w) => w.id);
+  return s.watches;
 }

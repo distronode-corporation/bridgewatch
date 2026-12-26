@@ -754,6 +754,13 @@ fn candidate_events(watch: &Watch, row: &PipelineView) -> Vec<(NotifyKind, Vec<S
     events
 }
 
+/// The default title before a watch could have a name. The settings window and
+/// the shipped example write the default out, so many files hold this one
+/// without anybody having chosen it: it reads as today's default, which says
+/// the same for a watch without a name.
+const ID_TITLE: &str =
+    "{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}";
+
 /// Render one notification through the watch's templates.
 fn render(
     watch: &Watch,
@@ -763,6 +770,11 @@ fn render(
     key: String,
 ) -> Result<Notification, minijinja::Error> {
     let env = minijinja::Environment::new();
+    // Undefined rather than null when there is none, so `default(watch.id)`
+    // falls back.
+    let name = watch
+        .display_name()
+        .map_or(minijinja::Value::UNDEFINED, minijinja::Value::from);
     // ⚠️ MiniJinja 3 converts context values through `Into<Value>` only, where 2
     // ran every one of them through Serde. Strings, lists of strings and options
     // convert natively to the same values; the row itself has no native
@@ -770,7 +782,7 @@ fn render(
     // is what keeps `pipeline.ref` and the other renamed keys as they were.
     // `every_template_variable_renders_through_the_real_path` pins all of it.
     let context = minijinja::context! {
-        watch => minijinja::context! { id => watch.id.clone(), role => format!("{:?}", watch.role).to_lowercase() },
+        watch => minijinja::context! { id => watch.id.clone(), name => name, role => format!("{:?}", watch.role).to_lowercase() },
         kind => kind.as_str(),
         jobs => jobs.to_vec(),
         state => row.state.as_str(),
@@ -793,7 +805,12 @@ fn render(
         ..minijinja::Value::from_pairs([("ref", minijinja::Value::from(&row.ref_name))]),
     };
 
-    let title = env.render_str(&watch.notify.title, &context)?;
+    let default = crate::config::schema::default_title();
+    let title = match watch.notify.title.as_str() {
+        ID_TITLE => &default,
+        own => own,
+    };
+    let title = env.render_str(title, &context)?;
     let body = env.render_str(&watch.notify.body, &context)?;
 
     Ok(Notification {
@@ -947,6 +964,8 @@ pub fn account_key(alias: &str, account: &Account) -> String {
 pub fn screen_key(account: &Account, watch: &Watch) -> String {
     let sources: Vec<&str> = watch.sources.iter().map(String::as_str).collect();
     let window = watch.commit_group_window().map(|secs| secs.to_string());
+    let expect = watch.expected_workflows();
+    let expect: Vec<&str> = expect.iter().map(String::as_str).collect();
     let owner = watch.mine.then(|| account_key(&watch.account, account));
     let picks = state::key(&[
         &watch.ref_pattern,
@@ -956,6 +975,9 @@ pub fn screen_key(account: &Account, watch: &Watch) -> String {
         &owner.unwrap_or_default(),
         &watch.show.max_rows.to_string(),
         &watch.show.settled.to_string(),
+        // A commit row that lacks one stays unfinished for a while, and `settled`
+        // counts the finished rows only.
+        &state::key(&expect),
     ]);
     format!("{}|{picks}", crate::eta::watch_key(account, watch))
 }
@@ -1122,6 +1144,7 @@ mod tests {
             "workflow = \"ci.yml\"",
             "group = \"commit\"",
             "group = \"commit\"\nfan_out_secs = 5",
+            "group = \"commit\"\nexpect = [\"ci.yml\"]",
             "mine = true",
             "show = { max_rows = 2 }",
             "show = { settled = 0 }",
@@ -1137,6 +1160,8 @@ mod tests {
             key(env, ""),
             key(own, "eta = false\nshow = { jobs = \"failures\" }")
         );
+        // `expect` says nothing about a row that is one run.
+        assert_eq!(key(env, ""), key(env, "expect = [\"ci.yml\"]"));
     }
 
     /// What this process last did to a record counts, also when it did two

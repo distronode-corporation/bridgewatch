@@ -24,6 +24,7 @@ rate_limit_backoff = { max_secs = 300 }
 
 [[watches]]
 id       = "main-push"
+# name   = "Website"                   # shown instead of the id: popover, CLI text, notifications, VS Code
 account  = "gitlab"
 project  = 12345678                    # numeric id or "group/path"
 ref      = "main"                      # exact, glob ("pf/*") or regex ("re:^release/.*$")
@@ -46,7 +47,7 @@ started = false
 gate_opened = false
 recovered = true                       # "fixed again" when a failing watch passes
 # minijinja over the verdict view model; `kind` is "recovered" on a "fixed again"
-title = "{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
+title = "{{watch.name | default(watch.id)}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
 # `default`'s second argument is load-bearing: without it an empty failures list
 # is a defined empty string, not undefined, and a green pipeline notifies blank.
 # `failure_line` is the first failing line (GitHub's first failure annotation,

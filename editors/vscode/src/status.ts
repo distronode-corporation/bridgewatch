@@ -6,7 +6,7 @@
 // so the status bar, the tree and the tests all read the same table.
 
 import type { Problem } from "./cli";
-import { type Eta, type IconState, type JobStep, type JobView, type PipelineView, type Snapshot, newestRow, primaryWatches } from "./snapshot";
+import { type Eta, type IconState, type JobStep, type JobView, type PipelineView, type Snapshot, errorLines, newestRow, primaryWatches, watchLabel } from "./snapshot";
 
 export type Look = {
   /** A codicon id, as `$(id)` takes it. */
@@ -228,7 +228,7 @@ export function statusBar(s: Snapshot, now: number, opts: BarOptions = {}): Stat
   const heads = opts.heads ?? new Map<string, string | null>();
   const look = LOOKS[s.icon_state];
   const primaries = primaryWatches(s);
-  const name = primaries.length === 1 ? primaries[0].id : "bridgewatch";
+  const name = primaries.length === 1 ? watchLabel(primaries[0]) : "bridgewatch";
   let left = "";
   let mine = "";
   let differs = "";
@@ -246,14 +246,14 @@ export function statusBar(s: Snapshot, now: number, opts: BarOptions = {}): Stat
     if (mine === "" && yours !== undefined) {
       const folder = heads.get(yours.sha) as string | null;
       const its = LOOKS[yours.state].words;
-      mine = `your commit ${yours.sha7}${folder === null ? "" : ` in ${folder}`}: ${its} (${w.id})`;
+      mine = `your commit ${yours.sha7}${folder === null ? "" : ` in ${folder}`}: ${its} (${watchLabel(w)})`;
       if (yours !== row && yours.state !== (row as PipelineView).state) differs = ` · $(git-commit) ${yours.sha7}: ${its}`;
     }
-    return `${w.id}: ${LOOKS[state].words}${where}${usual}${error}`;
+    return `${watchLabel(w)}: ${LOOKS[state].words}${where}${usual}${error}`;
   });
   if (lines.length === 0) lines.push("No primary watch is configured, so nothing drives the verdict.");
   // Errors the CLI could not tie to one watch.
-  lines.push(...s.errors.map((e) => `error: ${e}`));
+  lines.push(...errorLines(s).map((e) => `error: ${e}`));
   return {
     text: `$(${look.icon}) ${name}: ${look.words}${s.icon_state === "running" ? left : ""}${differs}`,
     tooltip: [...(mine === "" ? [] : [mine]), `Bridgewatch: ${look.words}`, ...lines, "", opts.hint ?? "Click to show the watches."].join("\n"),

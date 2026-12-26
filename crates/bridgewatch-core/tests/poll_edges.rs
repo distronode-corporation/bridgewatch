@@ -139,7 +139,8 @@ async fn a_watch_whose_account_has_no_client_is_an_error_on_that_watch() {
     );
     assert_eq!(
         tick.snapshot.errors,
-        ["watch \"web\" refers to unknown account \"lab\""]
+        ["web: unknown account \"lab\""],
+        "listed as any other watch's error, which is what a name is put to"
     );
     assert!(seen.has_changed().expect("the sender lives"));
     assert_eq!(seen.borrow_and_update().watches.len(), 1);

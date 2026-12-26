@@ -209,24 +209,27 @@ fn settled(row: &PipelineView) -> bool {
 }
 
 fn report(
-    watch: &str,
-    sha: &str,
+    plan: &Plan,
     row: Option<&PipelineView>,
     code: i32,
     timed_out: bool,
     reason: Option<&str>,
 ) -> String {
-    serde_json::json!({
-        "watch": watch,
-        "sha": sha,
+    let mut report = serde_json::json!({
+        "watch": plan.watch,
+        "sha": plan.sha,
         "state": row.map(|r| r.state.as_str()),
         "exit": code,
         "timed_out": timed_out,
         // Why there is no verdict: skipped, no pipeline, a refused request.
         "reason": reason,
         "pipeline": row,
-    })
-    .to_string()
+    });
+    // Only on a watch that has one, as in a snapshot.
+    if let Some(name) = &plan.name {
+        report["name"] = name.as_str().into();
+    }
+    report.to_string()
 }
 
 /// `1h30m`, `10m`, `90s`: a duration as `--timeout` takes one.
@@ -249,6 +252,8 @@ fn human(d: Duration) -> String {
 /// What one wait is for.
 struct Plan {
     watch: String,
+    /// The watch's `name`, said instead of its id in what a person reads.
+    name: Option<String>,
     /// The watch's account, named in a refusal.
     account: String,
     sha: String,
@@ -257,6 +262,10 @@ struct Plan {
 }
 
 impl Plan {
+    fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.watch)
+    }
+
     fn sha7(&self) -> &str {
         &self.sha[..self.sha.len().min(7)]
     }
@@ -333,15 +342,14 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
     };
     // Only the one watch is polled, so only its account's token is read.
     config.watches.retain(|w| w.id == watch);
-    let account = config
-        .watches
-        .first()
-        .map(|w| w.account.clone())
-        .unwrap_or_default();
+    let only = config.watches.first();
+    let account = only.map(|w| w.account.clone()).unwrap_or_default();
+    let name = only.and_then(|w| w.display_name()).map(str::to_string);
 
     let mut poller = build_poller(&config, args.fixture.as_ref())?;
     let plan = Plan {
         watch,
+        name,
         account,
         sha,
         timeout: args.timeout,
@@ -381,8 +389,8 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
     let (row, reason) = match ended {
         Ended::Verdict(row) => {
             let out = match json {
-                true => report(&plan.watch, &plan.sha, Some(row), code, false, None),
-                false => line(&plan.watch, row),
+                true => report(plan, Some(row), code, false, None),
+                false => line(plan.label(), row),
             };
             return (Some(out), None, code);
         }
@@ -403,7 +411,7 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
                 "timed out after {}s waiting for {} on {} (last seen: {})",
                 plan.timeout.map(|t| t.as_secs()).unwrap_or_default(),
                 plan.sha,
-                plan.watch,
+                plan.label(),
                 last.as_ref()
                     .map(|r| r.state.as_str())
                     .unwrap_or("no pipeline")
@@ -411,7 +419,7 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
         ),
     };
     let timed_out = matches!(ended, Ended::TimedOut(_));
-    let out = json.then(|| report(&plan.watch, &plan.sha, row, code, timed_out, Some(&reason)));
+    let out = json.then(|| report(plan, row, code, timed_out, Some(&reason)));
     (out, Some(reason), code)
 }
 
@@ -503,12 +511,13 @@ where
         // Progress goes to stderr, once per change, so stdout carries only
         // the answer.
         let now = match (&row, view.and_then(|v| v.error.as_deref()), lookup_error) {
-            (Some(r), _, _) => format!("waiting: {}", line(&plan.watch, r)),
-            (None, Some(e), _) => format!("waiting: {}: {e}", plan.watch),
-            (None, None, Some(e)) => format!("waiting: {}: {e}", plan.watch),
+            (Some(r), _, _) => format!("waiting: {}", line(plan.label(), r)),
+            (None, Some(e), _) => format!("waiting: {}: {e}", plan.label()),
+            (None, None, Some(e)) => format!("waiting: {}: {e}", plan.label()),
             (None, None, None) => format!(
                 "waiting: no pipeline for {} on {} yet",
-                plan.sha, plan.watch
+                plan.sha,
+                plan.label()
             ),
         };
         if now != said {
@@ -609,6 +618,7 @@ show = { settled = 1 }
     fn plan() -> Plan {
         Plan {
             watch: "main-push".into(),
+            name: None,
             account: "gitlab".into(),
             sha: A.into(),
             // An hour, so a wait that never answers fails as `TimedOut`
@@ -616,6 +626,29 @@ show = { settled = 1 }
             timeout: Some(Duration::from_secs(3600)),
             grace: Duration::from_secs(600),
         }
+    }
+
+    /// A named watch is said by its name; the JSON keeps the id and adds the
+    /// name, which a watch without one does not carry.
+    #[test]
+    fn a_named_watch_is_said_by_its_name_and_reported_by_its_id() {
+        let named = Plan {
+            name: Some("Website".into()),
+            ..plan()
+        };
+        let timed_out = Ended::TimedOut(None);
+        let (_, said, _) = finish(&named, &timed_out, false);
+        assert!(said.unwrap().contains(" on Website (last seen"));
+        let json = |plan: &Plan| -> serde_json::Value {
+            let (out, _, _) = finish(plan, &timed_out, true);
+            serde_json::from_str(&out.unwrap()).expect("JSON")
+        };
+        let report = json(&named);
+        assert_eq!(
+            (&report["watch"], &report["name"]),
+            (&"main-push".into(), &"Website".into())
+        );
+        assert_eq!(json(&plan()).get("name"), None);
     }
 
     /// One GitLab pipeline row.

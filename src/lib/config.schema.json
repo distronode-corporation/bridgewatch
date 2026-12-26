@@ -367,7 +367,7 @@
         "title": {
           "description": "MiniJinja template for the notification title.",
           "type": "string",
-          "default": "{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
+          "default": "{{watch.name | default(watch.id)}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
         }
       },
       "additionalProperties": false
@@ -740,7 +740,7 @@
           "$ref": "#/$defs/GroupMode"
         },
         "id": {
-          "description": "Stable identifier, used in notifications, `--watch` and the GUI.",
+          "description": "Stable identifier: what `--watch`, the state files and the JSON name\nthis watch by. Also what is shown for it, unless `name` is set.",
           "type": "string"
         },
         "jobs": {
@@ -751,6 +751,13 @@
         "mine": {
           "description": "Only the pipelines (GitLab) or workflow runs (GitHub) that YOU\nstarted: the account's signed-in user, or the owner of its token.\nGitLab is asked with `username=`, GitHub with `actor=`; who you are is\nasked once (`GET /user`) and remembered, or read from the sign-in.",
           "type": "boolean"
+        },
+        "name": {
+          "description": "What to show for this watch instead of its `id`: in the popover, the\nCLI's text output, notifications and the VS Code extension. Any text;\nabsent or blank shows the `id`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "notify": {
           "description": "Which events raise a notification, and how they read.",
@@ -764,7 +771,7 @@
             "gate_opened": false,
             "recovered": true,
             "started": false,
-            "title": "{{watch.id}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
+            "title": "{{watch.name | default(watch.id)}} {{sha7}}: {{state}}{% if kind == 'recovered' %}, fixed again{% endif %}"
           }
         },
         "poll": {

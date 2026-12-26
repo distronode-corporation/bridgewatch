@@ -17,6 +17,7 @@ import {
   primaryWatches,
   rowState,
   snapshot,
+  errorLines,
   waitCandidates,
   waitResult,
 } from "../src/snapshot";
@@ -229,12 +230,18 @@ describe("helpers", () => {
     expect([findJob(deep, jobUrl(3))?.id, findJob(deep, jobUrl(5))?.class, findJob(deep, jobUrl(9))]).toEqual([3, "live", undefined]);
   });
 
+  it("names a watch in the snapshot's errors as it is shown, and leaves every other error alone", () => {
+    const [a, b] = s.watches;
+    const failing = { ...s, watches: [{ ...a, name: "Website", error: "503" }, { ...b, error: "404" }], errors: ["a: 503", "b: 404", "a: 500", "cannot start"] };
+    expect(errorLines(failing)).toEqual(["Website: 503", "b: 404", "a: 500", "cannot start"]);
+  });
+
   it("offers watches to wait on only when the CLI would not choose", () => {
     expect(waitCandidates(s)).toEqual([]);
     const two = { ...s, watches: s.watches.map((w) => ({ ...w, role: "primary" as const })) };
-    expect(waitCandidates(two)).toEqual(["a", "b"]);
+    expect(waitCandidates(two)).toEqual(two.watches);
     const none = { ...s, watches: s.watches.map((w) => ({ ...w, role: "secondary" as const })) };
-    expect(waitCandidates(none)).toEqual(["a", "b"]);
+    expect(waitCandidates(none)).toEqual(none.watches);
     expect(waitCandidates({ ...s, watches: [s.watches[1]] })).toEqual([]);
   });
 

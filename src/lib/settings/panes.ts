@@ -163,6 +163,7 @@ const WATCH_KEYS: Record<string, WatchGroup> = {
   sources: "Source",
   role: "Source",
   mine: "Source",
+  name: "Source",
   group: "Rows",
   fan_out_secs: "Rows",
   expect: "Rows",

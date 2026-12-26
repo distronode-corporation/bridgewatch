@@ -684,16 +684,17 @@ impl Poller {
         for (state, turn) in self.watches.iter_mut().zip(turns) {
             match turn {
                 Turn::UnknownAccount => {
-                    errors.push(format!(
-                        "watch {:?} refers to unknown account {:?}",
-                        state.watch.id, state.watch.account
-                    ));
+                    let error = format!("unknown account {:?}", state.watch.account);
+                    // As every watch's error is listed: a front end matches
+                    // `<id>: <error>` to show the watch's name instead.
+                    errors.push(format!("{}: {error}", state.watch.id));
                     views.push(WatchView {
                         id: state.watch.id.clone(),
+                        name: state.watch.display_name().map(str::to_string),
                         role: state.watch.role,
                         icon_state: None,
                         rows: Vec::new(),
-                        error: Some(format!("unknown account {:?}", state.watch.account)),
+                        error: Some(error),
                         jobs: state.jobs_mode,
                         provider: state.provider,
                         actions: state.actions,
@@ -1104,6 +1105,7 @@ async fn poll_watch(
                 },
                 None => WatchView {
                     id: state.watch.id.clone(),
+                    name: state.watch.display_name().map(str::to_string),
                     role: state.watch.role,
                     icon_state: None,
                     rows: Vec::new(),
@@ -1207,6 +1209,7 @@ async fn poll_watch(
     (
         WatchView {
             id: state.watch.id.clone(),
+            name: state.watch.display_name().map(str::to_string),
             role: state.watch.role,
             icon_state,
             rows: views,

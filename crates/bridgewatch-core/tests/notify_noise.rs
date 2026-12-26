@@ -36,6 +36,7 @@ fn row(id: u64, state: &str, deploy: &str, live: bool, failures: &[&str]) -> Pip
 fn view(watch: &Watch, rows: Vec<PipelineView>) -> WatchView {
     WatchView {
         id: watch.id.clone(),
+        name: None,
         role: watch.role,
         icon_state: None,
         rows,
