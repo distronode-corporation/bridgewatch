@@ -50,7 +50,7 @@ Accounts of both providers can sit in one file:
 | Key | Meaning |
 | --- | --- |
 | `id` | Required. Unique; what `--watch`, the state files and the JSON output name the watch by. |
-| `name` | What to show for the watch instead of its `id`: in the popover, the CLI's text output, notifications and the VS Code extension. Any text; blank counts as unset. `--watch` still takes the `id`, and in `check --json`, `watch --json` and `wait --json` it is a `name` beside the `id`, only on a watch that has one [unset]. |
+| `name` | What to show for the watch instead of its `id`: in the popover, the CLI's text output, notifications and the VS Code extension. Any text; blank counts as unset. `--watch` still takes the `id`, and in `check --json` and `watch --json` it is a `name` beside the `id`, in `wait --json` beside `watch`, which holds the `id` there. Only a watch that has one gets it [unset]. |
 | `account` | Required. An `[accounts.<name>]` key. |
 | `project` | Required. GitLab: numeric id or `group/path`. GitHub: `owner/repo` (a numeric id is an error). |
 | `ref` | Exact name, glob (`pf/*`), or `re:` plus a regex [`main`]. A `re:` pattern is unanchored; write `re:^…$` to match the whole ref. |

@@ -964,6 +964,8 @@ pub fn account_key(alias: &str, account: &Account) -> String {
 pub fn screen_key(account: &Account, watch: &Watch) -> String {
     let sources: Vec<&str> = watch.sources.iter().map(String::as_str).collect();
     let window = watch.commit_group_window().map(|secs| secs.to_string());
+    let expect = watch.expected_workflows();
+    let expect: Vec<&str> = expect.iter().map(String::as_str).collect();
     let owner = watch.mine.then(|| account_key(&watch.account, account));
     let picks = state::key(&[
         &watch.ref_pattern,
@@ -973,6 +975,9 @@ pub fn screen_key(account: &Account, watch: &Watch) -> String {
         &owner.unwrap_or_default(),
         &watch.show.max_rows.to_string(),
         &watch.show.settled.to_string(),
+        // A commit row that lacks one stays unfinished for a while, and `settled`
+        // counts the finished rows only.
+        &state::key(&expect),
     ]);
     format!("{}|{picks}", crate::eta::watch_key(account, watch))
 }
@@ -1139,6 +1144,7 @@ mod tests {
             "workflow = \"ci.yml\"",
             "group = \"commit\"",
             "group = \"commit\"\nfan_out_secs = 5",
+            "group = \"commit\"\nexpect = [\"ci.yml\"]",
             "mine = true",
             "show = { max_rows = 2 }",
             "show = { settled = 0 }",
@@ -1154,6 +1160,8 @@ mod tests {
             key(env, ""),
             key(own, "eta = false\nshow = { jobs = \"failures\" }")
         );
+        // `expect` says nothing about a row that is one run.
+        assert_eq!(key(env, ""), key(env, "expect = [\"ci.yml\"]"));
     }
 
     /// What this process last did to a record counts, also when it did two
