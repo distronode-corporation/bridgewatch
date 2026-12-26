@@ -13,6 +13,17 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-26
+
+bridgewatch 2.4 lets you follow and steer a pipeline from VS Code: every job by stage, a
+running job's log as it grows, how long a deploy has left, and Retry, Play and Cancel after a
+confirm. The command line gains `cancel`, `retry --failed` and the whole log. A child pipeline
+that outlives its trigger job no longer reads as passed, and two bridgewatch processes no longer
+overwrite each other's records. **After upgrading, restart the app and every
+`bridgewatch watch`, and reload the VS Code window**: a process of an older version still
+overwrites what a newer one saves. The one breaking change is to `bridgewatch-core`'s Rust API,
+for anyone building on the library.
+
 ### Breaking
 
 - **`bridgewatch-core`'s Rust API**, for anyone building on the library (it is not
@@ -79,7 +90,6 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   steps, and VS Code lists them under the job: a failed job opens on its steps, names the
   failing one in its tooltip, and a click on a step opens the job's log at its section
   (#213).
-
 - **A display name for a watch.** `name = "Website"` on a `[[watches]]` entry is shown
   instead of its `id` in the popover, the CLI's text output, notifications and VS Code's view
   and status bar. The `id` stays what `--watch`, the state files and the JSON output use; the
@@ -123,15 +133,6 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `https://gitlab.example.com/gitlab/acme/app`, now names `acme/app` in `bridgewatch init`
   and in the setup wizard. It kept the server's own path (`gitlab/acme/app`), a project that
   does not exist (#195).
-
-### Deprecated
-
-- **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
-  next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
-  `failures` (#203).
-
-### Fixed
-
 - **Two configurations no longer share one deploy estimate.** Deploy times were kept under
   the watch's `id` alone in the one `eta.json` a user has, so two configurations with a
   `main-push` on different projects mixed their samples, and a pipeline whose number had
@@ -176,6 +177,16 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   when the app started. It is read again whenever the window is focused (#199).
 - **An old error no longer sits under the next question.** In Settings and the setup wizard,
   what the last action failed with goes when another one is asked for (#199).
+
+### Deprecated
+
+- **`bridgewatch.notifyOnFailure`** in VS Code: use `bridgewatch.notifications`. Until the
+  next release, `false` still reads as `off` while `bridgewatch.notifications` is left at
+  `failures` (#203).
+
+### New Contributors
+
+- @dantebo3010 made their first contribution in #215.
 
 ## [2.3.0] - 2026-12-18
 
@@ -1252,7 +1263,8 @@ per-workflow status dot other monitors already show.
   `glab:<host>:token` naming, which has not been checked against a live install.
 - Windows is not targeted.
 
-[Unreleased]: https://github.com/distronode-corporation/bridgewatch/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/distronode-corporation/bridgewatch/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/distronode-corporation/bridgewatch/compare/v2.0.0...v2.1.0

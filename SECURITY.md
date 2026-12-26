@@ -49,7 +49,8 @@ backported.
 
 | Version | Supported |
 | --- | --- |
-| 2.3.x (current release: 2.3.0) | Yes |
+| 2.4.x (current release: 2.4.0) | Yes |
+| 2.3.x | No |
 | 2.2.x | No |
 | 2.1.x | No |
 | 2.0.x | No |
