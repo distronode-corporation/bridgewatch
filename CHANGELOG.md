@@ -13,7 +13,7 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
-## [2.4.0] - 2026-12-26
+## [2.4.0] - 2026-12-28
 
 bridgewatch 2.4 lets you follow and steer a pipeline from VS Code: every job by stage, a
 running job's log as it grows, how long a deploy has left, and Retry, Play and Cancel after a
