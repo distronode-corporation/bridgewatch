@@ -266,6 +266,149 @@ describe("WizardApp", () => {
   });
 });
 
+describe("WizardApp, opened again", () => {
+  let host: HTMLDivElement;
+  let component: Record<string, unknown> | null = null;
+
+  const CONFIG = {
+    accounts: { work: { base_url: "https://gitlab.example.com", token: { own: true } } },
+    watches: [{ id: "main-push", role: "primary", account: "work", project: 7, ref: "main" }],
+  };
+  const configured = (config: unknown) => answers.set("get_config_json", { config, job_order: [[]] });
+
+  async function settle() {
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+    }
+  }
+
+  beforeEach(async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    configured(CONFIG);
+    answers.set("wizard_detect_cli_token", { status: "not_found", service: "glab:gitlab.example.com" });
+    answers.set("own_token_status", { kind: "bound", origin: "https://gitlab.example.com" });
+    answers.set("wizard_suggest_deploy_markers", { pipeline_id: 1, pipeline_url: null, suggestions: [], unread_children: [] });
+    answers.set("wizard_list_projects", { mode: "projects", truncated: false, projects: [] });
+    answers.set("wizard_resolve_project", { id: 7, path: "acme/web", default_branch: "main", web_url: null });
+    answers.set("wizard_preview_config", { toml: "x = 1", warnings: [], edited_existing: true });
+    host = document.createElement("div");
+    document.body.append(host);
+    component = mount(WizardApp, { target: host, props: {} });
+    await settle();
+  });
+
+  afterEach(() => {
+    if (component) void unmount(component);
+    component = null;
+    host.remove();
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    vi.restoreAllMocks();
+  });
+
+  const step = () => host.querySelector<HTMLElement>('[data-slot="wizard"]')?.dataset.step;
+  const field = (sel: string) => host.querySelector<HTMLInputElement>(sel);
+  const reads = () => invoked.filter((i) => i.cmd === "get_config_json").length;
+  async function press(action: string) {
+    host.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!.click();
+    await settle();
+  }
+  async function type(sel: string, value: string) {
+    const el = field(sel)!;
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+  }
+
+  // ⛔ The window is hidden, never destroyed, so whatever the last run left on
+  // screen is what the next one opened on: its Review step, with its answers
+  // and any token pasted into it (#199).
+  it("starts at step 1 from the saved file after Finish, with no pasted token left (#199)", async () => {
+    await type("#wizard-secret", "glpat-pasted");
+    for (let i = 0; i < 8 && step() !== "review"; i++) {
+      if (step() === "deploy") host.querySelector<HTMLInputElement>('input[name="marker-mode"][value="none"]')!.click();
+      await press("next");
+    }
+    expect(step()).toBe("review");
+    configured({ ...CONFIG, accounts: { work: { ...CONFIG.accounts.work, base_url: "https://gitlab.saved.example" } } });
+    answers.set("wizard_save", { ok: true, diagnostics: [], path: "/x/config.toml" });
+    await press("finish");
+    expect(invoked.map((i) => i.cmd)).toContain("wizard_save");
+    expect(step()).toBe("account");
+    expect(field("#wizard-base-url")?.value).toBe("https://gitlab.saved.example");
+    expect(field("#wizard-secret")?.value).toBe("");
+  });
+
+  it("fills its window by percentage and never scrolls as a page (#199)", () => {
+    const main = host.querySelector("main")!;
+    expect(main.classList).toContain("h-full");
+    expect(main.classList).not.toContain("h-screen");
+    expect(main.classList).toContain("overflow-hidden");
+    expect(main.classList).not.toContain("overflow-y-auto");
+  });
+
+  it("stays on Review when the file was not written", async () => {
+    for (let i = 0; i < 8 && step() !== "review"; i++) {
+      if (step() === "deploy") host.querySelector<HTMLInputElement>('input[name="marker-mode"][value="none"]')!.click();
+      await press("next");
+    }
+    answers.set("wizard_save", { ok: false, diagnostics: [], path: null });
+    await press("finish");
+    expect(step()).toBe("review");
+    expect(host.textContent).toContain("The config was not written.");
+  });
+
+  it("starts at step 1 after Skip too", async () => {
+    await press("next");
+    expect(step()).toBe("project");
+    await press("skip");
+    expect(step()).toBe("account");
+  });
+
+  it("takes a file changed since, when it is focused before anything was touched", async () => {
+    configured({ ...CONFIG, accounts: { work: { ...CONFIG.accounts.work, base_url: "https://gitlab.other.example" } } });
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(field("#wizard-base-url")?.value).toBe("https://gitlab.other.example");
+
+    // The same answers again: nothing is remounted, so nothing is probed again.
+    const probes = invoked.filter((i) => i.cmd === "wizard_detect_cli_token").length;
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(invoked.filter((i) => i.cmd === "wizard_detect_cli_token")).toHaveLength(probes);
+  });
+
+  it("keeps a run in progress when it is focused again", async () => {
+    await type("#wizard-base-url", "https://gitlab.typed.example");
+    const before = reads();
+    configured({ ...CONFIG, accounts: {} });
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(field("#wizard-base-url")?.value).toBe("https://gitlab.typed.example");
+    expect(reads()).toBe(before);
+  });
+
+  it("keeps what is typed while the file is being read, and what it had when the read fails", async () => {
+    const core = await import("@tauri-apps/api/core");
+    const real = core.invoke;
+    let settleRead!: { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+    vi.spyOn(core, "invoke").mockImplementation(((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "get_config_json"
+        ? new Promise<unknown>((resolve, reject) => (settleRead = { resolve, reject }))
+        : real(cmd, args)) as typeof real);
+    window.dispatchEvent(new Event("focus"));
+    settleRead.reject(new Error("unreadable"));
+    await settle();
+    expect(field("#wizard-base-url")?.value).toBe("https://gitlab.example.com");
+
+    window.dispatchEvent(new Event("focus"));
+    await type("#wizard-base-url", "https://gitlab.typed.example");
+    settleRead.resolve({ config: { accounts: {} }, job_order: [] });
+    await settle();
+    expect(field("#wizard-base-url")?.value).toBe("https://gitlab.typed.example");
+  });
+});
+
 describe("WizardApp without a configuration to read", () => {
   let host: HTMLDivElement;
   let component: Record<string, unknown> | null = null;

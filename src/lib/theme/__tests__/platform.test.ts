@@ -183,6 +183,17 @@ describe("app.css, the popover document (#119)", () => {
   });
 });
 
+describe("app.css, the setup wizard's document (#199)", () => {
+  const css = appCss.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("never scrolls as a page, so the footer stays put, and sizes it by percentages", () => {
+    const rule = /html\[data-window="wizard"\],\s*html\[data-window="wizard"\] body,\s*html\[data-window="wizard"\] #app\s*\{([^}]*)\}/.exec(css);
+    expect(rule, "the wizard document rule").not.toBeNull();
+    expect(rule![1]).toMatch(/height:\s*100%;/);
+    expect(rule![1]).toMatch(/overflow:\s*hidden;/);
+  });
+});
+
 describe("app.css, the type scale", () => {
   const css = appCss.replace(/\/\*[\s\S]*?\*\//g, "");
 

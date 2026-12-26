@@ -341,3 +341,22 @@ describe("type and width", () => {
     expect(widths).toEqual([]);
   });
 });
+
+describe("the scroll container (#199)", () => {
+  it("scrolls the step's content only, and holds everything positioned inside it", async () => {
+    await github();
+    await click('input[name="token-mode"][value="paste"]');
+    const root = q('[data-slot="wizard"]')!;
+    const body = root.querySelector<HTMLElement>('[data-slot="wizard-body"]')!;
+    expect(body.classList).toContain("overflow-y-auto");
+    expect(body.classList).toContain("min-h-0");
+    // ⛔ An sr-only label is `position: absolute`. With no positioned box
+    // between it and the page, its place far down a long step made the PAGE
+    // taller than the window, and the wheel scrolled the footer away.
+    expect(body.querySelector(".sr-only")).not.toBeNull();
+    expect(body.classList).toContain("relative");
+    // The stepper and the footer are outside it, so they stay where they are.
+    expect(body.contains(q('[data-slot="stepper"]'))).toBe(false);
+    expect(body.contains(q('[data-action="next"]'))).toBe(false);
+  });
+});

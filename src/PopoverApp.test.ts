@@ -454,7 +454,7 @@ describe("PopoverApp, sizing the window to its content", () => {
       Object.defineProperty(proto, name, {
         configurable: true,
         get(this: HTMLElement) {
-          return this.hasAttribute("data-scroll") ? get(this) : 0;
+          return this.hasAttribute("data-scroll") || this.hasAttribute("data-popover") ? get(this) : 0;
         },
       });
       restore.push(() => {
@@ -462,8 +462,12 @@ describe("PopoverApp, sizing the window to its content", () => {
         else delete (proto as unknown as Record<string, unknown>)[name];
       });
     };
-    own("clientHeight", () => layout.win - layout.chrome);
-    own("scrollHeight", (el) => Math.max(layout.content + pad(el), layout.win - layout.chrome));
+    const box = () => Math.max(0, layout.win - layout.chrome);
+    const isRoot = (el: HTMLElement) => el.hasAttribute("data-popover");
+    own("clientHeight", (el) => (isRoot(el) ? layout.win : box()));
+    own("scrollHeight", (el) =>
+      isRoot(el) ? Math.max(layout.win, layout.chrome + box()) : Math.max(layout.content + pad(el), box()),
+    );
     const rect = vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.hasAttribute("data-popover")) return new DOMRect(0, 0, 300, layout.win);
       const parent = this.parentElement;
@@ -544,6 +548,17 @@ describe("PopoverApp, sizing the window to its content", () => {
     expect(calls.resizes.at(-1)).toBe(100 + 12);
   });
 
+  it("counts the whole header and footer while the window is shorter than they are", async () => {
+    // Before its first show a webview can have no size at all: the frame then
+    // overflows its own box, whose height says nothing about what is in it.
+    const h = await grown();
+    layout.win = 0;
+    layout.content = 300;
+    const asked = calls.resizes.length;
+    h.seconds(1);
+    expect(calls.resizes.slice(asked)).toEqual([100 + 300 + 12]);
+  });
+
   it("asks once per real change, never again because of its own resize", async () => {
     const h = await grown();
     layout.content = 150;
@@ -557,6 +572,44 @@ describe("PopoverApp, sizing the window to its content", () => {
     layout.content = 150.6;
     h.seconds(2);
     expect(calls.resizes.length).toBe(settled);
+  });
+
+  /**
+   * A webview runs no animation frame while its window is hidden, so a
+   * measurement left to one came after the show: the popover opened at its
+   * last height and then grew or shrank on screen (#119).
+   */
+  it("fits what changed while the window is hidden before it is shown again (#119)", async () => {
+    await grown();
+    await Promise.resolve();
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    window.dispatchEvent(new Event("blur"));
+
+    layout.content = 300;
+    shell.onSnapshot!({ ...snapshot, icon_state: "failed" });
+    flushSync();
+    expect(layout.win).toBe(100 + 300 + 12);
+
+    layout.content = 200;
+    shell.onSnapshot!({ ...snapshot, icon_state: "deployed" });
+    flushSync();
+    expect(layout.win).toBe(100 + 200 + 12);
+  });
+
+  it("fits a notice cleared by the hide itself, for the same reason (#119)", async () => {
+    await grown();
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    layout.chrome = 124;
+    host.querySelector<HTMLButtonElement>("[data-action=pipelines]")!.click();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    flushSync();
+    expect(host.querySelector('[data-slot="popover-notice"]')?.textContent?.trim()).toBe("No pipelines page to open yet.");
+    expect(layout.win).toBe(124 + 500 + 12);
+
+    layout.chrome = 100;
+    window.dispatchEvent(new Event("blur"));
+    flushSync();
+    expect(layout.win).toBe(100 + 500 + 12);
   });
 });
 

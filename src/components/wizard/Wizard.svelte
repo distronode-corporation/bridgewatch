@@ -243,6 +243,9 @@ SPDX-License-Identifier: Apache-2.0
 
   function askConfirm(title: string, lines: string[], command: string[] | null, label = "Run it"): Promise<boolean> {
     resolveDialog?.(false);
+    // What an earlier request failed with is not about this one (#199).
+    testError = null;
+    skipError = null;
     dialog = { title, lines, command, label };
     return new Promise((resolve) => (resolveDialog = resolve));
   }
@@ -938,8 +941,11 @@ SPDX-License-Identifier: Apache-2.0
       {stepTitle(step, draft.provider)}
     </h2>
 
-    <!-- -mx-1 px-1: room for the focus rings, which the scroll box would clip. -->
-    <div class="-mx-1 min-h-0 flex-1 overflow-y-auto px-1" bind:this={body}>
+    <!-- -mx-1 px-1: room for the focus rings, which the scroll box would clip.
+         ⛔ `relative` is load-bearing: an sr-only label is absolutely
+         positioned, so without a positioned box here it was placed against the
+         PAGE, below the window, and the page scrolled, footer and all (#199). -->
+    <div class="relative -mx-1 min-h-0 flex-1 overflow-y-auto px-1" bind:this={body} data-slot="wizard-body">
       {#if step.id === "account"}
         <AccountStep
           bind:draft

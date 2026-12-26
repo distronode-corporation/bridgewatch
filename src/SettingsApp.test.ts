@@ -399,6 +399,86 @@ describe("SettingsApp, a change the shell wants confirmed", () => {
   });
 });
 
+describe("SettingsApp, an error once something else is asked (#199)", () => {
+  const REFUSED: Validation = {
+    ok: false,
+    diagnostics: [{ severity: "error", path: "watches[0].ref", message: "must not be empty", line: null, col: null }],
+  };
+  const notice = () => host.querySelector(".notice")?.textContent?.trim();
+
+  /** A refused move: the notice and the reason are both on screen. */
+  async function refused() {
+    shell.moveResult = REFUSED;
+    const h = await render();
+    await h.tab("Watches");
+    await h.click('button[title="move down"]', 0);
+    expect(notice()).toBe("Not moved: see the errors below.");
+    expect(h.diagnostics()).toContain("must not be empty");
+    return h;
+  }
+
+  it("is gone when a removal is asked about", async () => {
+    const h = await refused();
+    await h.click('button[title="remove this watch"]', 1);
+    expect(h.ask()).not.toBe(null);
+    expect(notice()).toBe("");
+    expect(h.diagnostics()).toBe("");
+  });
+
+  it("is gone when a new watch is asked for", async () => {
+    const h = await refused();
+    await h.clickText("Add watch");
+    expect(h.ask()).not.toBe(null);
+    expect(notice()).toBe("");
+    expect(h.diagnostics()).toBe("");
+  });
+
+  it("is gone when the shell asks about the next change, and the new answer is the only one", async () => {
+    const h = await refused();
+    shell.queue = [{ ok: false, diagnostics: [], confirm: { id: "c-9", changes: ["It runs `pass gl`."] } }];
+    const field = host.querySelector<HTMLInputElement>("section.watch input[type=checkbox]")!;
+    field.click();
+    await settle();
+    expect(h.ask()?.textContent).toContain("`pass gl`");
+    expect(notice()).toBe("");
+    expect(h.diagnostics()).toBe("");
+    await h.click('[role="dialog"] .cancel');
+    expect(notice()).toBe("Not saved: the change was not confirmed.");
+    expect(h.diagnostics()).toBe("");
+  });
+
+  it("is gone when a text save is asked about", async () => {
+    const h = await refused();
+    await h.tab("Advanced");
+    shell.saveQueue = [
+      { ok: false, diagnostics: REFUSED.diagnostics },
+      { ok: false, diagnostics: [], confirm: { id: "c-9", changes: ["It runs `pass gl`."] } },
+    ];
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.editor")!;
+    const save = async (text: string) => {
+      box.value = text;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      await h.clickText("Save");
+    };
+    await save("a = 1");
+    expect(notice()).toBe("Not saved: the file was left alone.");
+    expect(host.querySelector("#edit-as-text")?.textContent).toContain("must not be empty");
+    await save("a = 2");
+    expect(h.ask()?.textContent).toContain("`pass gl`");
+    expect(notice()).toBe("");
+    expect(host.textContent).not.toContain("must not be empty");
+  });
+
+  it("goes back to what is wrong with a file that does not load, which is still true", async () => {
+    shell.status = BROKEN;
+    const h = await refused();
+    await h.click('button[title="remove this watch"]', 1);
+    expect(h.diagnostics()).toContain("expected `=` after a key");
+    expect(h.diagnostics()).not.toContain("must not be empty");
+  });
+});
+
 describe("SettingsApp, moving a watch (H11)", () => {
   it("asks the shell to move THAT watch, and shows the file's new order", async () => {
     const h = await render();
