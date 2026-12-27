@@ -132,7 +132,8 @@ describe("Cancel and Retry Failed Jobs", () => {
     expect(confirmText("retry", "unit", "workflow run #4", "w", "github")).toBe("Retry job unit in workflow run #4 on w?");
     expect(pipelineConfirmText("cancel", "pipeline #4", "w", false)).toBe("Cancel pipeline #4 on w? Pipelines it started can be canceled with it, also ones not shown here.");
     expect(pipelineConfirmText("cancel", "workflow run #4", "w", false, "github")).toBe("Cancel workflow run #4 on w?");
-    expect(pipelineConfirmText("retry", "pipeline #4", "w", true)).toBe("Retry the failed jobs of pipeline #4 on w? Its child pipelines are left as they are: act on each from its own row.");
+    expect(pipelineConfirmText("retry", "pipeline #4", "w", true)).toBe("Retry the failed and canceled jobs of pipeline #4 on w? Child pipelines it already started are left as they are: act on each from its own row.");
+    expect(pipelineConfirmText("retry", "workflow run #4", "w", true, "github")).toBe("Retry the failed jobs of workflow run #4 on w? Its child pipelines are left as they are: act on each from its own row.");
   });
 
   it("puts Cancel and Retry Failed Jobs of the pipeline after the failure's items", () => {

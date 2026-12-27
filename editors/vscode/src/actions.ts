@@ -126,6 +126,11 @@ export function confirmText(action: JobAction, name: string, where: string, watc
   return `${verb} ${name} in ${where} on ${watch}?`;
 }
 
+/** What a pipeline's retry runs again: GitLab's canceled jobs too, GitHub's failed ones. */
+export function retriedJobs(provider: string): string {
+  return provider === "gitlab" ? "failed and canceled jobs" : "failed jobs";
+}
+
 /**
  * The question asked before a pipeline write; a retry of a pipeline with children says they
  * are left alone. GitLab cancels a child with its parent when the trigger job depends on it,
@@ -134,8 +139,10 @@ export function confirmText(action: JobAction, name: string, where: string, watc
  */
 export function pipelineConfirmText(action: PipelineWrite, label: string, watch: string, children: boolean, provider = "gitlab"): string {
   if (action === "cancel" && provider === "gitlab") return `Cancel ${label} on ${watch}? Pipelines it started can be canceled with it, also ones not shown here.`;
-  const ask = action === "cancel" ? `Cancel ${label} on ${watch}?` : `Retry the failed jobs of ${label} on ${watch}?`;
-  return children ? `${ask} Its child pipelines are left as they are: act on each from its own row.` : ask;
+  const ask = action === "cancel" ? `Cancel ${label} on ${watch}?` : `Retry the ${retriedJobs(provider)} of ${label} on ${watch}?`;
+  if (!children) return ask;
+  const left = provider === "gitlab" ? "Child pipelines it already started" : "Its child pipelines";
+  return `${ask} ${left} are left as they are: act on each from its own row.`;
 }
 
 /** One item of **Pipeline Actions**, the status bar's quick pick. */

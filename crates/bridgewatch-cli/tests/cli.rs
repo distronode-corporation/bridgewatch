@@ -2361,7 +2361,7 @@ fn cancel_and_retry_failed_say_what_was_done_on_gitlab() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
         stdout(&out).trim(),
-        "retrying the failed jobs of pipeline 5"
+        "retrying the failed and canceled jobs of pipeline 5"
     );
 
     let out = run(against(&config, &dir).args(["retry", "--failed", "--yes", &pipeline]));
@@ -2812,6 +2812,14 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
         "{said}"
     );
     assert!(said.contains("nothing sent"), "{said}");
+    let failed = command_for(&format!("retry --failed {base}/acme/web/-/pipelines/9"));
+    let said = answer_to(&failed, b"n\n");
+    assert!(
+        said.contains(
+            "Retry the failed and canceled jobs of pipeline 9 in acme/web (account \"lab\")? [y/N]"
+        ),
+        "{said}"
+    );
     assert!(
         seen.lock().unwrap().is_empty(),
         "a declined write sends nothing"

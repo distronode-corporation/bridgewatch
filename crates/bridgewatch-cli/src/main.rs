@@ -182,8 +182,8 @@ enum Command {
     /// is matched to a configured account by its host.
     Log(LogArgs),
     /// Retry a failed or canceled job, from its page URL; or, with --failed
-    /// and a pipeline's page URL, run that pipeline's failed jobs again. A
-    /// WRITE: the account needs actions = true, and it asks first unless --yes.
+    /// and a pipeline's page URL, run that pipeline's failed jobs again (on
+    /// GitLab its canceled jobs too). A WRITE: the account needs actions = true, and it asks first unless --yes.
     Retry(RetryArgs),
     /// Start a manual GitLab job, from its page URL. A WRITE: the account
     /// needs actions = true, and it asks first unless --yes.
@@ -681,11 +681,18 @@ async fn send_pipeline_action(
     actions_allowed(config, &target.account)?;
     let gitlab = target.provider == config::Provider::Gitlab;
     let noun = if gitlab { "pipeline" } else { "workflow run" };
+    // GitLab's pipeline retry runs the canceled jobs again too; GitHub's re-run
+    // is of the failed ones.
+    let jobs = if gitlab {
+        "failed and canceled jobs"
+    } else {
+        "failed jobs"
+    };
     let mut question = format!(
         "{} {noun} {} in {} (account {:?})?",
         match action {
-            PipelineAction::Cancel => "Cancel",
-            PipelineAction::RetryFailed => "Retry the failed jobs of",
+            PipelineAction::Cancel => "Cancel".to_string(),
+            PipelineAction::RetryFailed => format!("Retry the {jobs} of"),
         },
         target.pipeline_id,
         target.project,
@@ -710,7 +717,7 @@ async fn send_pipeline_action(
     match action {
         PipelineAction::Cancel => println!("canceled {noun} {}", target.pipeline_id),
         PipelineAction::RetryFailed => {
-            println!("retrying the failed jobs of {noun} {}", target.pipeline_id)
+            println!("retrying the {jobs} of {noun} {}", target.pipeline_id)
         }
     }
     Ok(exit::OK)

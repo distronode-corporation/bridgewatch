@@ -13,7 +13,7 @@ import { basename, isAbsolute } from "node:path";
 
 import * as vscode from "vscode";
 
-import { type JobAction, type PipelineAction, type PipelineWrite, confirmText, pipelineActions, pipelineConfirmText, writeKey } from "./actions";
+import { type JobAction, type PipelineAction, type PipelineWrite, confirmText, pipelineActions, pipelineConfirmText, retriedJobs, writeKey } from "./actions";
 import {
   ACTIONS_URL,
   EXIT,
@@ -659,7 +659,7 @@ class Controller {
     const cancel = action === "cancel";
     const as = asAccount(account);
     const args = cancel ? ["cancel", p.url, ...as, "--yes"] : ["retry", p.url, "--failed", ...as, "--yes"];
-    const quiet = cancel ? `canceled ${p.label}` : `retrying the failed jobs of ${p.label}`;
+    const quiet = cancel ? `canceled ${p.label}` : `retrying the ${retriedJobs(p.provider)} of ${p.label}`;
     const is = (n: Node): boolean => n.pipeline !== null && n.account === account && n.pipeline.url === p.url && n.pipeline[action];
     return this.write(writeKey(p.url), pipelineConfirmText(action, p.label, p.watch, p.children, p.provider), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch, { what: p.label, is });
   }

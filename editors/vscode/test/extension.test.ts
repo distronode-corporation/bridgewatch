@@ -1039,11 +1039,11 @@ describe("Cancel and Retry Failed Jobs", () => {
   });
 
   it("retries the failed jobs of a child pipeline with --failed, and explains an account without actions", async () => {
-    await begin({ retry: { runs: [{ stdout: ["retrying the failed jobs of pipeline 8\n"] }, { stderr: "error: account \"gl\": running jobs is switched off for this account\n", exit: 78 }] } });
+    await begin({ retry: { runs: [{ stdout: ["retrying the failed and canceled jobs of pipeline 8\n"] }, { stderr: "error: account \"gl\": running jobs is switched off for this account\n", exit: 78 }] } });
     fake.state.answers.push("Retry Failed Jobs");
     await run("bridgewatch.retryFailedJobs", named("trigger:web"));
     expect(call("retry")).toEqual(["retry", `${PIPE}/8`, "--failed", "--yes"]);
-    expect(fake.state.messages.map((m) => m.text)).toEqual(["Retry the failed jobs of child pipeline #8 of trigger:web on main-push?", "Bridgewatch: retrying the failed jobs of pipeline 8."]);
+    expect(fake.state.messages.map((m) => m.text)).toEqual(["Retry the failed and canceled jobs of child pipeline #8 of trigger:web on main-push?", "Bridgewatch: retrying the failed and canceled jobs of pipeline 8."]);
     expect(fake.state.output).toContainEqual({ level: "info", text: `retry: ${PIPE}/8 --failed` });
     fake.state.answers.push("Retry Failed Jobs");
     await run("bridgewatch.retryFailedJobs", named("trigger:web"));
@@ -1087,7 +1087,7 @@ describe("Cancel and Retry Failed Jobs", () => {
     fake.state.answers.push("Retry Failed Jobs");
     await fake.state.commands.get("bridgewatch.pipelineActions")!();
     expect(call("retry")).toEqual(["retry", `${PIPE}/3`, "--failed", "--yes"]);
-    expect(fake.state.messages.at(-1)!.text).toBe("Bridgewatch: retrying the failed jobs of pipeline #3.");
+    expect(fake.state.messages.at(-1)!.text).toBe("Bridgewatch: retrying the failed and canceled jobs of pipeline #3.");
   });
 });
 
