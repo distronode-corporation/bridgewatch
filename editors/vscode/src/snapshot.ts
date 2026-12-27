@@ -112,6 +112,8 @@ export type Snapshot = {
   watches: WatchView[];
   errors: string[];
   last_poll: string;
+  /** The origins of the configured accounts' pages, the only ones a link is opened on. Null from a CLI older than the field. */
+  origins: string[] | null;
 };
 
 export type Notification = {
@@ -342,6 +344,7 @@ export function snapshot(v: unknown): Snapshot {
     watches: list(o, "watches", "snapshot", watch),
     errors: list(o, "errors", "snapshot", str),
     last_poll: string(o, "last_poll", "snapshot"),
+    origins: o.origins === undefined || o.origins === null ? null : list(o, "origins", "snapshot", str),
   };
 }
 

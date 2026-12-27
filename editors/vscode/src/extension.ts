@@ -203,6 +203,17 @@ export function isWebUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
+/**
+ * Whether a link is on one of the configured accounts' origins (scheme, host and port, as
+ * the app checks its links). The links come from the provider's API, so a page elsewhere is
+ * somebody else's choice. One carrying credentials is on none; null origins, from an older
+ * CLI, allow every host.
+ */
+export function onConfiguredHost(url: URL, origins: string[] | null): boolean {
+  if (origins === null) return true;
+  return url.username === "" && url.password === "" && origins.some((o) => URL.canParse(o) && new URL(o).origin === url.origin);
+}
+
 /** `'...'` for a POSIX shell: the one place a value is typed into a terminal. */
 export function shellQuote(s: string): string {
   return `'${s.replaceAll("'", `'\\''`)}'`;
@@ -340,6 +351,7 @@ class Controller {
         const j = this.snapshot === null ? undefined : findJob(this.snapshot, url);
         return j === undefined ? null : j.class === "live";
       },
+      browse: (url) => this.openInBrowser(url),
       seconds: () => followSeconds(vscode.workspace.getConfiguration("bridgewatch").get<unknown>("followLogSeconds", 5)),
       timers: this.timers,
     });
@@ -932,7 +944,12 @@ class Controller {
   }
 
   async openInBrowser(url: string | null): Promise<void> {
-    if (url === null || !isWebUrl(url)) return;
+    if (url === null || !isWebUrl(url) || !URL.canParse(url)) return;
+    const page = new URL(url);
+    if (!onConfiguredHost(page, this.snapshot?.origins ?? null)) {
+      void vscode.window.showWarningMessage(`Bridgewatch: not opened: ${page.host} is not the host of any configured account.`);
+      return;
+    }
     await vscode.env.openExternal(vscode.Uri.parse(url));
   }
 

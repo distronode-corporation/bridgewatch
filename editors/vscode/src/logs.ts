@@ -54,6 +54,8 @@ export type LogDeps = {
    * longer lists it (its pipeline scrolled off the watch's rows), so nobody knows.
    */
   live(url: string): boolean | null;
+  /** Open the job's page in the browser, when it is on a configured account's host. */
+  browse(url: string): Promise<void>;
   /** `bridgewatch.followLogSeconds`, through {@link followSeconds}. */
   seconds(): number;
   timers: Timers;
@@ -317,7 +319,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
 
   async openInBrowser(uri?: vscode.Uri): Promise<void> {
     const e = this.byUri(uri);
-    if (e !== undefined) await vscode.env.openExternal(vscode.Uri.parse(e.url));
+    if (e !== undefined) await this.deps.browse(e.url);
   }
 
   /** Write the text the tab shows to a file the person picks. */

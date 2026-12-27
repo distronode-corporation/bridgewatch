@@ -4,7 +4,11 @@
 
 //! Human-readable rendering of a [`Snapshot`].
 
+use std::collections::BTreeSet;
+
+use bridgewatch_core::config::Config;
 use bridgewatch_core::eta::Eta;
+use bridgewatch_core::oauth::{link_origins, origin_of};
 use bridgewatch_core::verdict::{PipelineView, Snapshot, WatchView};
 
 /// The full table `bridgewatch check` prints.
@@ -206,6 +210,27 @@ pub fn fingerprint(s: &Snapshot) -> String {
     parts.join("|")
 }
 
+/// One line of `watch --json`: the snapshot, and the origins its links may be
+/// opened on, which only the configuration knows. The links come from the
+/// provider's API, and the reader opens them in a browser.
+#[derive(serde::Serialize)]
+pub struct WatchLine<'a> {
+    #[serde(flatten)]
+    pub snapshot: &'a Snapshot,
+    pub origins: &'a [String],
+}
+
+/// Every configured account's link origins, each once.
+pub fn origins(config: &Config) -> Vec<String> {
+    let all: BTreeSet<String> = config
+        .accounts
+        .values()
+        .flat_map(link_origins)
+        .filter_map(|o| origin_of(&o))
+        .collect();
+    all.into_iter().collect()
+}
+
 /// The keys of a snapshot that move although nothing happened: when it was
 /// polled and with which requests, how far in a deploy or a running job is, and
 /// the token strip, which counts days.
@@ -332,6 +357,30 @@ mod tests {
         }));
         assert_eq!(fingerprint(&early), fingerprint(&later));
         assert_eq!(fingerprint(&early), fingerprint(&snapshot_with_eta(None)));
+    }
+
+    /// A github account's pages are on the web host, not the API host its
+    /// `base_url` names, and two accounts on one host are one origin.
+    #[test]
+    fn the_origins_are_every_accounts_once() {
+        let config = bridgewatch_core::config::parse_str(
+            "[accounts.a]\nbase_url = \"https://GitLab.com:443/\"\n\
+             [accounts.b]\nbase_url = \"https://gitlab.com\"\n\
+             [accounts.c]\nbase_url = \"http://git.lan:8080/gitlab\"\n\
+             [accounts.d]\nprovider = \"github\"\n",
+            std::path::Path::new("x.toml"),
+        )
+        .expect("it parses")
+        .config;
+        assert_eq!(
+            origins(&config),
+            [
+                "http://git.lan:8080",
+                "https://api.github.com",
+                "https://github.com",
+                "https://gitlab.com"
+            ]
+        );
     }
 
     /// `watch --json` prints a line for whatever its reader draws: a job, a

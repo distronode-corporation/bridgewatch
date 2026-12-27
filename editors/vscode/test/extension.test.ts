@@ -1417,6 +1417,23 @@ describe("Open Log and Open in Browser", () => {
     expect(rig.calls()).toEqual([["watch", "--json"]]);
   });
 
+  it("opens a link only on a configured account's own origin, from a row, a notification or a log", async () => {
+    const s = { ...failedSnapshot(), origins: ["https://gitlab.example", "not an origin", "http://git.lan:8080"] };
+    await start({ watch: { stdout: [`${JSON.stringify(s)}\n`], hang: true }, log: { stdout: ['{"lines": [], "truncated": false}'] } });
+    await until(() => roots().length === 1, 5000, "the view");
+    const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
+    await open(node({ url: "https://gitlab.example/p/-/pipelines/42" }));
+    await open(node({ url: "http://git.lan:8080/p" }));
+    expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/42", "http://git.lan:8080/p"]);
+    for (const url of ["https://example.net/p", "https://gitlab.example.example.net/p", "http://gitlab.example/p", "https://gitlab.example:8443/p", "https://me@gitlab.example/p", "https://:x@gitlab.example/p", "https://"]) await open(node({ url }));
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://example.net/p/-/jobs/1" }));
+    await fake.state.commands.get("bridgewatch.openLogInBrowser")!(fake.state.shown[0].uri);
+    expect(fake.state.opened).toHaveLength(2);
+    expect(fake.state.messages.map((m) => m.text)).toEqual(
+      ["example.net", "gitlab.example.example.net", "gitlab.example", "gitlab.example:8443", "gitlab.example", "gitlab.example", "example.net"].map((h) => `Bridgewatch: not opened: ${h} is not the host of any configured account.`),
+    );
+  });
+
   it("says when the log is empty, and names a job with no label", async () => {
     await start({ watch: { hang: true }, log: { stdout: ['{"lines": [], "truncated": false}'] } });
     await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://gitlab.example/p/-/jobs/1", label: undefined as unknown as string }));

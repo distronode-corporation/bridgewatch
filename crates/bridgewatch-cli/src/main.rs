@@ -1615,6 +1615,7 @@ async fn watch_until<F: Future>(
     start_logging(&loaded);
     let mut config = loaded.config;
     filter_watches(&mut config, &args.watches)?;
+    let origins = render::origins(&config);
 
     let poller = build_poller(&config, args.fixture.as_ref())?;
     // A fixture run is a rehearsal: it must not write the real ledger, or the
@@ -1673,7 +1674,10 @@ async fn watch_until<F: Future>(
         let (line, fingerprint) = if args.json {
             let snapshot = serde_json::to_value(&tick.snapshot)?;
             (
-                serde_json::to_string(&tick.snapshot)?,
+                serde_json::to_string(&render::WatchLine {
+                    snapshot: &tick.snapshot,
+                    origins: &origins,
+                })?,
                 render::json_fingerprint(snapshot),
             )
         } else {

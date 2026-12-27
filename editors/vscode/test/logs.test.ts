@@ -24,6 +24,7 @@ function rig(seconds = 5) {
   const docs = new LogDocuments({
     read: (url, source) => new Promise<LogRead>((answer) => void state.reads.push({ url, ...source, answer })),
     live: () => state.live,
+    browse: async (url) => void fake.state.opened.push(url),
     seconds: () => state.seconds,
     timers: t.timers,
   });

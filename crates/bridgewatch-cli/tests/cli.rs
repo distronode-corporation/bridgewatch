@@ -381,6 +381,12 @@ fn watch_json_prints_notifications_as_json_too() {
     assert_eq!(notes[0]["kind"], "deployed", "{all:#?}");
     assert_eq!(notes[0]["watch"], "main-push", "{all:#?}");
     assert_eq!(notes[0]["pipeline_id"], 2856963900u64, "{all:#?}");
+    // A snapshot names the accounts' own origins, for a reader that opens links.
+    let snapshot = parsed.iter().find(|v| v.get("icon_state").is_some());
+    assert_eq!(
+        snapshot.expect("a snapshot")["origins"],
+        serde_json::json!(["https://gitlab.com"])
+    );
     assert!(
         parsed.iter().any(|v| v.get("icon_state").is_some()),
         "the snapshots are still there: {all:#?}"
