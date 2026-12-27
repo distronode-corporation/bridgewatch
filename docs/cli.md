@@ -18,7 +18,8 @@ bridgewatch check --json                 # the whole snapshot as JSON
 bridgewatch check --fixture <dir>        # answer from a recorded fixture, no network, no token
 
 bridgewatch watch                        # poll until Ctrl-C, one line per change
-bridgewatch watch --json                 # one JSON object per line: a snapshot per change,
+bridgewatch watch --json                 # one JSON object per line: a snapshot per change of a
+                                         # pipeline, a job or a step,
                                          # {"notify": {...}} per notification
 bridgewatch watch --ticks 3              # stop after three ticks
 
@@ -52,6 +53,7 @@ bridgewatch play <job-url> [--account <name>] [--yes | -y]
 bridgewatch cancel <job-url | pipeline-url> [--account <name>] [--yes | -y]
 bridgewatch retry --failed <pipeline-url> [--account <name>] [--yes | -y]
                                          # cancel a job or a pipeline; retry a pipeline's failed jobs
+                                         # (on GitLab its canceled jobs too)
 ```
 
 **`config validate --json`** prints `{"path", "ok", "problems"}` on stdout and nothing on
@@ -64,6 +66,12 @@ Code extension reads it to fill the Problems panel.
 A GitHub job in `check --json` and `watch --json` also carries its `steps`, described in
 [GitHub Actions](github-actions.md#steps); no other field changes, and a job without steps
 has no `steps` key.
+
+A watch in the JSON names its `account`, for `--account` when two accounts share a host.
+`watch --json` prints a line when anything in the snapshot but its times changed, so its
+reader sees every job and step move. Each of its snapshots also has `origins`, the scheme,
+host and port of the configured accounts' pages (for GitHub the website and the API), so a
+reader that opens links can keep to them.
 
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
 write the GUI's notification ledger; it keeps its own, `notify-cli.json`. Several `watch`
@@ -94,7 +102,7 @@ The message names the account and the status. A 429, a 5xx or a dropped connecti
 retried on the usual backoff. `--timeout <dur>` (`90s`, `10m`, `1h30m`, or seconds) gives
 up with exit 124, the code `timeout(1)` uses. Both durations are at most 365 days; a longer
 one is a usage error (exit 64). stdout carries only the answer: one line, or
-with `--json` one object, `{"watch", "sha", "state", "exit", "timed_out", "reason",
+with `--json` one object, `{"watch", "account", "sha", "state", "exit", "timed_out", "reason",
 "pipeline"}`, where `reason` says why there is no verdict (or is `null`) and `pipeline` is
 the row as `check --json` prints it (or `null`). A watch with a `name` in the config adds
 `"name"`, and the text form says that name instead of the id. Progress goes to stderr, once
@@ -137,15 +145,17 @@ a usage error.
 
 **`cancel`** and **`retry --failed`** are writes with the same rules. `cancel` takes a
 job's page URL or a pipeline's: `https://<host>/<group>/<project>/-/pipelines/<id>` on
-GitLab, `https://github.com/<owner>/<repo>/actions/runs/<run>` (with or without
-`/attempts/<n>`) on GitHub. On a pipeline's page it cancels that pipeline (a GitHub
-workflow run). On a job's page, GitLab cancels that one job; GitHub cancels workflow runs,
-not jobs, so `cancel` on a GitHub job's page cancels the job's whole run, and its question
-says so. `retry --failed` takes a pipeline's page URL and runs its failed jobs again: GitLab's
+GitLab, `https://github.com/<owner>/<repo>/actions/runs/<run>` on GitHub. On a pipeline's
+page it cancels that pipeline (a GitHub workflow run). GitLab can cancel the pipelines it
+started with it, when their trigger jobs depend on them, and the question says so. On a
+job's page, GitLab cancels that one job; GitHub cancels workflow runs, not jobs, so
+`cancel` on a GitHub job's page cancels the job's whole run, and its question says so.
+`retry --failed` takes a pipeline's page URL and runs its failed jobs again: GitLab's
 pipeline retry (its failed and canceled jobs), GitHub's re-run of failed jobs (and the jobs
-that need them) as a new attempt. Both act on the pipeline named and nothing else: a child
-pipeline behind one of its bridges is not canceled or retried with it, so act on a child
-from its own URL. `retry` without `--failed` on a pipeline's page, or with it on a job's, is
+that need them) as a new attempt. Child pipelines a pipeline already started are not
+retried with it: act on each from its own URL. GitHub acts on a run as it is now, never on
+one attempt, so a run's `/attempts/<n>` page is refused with the run's own URL (64), and a
+cancel from the page of a job of an earlier attempt sends nothing. `retry` without `--failed` on a pipeline's page, or with it on a job's, is
 a usage error (64).
 
 `log` keeps the last 40 lines of the log's last 256 KiB. `--lines <n>` keeps the last

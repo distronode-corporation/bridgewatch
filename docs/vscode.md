@@ -132,12 +132,13 @@ until it is shown again, and a closed one is not read at all. A read that fails 
 after 5, 10, 20, 40, then every 60 seconds, and the header says why; it is never a
 notification. The read after the job finished is retried the same way, up to 5 tries; if
 none works, the header says so and **Refresh Log** reads it again. Each read is the same `bridgewatch log <job-url> --json`, one at a time per
-log, with the config of the run that reported the job.
+log, with the config of the run that reported the job and the watch's account.
 
 ![A running pipeline opened with Expand All: each stage and job with its icon and time, the running test:unit job's log followed in an editor tab, and the time left to the usual deploy in the status bar](images/vscode-running.png)
 
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
-to.
+to. A page is opened only on the host of a configured account, as in the app; a link
+anywhere else is refused with a message.
 
 ### GitHub steps
 
@@ -179,12 +180,14 @@ both for the newest pipeline. A watch whose account does not have `actions` show
 them, and GitHub has no manual jobs, so no Play there.
 
 GitHub cancels workflow runs, not jobs, so **Cancel Job** on a GitHub job cancels its whole
-run, and its question says so. A pipeline's cancel or retry acts on that pipeline only: its
-child pipelines are left as they are (the question says so when it has any), and each child
-is acted on from its own row. These run `bridgewatch cancel <url> --yes` and `bridgewatch
-retry <pipeline-url> --failed --yes`.
-
-![Cancel Pipeline on a running pipeline: the dialog asks "Cancel pipeline #512 on main-push?" over the Watches view, with Cancel and Cancel Pipeline](images/vscode-cancel.png)
+run, and its question says so. Canceling a GitLab pipeline can cancel the pipelines it
+started with it, also ones the view does not show, and the question says so ("Cancel
+pipeline #512 on main-push? Pipelines it started can be canceled with it, also ones not
+shown here."). **Retry Failed Jobs** on GitLab runs the failed and the canceled jobs again;
+child pipelines it already started are left as they are (the question says so when it has
+any), and each child is acted on from its own row. These run `bridgewatch cancel <url>
+--yes` and `bridgewatch retry <pipeline-url> --failed --yes`, with `--account` naming the
+watch's account, so two accounts on one host are never mixed up.
 
 Each asks first, in a dialog naming the job or pipeline, where it is and the watch ("Retry
 job test:unit in pipeline #42 on main-push?"), because the extension then runs

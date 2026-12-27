@@ -13,6 +13,27 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Fixed
+
+- A child pipeline that failed before it had a job, under a trigger job that is green, is
+  **failed**. It read as passed (#237).
+- A primary watch that cannot be read no longer leaves another watch's green to speak for
+  both. The state is **unknown** at once when the watch was never read (`check` exits 4),
+  and after the second failed request in a row in a running app, `watch` or VS Code. Its
+  last rows stay, the error shows from the first failure, and a failure already seen stays a
+  failure (#237).
+- `watch --json` prints a line for every job and step that starts, finishes or is retried,
+  so the VS Code view shows them at once. It waited for the pipeline's own state to change (#237).
+- **VS Code** retries, plays, cancels and reads logs as the watch's own account when two
+  accounts share a host. The JSON gains `account` on a watch and in `wait --json` (#237).
+- **Canceling a GitLab pipeline** says that the pipelines it started can be canceled with
+  it. The question said they were left as they are (#237).
+- **Retrying a GitLab pipeline** says that its canceled jobs run again too (#237).
+- `cancel` and `retry --failed` refuse a GitHub run's `/attempts/<n>` page, and `cancel` a
+  job from an earlier attempt: GitHub would act on the attempt running now (#237).
+- **VS Code** opens a link only on the host of a configured account, as the app does. The
+  JSON of `watch` gains `origins` for it (#237).
+
 ## [2.4.0] - 2026-12-28
 
 bridgewatch 2.4 lets you follow and steer a pipeline from VS Code: every job by stage, a
