@@ -2804,7 +2804,13 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
     // A pipeline's cancel asks the same way, and a no sends nothing either.
     let cancel = command_for(&format!("cancel {base}/acme/web/-/pipelines/9"));
     let said = answer_to(&cancel, b"n\n");
-    assert!(said.contains("Cancel pipeline 9"), "{said}");
+    assert!(
+        said.contains(
+            "Cancel pipeline 9 in acme/web (account \"lab\")? Pipelines it started can be canceled \
+             with it. [y/N]"
+        ),
+        "{said}"
+    );
     assert!(said.contains("nothing sent"), "{said}");
     assert!(
         seen.lock().unwrap().is_empty(),

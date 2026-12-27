@@ -651,7 +651,7 @@ class Controller {
   /**
    * Cancel a pipeline, or retry its failed jobs: `bridgewatch cancel <pipeline-url> --yes`
    * or `bridgewatch retry <pipeline-url> --failed --yes`, after {@link write}'s modal.
-   * That pipeline only: a child pipeline is its own node.
+   * A child pipeline is its own node, though GitLab may cancel it with its parent.
    */
   async pipelineWrite(action: PipelineWrite, node?: Node): Promise<void> {
     if (node === undefined || node.pipeline === null || !node.pipeline[action]) return;
@@ -661,7 +661,7 @@ class Controller {
     const args = cancel ? ["cancel", p.url, ...as, "--yes"] : ["retry", p.url, "--failed", ...as, "--yes"];
     const quiet = cancel ? `canceled ${p.label}` : `retrying the failed jobs of ${p.label}`;
     const is = (n: Node): boolean => n.pipeline !== null && n.account === account && n.pipeline.url === p.url && n.pipeline[action];
-    return this.write(writeKey(p.url), pipelineConfirmText(action, p.label, p.watch, p.children), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch, { what: p.label, is });
+    return this.write(writeKey(p.url), pipelineConfirmText(action, p.label, p.watch, p.children, p.provider), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch, { what: p.label, is });
   }
 
   /** Whether the view as it is now has a node `is` accepts. */

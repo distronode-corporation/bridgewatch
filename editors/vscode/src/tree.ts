@@ -52,7 +52,9 @@ export type PipelineRef = {
   /** "pipeline #42", "child pipeline #8 of trigger:web", "workflow run ci": for the confirm text. */
   label: string;
   watch: string;
-  /** It has child pipelines, which a write to it leaves alone. */
+  /** The watch's provider: GitLab can cancel what a pipeline started with it. */
+  provider: string;
+  /** It has child pipelines, which a retry of it leaves alone. */
   children: boolean;
   /** Cancel is offered: it is running. Retry Failed Jobs: it has failed or was canceled. */
   cancel: boolean;
@@ -302,7 +304,7 @@ const FAILED = new Set(["failed", "canceled"]);
  */
 function pipelineRef(url: string | null, label: string, ctx: Ctx, children: boolean, running: boolean, failed: boolean): PipelineRef | null {
   if (url === null || !ctx.watch.actions || !isPipelinePage(url) || ctx.busy.has(writeKey(url))) return null;
-  return { url, label, watch: watchLabel(ctx.watch), children, cancel: running, retry: !running && failed };
+  return { url, label, watch: watchLabel(ctx.watch), provider: ctx.watch.provider, children, cancel: running, retry: !running && failed };
 }
 
 function pipelineWords(ref: PipelineRef | null): string[] {

@@ -126,8 +126,14 @@ export function confirmText(action: JobAction, name: string, where: string, watc
   return `${verb} ${name} in ${where} on ${watch}?`;
 }
 
-/** The question asked before a pipeline write; a pipeline with children says they are left alone. */
-export function pipelineConfirmText(action: PipelineWrite, label: string, watch: string, children: boolean): string {
+/**
+ * The question asked before a pipeline write; a retry of a pipeline with children says they
+ * are left alone. GitLab cancels a child with its parent when the trigger job depends on it,
+ * and the view may not show one (not read, or not started yet), so a cancel there always
+ * says so.
+ */
+export function pipelineConfirmText(action: PipelineWrite, label: string, watch: string, children: boolean, provider = "gitlab"): string {
+  if (action === "cancel" && provider === "gitlab") return `Cancel ${label} on ${watch}? Pipelines it started can be canceled with it, also ones not shown here.`;
   const ask = action === "cancel" ? `Cancel ${label} on ${watch}?` : `Retry the failed jobs of ${label} on ${watch}?`;
   return children ? `${ask} Its child pipelines are left as they are: act on each from its own row.` : ask;
 }

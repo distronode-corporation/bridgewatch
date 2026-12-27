@@ -190,8 +190,8 @@ enum Command {
     Play(JobActionArgs),
     /// Cancel a running job, or a whole pipeline, from its page URL. On
     /// GitHub a job's whole workflow run is canceled, since GitHub cancels
-    /// runs, not jobs. A pipeline's child pipelines are not touched: cancel
-    /// each from its own URL. A WRITE: the account needs actions = true, and
+    /// runs, not jobs. On GitLab, pipelines a pipeline started can be
+    /// canceled with it. A WRITE: the account needs actions = true, and
     /// it asks first unless --yes.
     Cancel(JobActionArgs),
     /// Print the config.toml the setup wizard would write, from flags.
@@ -679,11 +679,9 @@ async fn send_pipeline_action(
     action: PipelineAction,
 ) -> Outcome {
     actions_allowed(config, &target.account)?;
-    let noun = match target.provider {
-        config::Provider::Gitlab => "pipeline",
-        config::Provider::Github => "workflow run",
-    };
-    let question = format!(
+    let gitlab = target.provider == config::Provider::Gitlab;
+    let noun = if gitlab { "pipeline" } else { "workflow run" };
+    let mut question = format!(
         "{} {noun} {} in {} (account {:?})?",
         match action {
             PipelineAction::Cancel => "Cancel",
@@ -693,6 +691,11 @@ async fn send_pipeline_action(
         target.project,
         target.account
     );
+    // ⛔ GitLab cancels a child with its parent when the trigger job depends on
+    // it, and nothing read here says whether this pipeline has one.
+    if gitlab && action == PipelineAction::Cancel {
+        question.push_str(" Pipelines it started can be canceled with it.");
+    }
     let verb = match action {
         PipelineAction::Cancel => "cancel",
         PipelineAction::RetryFailed => "retry",

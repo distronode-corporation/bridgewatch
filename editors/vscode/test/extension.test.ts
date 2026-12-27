@@ -1018,17 +1018,17 @@ describe("Cancel and Retry Failed Jobs", () => {
     expect(fake.state.messages.filter((m) => m.modal)).toHaveLength(1);
   });
 
-  it("cancels the pipeline alone, saying its children are left, and words a quiet success itself", async () => {
+  it("cancels the pipeline, saying what it started can go with it, and words a quiet success itself", async () => {
     await begin({ cancel: { stdout: [], delayMs: 200 } }, {}, );
     fake.state.answers.push("Cancel Pipeline");
     const sent = run("bridgewatch.cancelPipeline", named("#3"));
     await until(() => named("#3").icon.id === "sync~spin", 5000, "the spinner");
     // In flight: a second click asks nothing.
-    await run("bridgewatch.cancelPipeline", { ...named("#3"), pipeline: { url: `${PIPE}/3`, label: "pipeline #3", watch: "main-push", children: true, cancel: true, retry: false } });
+    await run("bridgewatch.cancelPipeline", { ...named("#3"), pipeline: { url: `${PIPE}/3`, label: "pipeline #3", watch: "main-push", provider: "gitlab", children: true, cancel: true, retry: false } });
     await sent;
     expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", `${PIPE}/3`, "--yes"]]);
     expect(fake.state.messages.map((m) => m.text)).toEqual([
-      "Cancel pipeline #3 on main-push? Its child pipelines are left as they are: act on each from its own row.",
+      "Cancel pipeline #3 on main-push? Pipelines it started can be canceled with it, also ones not shown here.",
       "Bridgewatch: canceled pipeline #3.",
     ]);
     // Nothing offered, nothing sent: a node without the write, or none at all.
