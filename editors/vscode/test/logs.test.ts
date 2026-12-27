@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FINAL_TRIES, LOG_SCHEME, type LogRead, LogDocuments, MAX_LOOKS, backoffSeconds, followSeconds, look } from "../src/logs";
+import { FINAL_TRIES, LOG_SCHEME, type LogRead, type LogSource, LogDocuments, MAX_LOOKS, backoffSeconds, followSeconds, look } from "../src/logs";
 import type { LogTail, StyleSpan } from "../src/snapshot";
 import { DocumentSymbol, FakeDocument, FoldingRange, Range, ThemeColor, Uri, fake, window } from "./fake-vscode";
 import { manualTimers, until } from "./helpers";
@@ -14,12 +14,15 @@ import { manualTimers, until } from "./helpers";
 const URL1 = "https://gitlab.example/p/-/jobs/1";
 const tail = (lines: string[], truncated = false, extra: Partial<LogTail> = {}): LogTail => ({ lines, truncated, sections: [], omitted: 0, styles: null, ...extra });
 
+/** What a log is read with: this config, and the account when a test names one. */
+const by = (setting: string, account: string | null = null): LogSource => ({ setting, account });
+
 /** A LogDocuments with a job that is live while `state.live` says so, and reads a test answers by hand. */
 function rig(seconds = 5) {
   const t = manualTimers();
   const state = { live: true as boolean | null, seconds, reads: [] as { url: string; setting: string; answer(r: LogRead): void }[] };
   const docs = new LogDocuments({
-    read: (url, setting) => new Promise<LogRead>((answer) => void state.reads.push({ url, setting, answer })),
+    read: (url, source) => new Promise<LogRead>((answer) => void state.reads.push({ url, ...source, answer })),
     live: () => state.live,
     seconds: () => state.seconds,
     timers: t.timers,
@@ -55,7 +58,7 @@ describe("LogDocuments", () => {
   it("shows a finished job's log once, and never reads it again", async () => {
     const r = rig();
     r.state.live = false;
-    await r.docs.open(URL1, "test:unit", "", tail(["ok"], true));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["ok"], true));
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# The log is long; this is its end.\n\nok\n`);
     expect(fake.state.shown[0].language).toBe("log");
     expect(r.t.armed()).toEqual([]);
@@ -63,7 +66,7 @@ describe("LogDocuments", () => {
 
   it("follows a running job's log, keeps a tab at its end there, and reads once more when the job settles", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "/home/u/a.toml", tail([]));
+    await r.docs.open(URL1, "test:unit", by("/home/u/a.toml"), tail([]));
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following the running job: read again every 5s while this tab is visible.\n# The log is empty.\n\n`);
     expect(r.t.armed()).toEqual([5000]);
     await r.step({ ok: true, tail: tail(["$ npm test", "1 passed"]) });
@@ -84,7 +87,7 @@ describe("LogDocuments", () => {
 
   it("leaves a tab scrolled up where it is, and one with no visible range too", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a", "b", "c", "d"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a", "b", "c", "d"]));
     const ed = fake.editor(r.uri)!;
     ed.visibleRanges = [new Range(0, 0, 2, 0)];
     await r.step({ ok: true, tail: tail(["a", "b", "c", "d", "e"]) });
@@ -96,7 +99,7 @@ describe("LogDocuments", () => {
 
   it("backs off after failed reads and says so in the header, never in a notification", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     await r.step({ ok: false, message: "GitLab refused: 502" });
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following the running job. The last read failed (GitLab refused: 502); trying again in 5s.\n\na\n`);
     expect(r.t.armed()).toEqual([5000]);
@@ -114,7 +117,7 @@ describe("LogDocuments", () => {
 
   it("stops reading while the tab is hidden, and goes on when it is shown again", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     fake.hide(r.uri);
     expect(r.t.armed()).toEqual([]);
     await window.showTextDocument(fake.state.open.get(r.uri.toString())!);
@@ -126,7 +129,7 @@ describe("LogDocuments", () => {
 
   it("reads one at a time: a tab shown again during a read arms nothing until it ends", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.t.fire(5000);
     expect(r.state.reads.length).toBe(1);
     fake.hide(r.uri);
@@ -140,7 +143,7 @@ describe("LogDocuments", () => {
 
   it("forgets a closed log, drops a read that ends after it closed, and shows a closed one's URI as closed", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.t.fire(5000);
     fake.close(r.uri);
     r.state.reads[0].answer({ ok: true, tail: tail(["a", "b"]) });
@@ -156,7 +159,7 @@ describe("LogDocuments", () => {
 
   it("ignores documents that are not its own", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     const other = new FakeDocument(Uri.file("/w/notes.log"), "log", "x\n");
     fake.state.documentChanged.fire({ document: other });
     fake.state.documentClosed.fire(other);
@@ -165,18 +168,18 @@ describe("LogDocuments", () => {
 
   it("follows on, every minute, a job the snapshot stops listing, and starts following only a listed one", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.state.live = null;
     await r.step({ ok: true, tail: tail(["a", "b"]) });
     expect(r.t.armed()).toEqual([60_000]);
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following: the watch no longer lists this job, so it is read again every 60s while this tab is visible.\n\na\nb\n`);
-    await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a", "b"]));
     expect([r.t.armed(), r.text()]).toEqual([[], `# test:unit: ${URL1}\n\na\nb\n`]);
   });
 
   it("retries a failed read after the end with the back-off, and ends with the first that works", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.state.live = false;
     await r.step({ ok: false, message: "GitLab refused: 502" });
     expect(r.t.armed()).toEqual([5000]);
@@ -188,7 +191,7 @@ describe("LogDocuments", () => {
 
   it("ends after FINAL_TRIES failed reads after the end, keeping the failure in the header", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.state.live = false;
     let wait = 5000;
     for (let i = 1; i < FINAL_TRIES; i++) {
@@ -203,7 +206,7 @@ describe("LogDocuments", () => {
 
   it("puts a failed read's message on one header line, so the tail stays where the colours are", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"], false, { styles: [[{ start: 0, end: 1, fg: "red", bg: null, bold: false, italic: false, underline: false }]] }));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"], false, { styles: [[{ start: 0, end: 1, fg: "red", bg: null, bold: false, italic: false, underline: false }]] }));
     await r.step({ ok: false, message: "GitLab refused: 502\n  Bad Gateway\n" });
     expect(r.text()).toBe(`# test:unit: ${URL1}\n# Following the running job. The last read failed (GitLab refused: 502 Bad Gateway); trying again in 5s.\n\na\n`);
     expect(fake.editor(r.uri)!.decorations.get(fake.state.decorationTypes[0])).toEqual([new Range(3, 0, 3, 1)]);
@@ -212,7 +215,7 @@ describe("LogDocuments", () => {
   it("reveals a step asked for during a follow read once that read is shown, changed or not", async () => {
     const r = rig();
     const step = (start: number) => tail(["a", "b", "c"], false, { sections: [{ name: "Run make", start, end: 2 }] });
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     const ed = fake.editor(r.uri)!;
     r.t.fire(5000);
     // Not in the log as read so far, so nothing moves yet.
@@ -232,13 +235,14 @@ describe("LogDocuments", () => {
 
   it("drops a follow read that an open overtook, and an open meanwhile shows the tab without a second read", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
-    expect(await r.docs.showReading(URL1, "")).toBe(false);
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
+    expect(await r.docs.showReading(URL1, by(""))).toBe(false);
     r.t.fire(5000);
-    expect([await r.docs.showReading(URL1, ""), await r.docs.showReading("https://gitlab.example/p/-/jobs/404", "")]).toEqual([true, false]);
-    // A read with another config is not the one asked for.
-    expect(await r.docs.showReading(URL1, "/home/u/b.toml")).toBe(false);
-    await r.docs.open(URL1, "test:unit", "", tail(["a", "b", "c"]));
+    expect([await r.docs.showReading(URL1, by("")), await r.docs.showReading("https://gitlab.example/p/-/jobs/404", by(""))]).toEqual([true, false]);
+    // A read with another config or account is not the one asked for.
+    expect(await r.docs.showReading(URL1, by("/home/u/b.toml"))).toBe(false);
+    expect(await r.docs.showReading(URL1, by("", "work"))).toBe(false);
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a", "b", "c"]));
     r.state.reads[0].answer({ ok: true, tail: tail(["a", "b"]) });
     await Promise.resolve();
     await Promise.resolve();
@@ -247,12 +251,12 @@ describe("LogDocuments", () => {
 
   it("stops following when bridgewatch.followLogSeconds is set to 0, and never follows with it at 0", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.state.seconds = 0;
     r.t.fire(5000);
     expect([r.state.reads.length, r.t.armed()]).toEqual([0, []]);
     expect(r.text()).toBe(`# test:unit: ${URL1}\n\na\n`);
-    await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a", "b"]));
     expect(r.t.armed()).toEqual([]);
     // Turned on again: the log of the running job follows again; another setting, or a
     // job that is not running, changes nothing.
@@ -275,18 +279,18 @@ describe("LogDocuments", () => {
 
   it("opens a log opened again in the same tab, with what was read now, and its following as the job is now", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.t.fire(5000);
     r.state.reads[0].answer({ ok: false, message: "timed out" });
     await Promise.resolve();
     await Promise.resolve();
     r.state.live = false;
-    await r.docs.open(URL1, "test:unit", "/home/u/b.toml", tail(["a", "b"]));
+    await r.docs.open(URL1, "test:unit", by("/home/u/b.toml"), tail(["a", "b"]));
     expect(r.t.armed()).toEqual([]);
     expect(r.text()).toBe(`# test:unit: ${URL1}\n\na\nb\n`);
     expect(fake.state.open.size).toBe(1);
     r.state.live = true;
-    await r.docs.open(URL1, "test:unit", "/home/u/b.toml", tail(["a", "b"]));
+    await r.docs.open(URL1, "test:unit", by("/home/u/b.toml"), tail(["a", "b"]));
     await r.step({ ok: true, tail: tail(["c"]) });
     expect(r.state.reads.at(-1)!.setting).toBe("/home/u/b.toml");
   });
@@ -294,14 +298,14 @@ describe("LogDocuments", () => {
   it("names the tab after the job, in characters safe in a path", async () => {
     const r = rig();
     r.state.live = false;
-    await r.docs.open(URL1, "build: linux/amd64", "", tail(["a"]));
-    await r.docs.open("https://gitlab.example/p/-/jobs/2", "", "", tail(["a"]));
+    await r.docs.open(URL1, "build: linux/amd64", by(""), tail(["a"]));
+    await r.docs.open("https://gitlab.example/p/-/jobs/2", "", by(""), tail(["a"]));
     expect([...fake.state.open.keys()]).toEqual([`${LOG_SCHEME}:/1/build-linux-amd64.log`, `${LOG_SCHEME}:/2/job.log`]);
   });
 
   it("stops every read and lets go of its scheme when disposed", async () => {
     const r = rig();
-    await r.docs.open(URL1, "test:unit", "", tail(["a"]));
+    await r.docs.open(URL1, "test:unit", by(""), tail(["a"]));
     r.docs.dispose();
     expect([r.t.armed(), fake.state.providers.size]).toEqual([[], 0]);
   });
@@ -322,7 +326,7 @@ describe("LogDocuments", () => {
     it("folds each section of more than one line and lists them as a nested outline, below the header", async () => {
       const r = rig();
       r.state.live = false;
-      await r.docs.open(URL1, "test:unit", "", sectioned());
+      await r.docs.open(URL1, "test:unit", by(""), sectioned());
       const doc = fake.state.open.get(r.uri.toString())!;
       // Header (one line) and its blank line: the tail starts at line 2.
       expect(fake.state.folding.get("bridgewatch-log")!.provideFoldingRanges(doc)).toEqual([new FoldingRange(2, 4, 3), new FoldingRange(5, 6, 3)]);
@@ -345,7 +349,7 @@ describe("LogDocuments", () => {
           { name: "Run cargo test", start: 2, end: 3 },
         ],
       });
-      await r.docs.open(URL1, "test:unit", "", log);
+      await r.docs.open(URL1, "test:unit", by(""), log);
       const ed = fake.editor(r.uri)!;
       expect(r.docs.reveal(URL1, "cargo test")).toBe(true);
       expect(r.docs.reveal(URL1, "Set up job")).toBe(true);
@@ -358,14 +362,14 @@ describe("LogDocuments", () => {
     it("says how many earlier lines the line limit left out", async () => {
       const r = rig();
       r.state.live = false;
-      await r.docs.open(URL1, "test:unit", "", tail(["z"], false, { omitted: 1998 }));
+      await r.docs.open(URL1, "test:unit", by(""), tail(["z"], false, { omitted: 1998 }));
       expect(r.text()).toBe(`# test:unit: ${URL1}\n# 1998 earlier lines are left out (bridgewatch.logLines).\n\nz\n`);
     });
 
     it("refreshes into the same tab, once at a time, from the title or the active editor, and says when it could not", async () => {
       const r = rig();
       r.state.live = false;
-      await r.docs.open(URL1, "test:unit", "/c.toml", tail(["a"]));
+      await r.docs.open(URL1, "test:unit", by("/c.toml"), tail(["a"]));
       const refresh = fake.state.commands.get("bridgewatch.refreshLog")!;
       const first = refresh(r.uri);
       void refresh(r.uri);
@@ -383,7 +387,7 @@ describe("LogDocuments", () => {
       expect(r.state.reads.map((x) => x.setting)).toEqual(["/c.toml", "/c.toml"]);
       // A failed refresh of a followed log goes back to its timer.
       r.state.live = true;
-      await r.docs.open(URL1, "test:unit", "/c.toml", tail(["a"]));
+      await r.docs.open(URL1, "test:unit", by("/c.toml"), tail(["a"]));
       const third = refresh(r.uri);
       expect(r.t.armed()).toEqual([]);
       r.state.reads[2].answer({ ok: false, message: "x" });
@@ -407,7 +411,7 @@ describe("LogDocuments", () => {
     it("scrolls to the bottom, opens the job and saves the text shown, each only for a log it holds", async () => {
       const r = rig();
       r.state.live = false;
-      await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
+      await r.docs.open(URL1, "test:unit", by(""), tail(["a", "b"]));
       const run = (id: string, ...args: unknown[]) => fake.state.commands.get(id)!(...args);
       await run("bridgewatch.scrollLogToBottom", r.uri);
       expect(fake.editor(r.uri)!.reveals).toEqual([new Range(4, 0, 4, 0)]);
@@ -438,7 +442,7 @@ describe("LogDocuments", () => {
     it("decorates each style's ranges below the header, clears them when a read has none, and paints a tab shown again", async () => {
       const r = rig();
       const red = span({ fg: "red", end: 5 });
-      await r.docs.open(URL1, "test:unit", "", tail(["error", "a b"], false, { styles: [[red], [span({ fg: "red" }), span({ start: 2, end: 3, bold: true })]] }));
+      await r.docs.open(URL1, "test:unit", by(""), tail(["error", "a b"], false, { styles: [[red], [span({ fg: "red" }), span({ start: 2, end: 3, bold: true })]] }));
       const [redType, boldType] = fake.state.decorationTypes;
       expect([redType.options, boldType.options]).toEqual([{ color: new ThemeColor("terminal.ansiRed") }, { fontWeight: "bold" }]);
       // Two header lines (the follow line) and the blank one: the tail starts at line 3.
@@ -448,7 +452,7 @@ describe("LogDocuments", () => {
       await r.step({ ok: true, tail: tail(["error", "a b", "c"]) });
       expect([ed.decorations.get(redType), ed.decorations.get(boldType)]).toEqual([[], []]);
       fake.hide(r.uri);
-      await r.docs.open(URL1, "test:unit", "", tail(["error"], false, { styles: [[red]] }));
+      await r.docs.open(URL1, "test:unit", by(""), tail(["error"], false, { styles: [[red]] }));
       expect(fake.editor(r.uri)!.decorations.get(redType)).toEqual([new Range(3, 0, 3, 5)]);
       // One type per style, however often it is used.
       expect(fake.state.decorationTypes).toHaveLength(2);
@@ -458,7 +462,7 @@ describe("LogDocuments", () => {
 
     it("paints a read whose text is the same and whose colours are not", async () => {
       const r = rig();
-      await r.docs.open(URL1, "test:unit", "", tail(["x"], false, { styles: [[span({ fg: "red" })]] }));
+      await r.docs.open(URL1, "test:unit", by(""), tail(["x"], false, { styles: [[span({ fg: "red" })]] }));
       await r.step({ ok: true, tail: tail(["x"], false, { styles: [[span({ fg: "green" })]] }) });
       const [redType, greenType] = fake.state.decorationTypes;
       const ed = fake.editor(r.uri)!;
@@ -469,7 +473,7 @@ describe("LogDocuments", () => {
       const r = rig();
       r.state.live = false;
       const styles = Array.from({ length: MAX_LOOKS + 1 }, (_v, i) => [span({ fg: `#${i.toString(16).padStart(6, "0")}` })]);
-      await r.docs.open(URL1, "test:unit", "", tail(styles.map(() => "x"), false, { styles }));
+      await r.docs.open(URL1, "test:unit", by(""), tail(styles.map(() => "x"), false, { styles }));
       expect(fake.state.decorationTypes).toHaveLength(MAX_LOOKS);
       const painted = [...fake.editor(r.uri)!.decorations.values()].flat();
       expect(painted).toHaveLength(MAX_LOOKS);

@@ -269,6 +269,12 @@ pub struct WatchView {
     /// it did before this field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actions: bool,
+    /// The name of the watch's account in the configuration, for a front end
+    /// that runs `log`, `retry`, `play` or `cancel` on a row: when two accounts
+    /// share a host only `--account` says whose token reads it, and whose
+    /// `actions` allows it. A name, never a credential.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// The watch's list could not be read, often enough that its rows are no
     /// longer an answer (`poll::MISSED_READS`): it cannot count as green.
     /// [`Self::icon_state`] says so already for a primary watch; this is what

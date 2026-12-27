@@ -39,9 +39,16 @@ export function followSeconds(value: unknown): number {
 
 export type LogRead = { ok: true; tail: LogTail } | { ok: false; message: string };
 
+/** What a log is read with: `bridgewatch.configPath` as it was, and the watch's account (null: the CLI finds it by the host). */
+export type LogSource = { setting: string; account: string | null };
+
+function sameSource(a: LogSource, b: LogSource): boolean {
+  return a.setting === b.setting && a.account === b.account;
+}
+
 export type LogDeps = {
   /** Read the log's tail with the CLI, as the first read did. */
-  read(url: string, setting: string): Promise<LogRead>;
+  read(url: string, source: LogSource): Promise<LogRead>;
   /**
    * Whether the job is still running in the newest snapshot; null when the snapshot no
    * longer lists it (its pipeline scrolled off the watch's rows), so nobody knows.
@@ -64,7 +71,7 @@ type Entry = {
   uri: vscode.Uri;
   url: string;
   name: string;
-  setting: string;
+  source: LogSource;
   tail: LogTail;
   mode: Mode;
   /** Failed reads in a row, and the last one's message. */
@@ -179,19 +186,19 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
   }
 
   /** Show a log read once already; follow it when its job is still running. */
-  async open(url: string, name: string, setting: string, tail: LogTail): Promise<void> {
+  async open(url: string, name: string, source: LogSource, tail: LogTail): Promise<void> {
     const known = this.byUrl.get(url);
     let e = known === undefined ? undefined : this.entries.get(known);
     if (e === undefined) {
       this.next += 1;
       const key = String(this.next);
       const file = name.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "job";
-      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false, reveal: null };
+      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, source, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false, reveal: null };
       this.entries.set(key, e);
       this.byUrl.set(url, key);
     }
     e.tail = tail;
-    e.setting = setting;
+    e.source = source;
     e.failures = 0;
     e.generation += 1;
     // Only a job the snapshot says runs is followed from the start; one that drops out of the
@@ -222,11 +229,11 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
    * Show the tab of `url` when a read of it is already on its way, and say so: that read
    * brings the log up to date, so an open meanwhile starts no second one.
    */
-  async showReading(url: string, setting: string): Promise<boolean> {
+  async showReading(url: string, source: LogSource): Promise<boolean> {
     const key = this.byUrl.get(url);
     const e = key === undefined ? undefined : this.entries.get(key);
-    // A read with another config is not this one: the open reads again with its own.
-    if (e === undefined || !e.reading || e.setting !== setting) return false;
+    // A read with another config or account is not this one: the open reads again with its own.
+    if (e === undefined || !e.reading || !sameSource(e.source, source)) return false;
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(e.uri), { preview: true });
     return true;
   }
@@ -290,10 +297,10 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     this.deps.timers.clear(e.timer);
     e.timer = null;
     e.reading = true;
-    const r = await this.deps.read(e.url, e.setting);
+    const r = await this.deps.read(e.url, e.source);
     e.reading = false;
     if (this.entries.get(e.key) !== e) return;
-    if (r.ok) return this.open(e.url, e.name, e.setting, r.tail);
+    if (r.ok) return this.open(e.url, e.name, e.source, r.tail);
     // Asked for by a click, so a failure is said where the click was.
     void vscode.window.showWarningMessage(`Bridgewatch: could not read the log of ${e.name}: ${r.message}`);
     this.schedule(e);
@@ -343,7 +350,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     const settled = this.deps.live(e.url) === false;
     const generation = e.generation;
     e.reading = true;
-    const r = await this.deps.read(e.url, e.setting);
+    const r = await this.deps.read(e.url, e.source);
     e.reading = false;
     // Closed meanwhile, or opened again with a newer read: this one has nothing to add.
     if (this.entries.get(e.key) !== e || e.generation !== generation) return;

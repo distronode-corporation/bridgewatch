@@ -78,16 +78,16 @@ describe("the extension holds no token and sends nothing itself", () => {
 
   it("sends a retry or play only as the CLI's own subcommand, with --yes after its own confirm", () => {
     const c = code("extension.ts");
-    expect(c).toMatch(/\[action, url, "--yes"\]/);
+    expect(c).toMatch(/\[action, url, \.\.\.asAccount\(account\), "--yes"\]/);
     // The confirm comes first, and is a modal.
     expect(c.indexOf("{ modal: true }")).toBeGreaterThan(-1);
-    expect(c.indexOf("{ modal: true }")).toBeLessThan(c.indexOf('[action, url, "--yes"]'));
+    expect(c.indexOf("{ modal: true }")).toBeLessThan(c.indexOf('[action, url, ...asAccount(account), "--yes"]'));
   });
 
   it("sends a pipeline's cancel or retry only as the CLI's own subcommands, every write through the one confirmed path", () => {
     const c = code("extension.ts");
-    expect(c).toMatch(/\["cancel", p\.url, "--yes"\]/);
-    expect(c).toMatch(/\["retry", p\.url, "--failed", "--yes"\]/);
+    expect(c).toMatch(/\["cancel", p\.url, \.\.\.as, "--yes"\]/);
+    expect(c).toMatch(/\["retry", p\.url, "--failed", \.\.\.as, "--yes"\]/);
     // `--yes` is written only in those argument lists, and they are handed to `write`, which
     // asks in a modal before it runs anything.
     expect(c.match(/"--yes"/g)).toHaveLength(3);

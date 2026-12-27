@@ -485,6 +485,15 @@ describe("problems", () => {
 });
 
 describe("failure notifications", () => {
+  it("opens the failure's log as the account of the watch it is on", async () => {
+    fake.state.answers.push("Open Log");
+    const s = failedSnapshot() as { watches: Record<string, unknown>[] };
+    s.watches[0].account = "work";
+    await start({ watch: { stdout: [`${JSON.stringify(s)}\n${notifyLine()}\n`], hang: true }, log: { stdout: [JSON.stringify({ lines: ["boom"], truncated: false })] } });
+    await until(() => fake.state.shown.length === 1, 5000, "the log");
+    expect(call("log")?.slice(2, 4)).toEqual(["--account", "work"]);
+  });
+
   it("names the first failing line and opens its log", async () => {
     fake.state.answers.push("Open Log");
     await start({
@@ -1042,6 +1051,24 @@ describe("Cancel and Retry Failed Jobs", () => {
     expect(fake.state.messages[3].text).toBe("Bridgewatch: the account of main-push does not allow retry, play or cancel. Set actions = true on it to allow them.");
   });
 
+  it("runs every write and every log read as the watch's account, which a host alone does not name", async () => {
+    const log = { stdout: [JSON.stringify({ lines: ["boom"], truncated: false })] };
+    await begin({ cancel: { stdout: [] }, retry: { stdout: [] }, log }, { account: "work" });
+    for (const [id, label, yes] of [["cancelJob", "test:unit", "Cancel Job"], ["cancelPipeline", "#3", "Cancel Pipeline"], ["retryFailedJobs", "trigger:web", "Retry Failed Jobs"]]) {
+      // The answer to the question, then to the message that says it was done.
+      fake.state.answers.push(yes, undefined);
+      await run(`bridgewatch.${id}`, named(label));
+    }
+    await run("bridgewatch.openLog", named("test:unit"));
+    const JOB = "https://gitlab.example/p/-/jobs/7";
+    expect(rig.calls().filter((c) => c[0] !== "watch")).toEqual([
+      ["cancel", JOB, "--account", "work", "--yes"],
+      ["cancel", `${PIPE}/3`, "--account", "work", "--yes"],
+      ["retry", `${PIPE}/8`, "--failed", "--account", "work", "--yes"],
+      ["log", JOB, "--account", "work", "--json", "--lines", "2000", "--styles"],
+    ]);
+  });
+
   it("offers Cancel or Retry Failed Jobs of the newest pipeline in Pipeline Actions", async () => {
     await begin({ cancel: { stdout: ["canceled pipeline 3\n"] } });
     fake.state.quickPickAnswers.push("$(debug-stop) Cancel Pipeline #3");
@@ -1307,6 +1334,7 @@ describe("Open Log and Open in Browser", () => {
     children: [],
     expanded: false,
     url: null,
+    account: null,
     jobUrl: null,
     job: null,
     pipeline: null,
@@ -1619,6 +1647,13 @@ describe("Wait for This Commit", () => {
     await waiting;
     await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
     expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/home/u/a.toml' auth login --account 'github'`]);
+  });
+
+  it("reads the failing job's log as the account the wait was on", async () => {
+    fake.state.answers.push("Open Log");
+    const failed = (failedSnapshot().watches as Record<string, unknown>[])[0].rows as Record<string, unknown>[];
+    await waitFor({ wait: { stdout: [waitJson({ state: "failed", exit: 1, pipeline: failed[0], account: "work" })], exit: 1 }, log: { stdout: ['{"lines": ["boom"], "truncated": false}'] } });
+    expect(call("log")?.slice(2, 4)).toEqual(["--account", "work"]);
   });
 
   it("names the first failure of a failed commit and opens its log", async () => {
@@ -2027,7 +2062,7 @@ describe("pure helpers", () => {
   });
 
   it("words every kind of wait answer", () => {
-    const base = { watch: "w", name: null, sha: SHA, exit: 0, timed_out: false, reason: null };
+    const base = { watch: "w", name: null, account: null, sha: SHA, exit: 0, timed_out: false, reason: null };
     const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
     expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
     expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");

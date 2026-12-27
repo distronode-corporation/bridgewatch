@@ -455,6 +455,8 @@ async fn a_push_that_fans_out_into_three_workflows_is_one_row_that_deployed_with
     // The watch says it is GitHub, which is how the job view knows each bridge
     // is a workflow run and not a GitLab trigger job with a child pipeline.
     assert_eq!(json["watches"][0]["provider"], "github");
+    // And whose token read it, for a front end that runs `log` or `retry`.
+    assert_eq!(json["watches"][0]["account"], "gh");
 }
 
 /// And `sibling_failure = "fail"` turns the same push red, exactly as it would

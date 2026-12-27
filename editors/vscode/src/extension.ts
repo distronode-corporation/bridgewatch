@@ -56,7 +56,7 @@ import {
   watchLabel,
   waitResult,
 } from "./snapshot";
-import { LogDocuments, followSeconds } from "./logs";
+import { LogDocuments, type LogSource, followSeconds } from "./logs";
 import { LOOKS, STARTING, type StatusBarView, problemStatusBar, rowWhere, statusBar } from "./status";
 import { type Node, buildTree, ticks } from "./tree";
 import { WatchesProvider } from "./view";
@@ -142,6 +142,11 @@ export function logArgs(c: { get<T>(key: string, fallback: T): T }): string[] {
   const lines = typeof n === "number" && Number.isFinite(n) && n >= 1 ? Math.min(100_000, Math.round(n)) : 2000;
   const read = n === 0 ? ["--all"] : ["--lines", String(lines)];
   return c.get<unknown>("logColours", true) === false ? read : [...read, "--styles"];
+}
+
+/** `--account <name>`, so a write or a log uses the watch's account where several share a host. A CLI that does not name it finds one by the host. */
+function asAccount(account: string | null): string[] {
+  return account === null ? [] : ["--account", account];
 }
 
 /** What a click on the status bar does: `bridgewatch.statusBarClick`. */
@@ -282,7 +287,7 @@ class Controller {
   private pauseTimer: unknown = null;
   /** Job and pipeline URLs with a write in flight: one request per target however often it is clicked. */
   private readonly busy = new Set<string>();
-  /** Logs whose first read is on its way, by config and job page: a second open waits for it. */
+  /** Logs whose first read is on its way, by config, account and job page: a second open waits for it. */
   private readonly opening = new Map<string, Promise<boolean>>();
   /** The commits checked out in the workspace's repositories, each with its folder's name when there are several. */
   private heads = new Map<string, string | null>();
@@ -327,8 +332,8 @@ class Controller {
     this.show(STARTING);
     this.status.show();
     this.logs = new LogDocuments({
-      read: async (url, setting) => {
-        const r = await this.readTail(url, setting);
+      read: async (url, source) => {
+        const r = await this.readTail(url, source);
         return "lines" in r ? { ok: true, tail: r } : { ok: false, message: r.problem.kind === "missing" ? "bridgewatch CLI not found" : r.problem.message };
       },
       live: (url) => {
@@ -377,8 +382,8 @@ class Controller {
         // A job that never started has no log: say so rather than ask the provider.
         if (node?.job?.ran === false) return vscode.window.showInformationMessage(`${node.job.name} has not run, so it has no log yet.`);
         // A GitHub step opens its job's log, at the step's section when the log has one.
-        if (node?.step !== undefined) return this.openLog(node.jobUrl, node.step.job, this.snapshotSetting, node.step.name);
-        return this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.snapshotSetting);
+        if (node?.step !== undefined) return this.openLog(node.jobUrl, node.step.job, { setting: this.snapshotSetting, account: node.account }, node.step.name);
+        return this.openLog(node?.jobUrl ?? null, node?.label ?? null, { setting: this.snapshotSetting, account: node?.account ?? null });
       }),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
       vscode.commands.registerCommand("bridgewatch.pipelineActions", () => this.pipelineActions()),
@@ -632,16 +637,15 @@ class Controller {
 
   /** Retry, Play or Cancel a job: `bridgewatch retry|play|cancel <job-url> --yes`, after {@link write}'s modal. */
   async jobAction(action: JobAction, node?: Node): Promise<void> {
-    const job = node?.job ?? null;
-    const url = node?.jobUrl ?? null;
-    if (job === null || url === null || !job[action]) return;
+    if (node === undefined || node.job === null || node.jobUrl === null || !node.job[action]) return;
+    const { job, jobUrl: url, account } = node;
     const verb = { retry: "Retry", play: "Play", cancel: "Cancel Job" }[action];
     const done = { retry: "retried", play: "started", cancel: "canceled" }[action];
-    const is = (n: Node): boolean => n.jobUrl === url && n.job !== null && n.job[action];
+    const is = (n: Node): boolean => n.jobUrl === url && n.account === account && n.job !== null && n.job[action];
     // GitHub cancels a whole run, not one job: a cancel of any of its jobs is the run's write,
     // in flight once with its Cancel Pipeline.
     const key = action === "cancel" && job.provider === "github" ? writeKey(url) : url;
-    return this.write(key, confirmText(action, job.name, job.where, job.watch, job.provider), verb, [action, url, "--yes"], `${done} ${job.name}`, job.watch, { what: job.name, is });
+    return this.write(key, confirmText(action, job.name, job.where, job.watch, job.provider), verb, [action, url, ...asAccount(account), "--yes"], `${done} ${job.name}`, job.watch, { what: job.name, is });
   }
 
   /**
@@ -650,12 +654,13 @@ class Controller {
    * That pipeline only: a child pipeline is its own node.
    */
   async pipelineWrite(action: PipelineWrite, node?: Node): Promise<void> {
-    const p = node?.pipeline ?? null;
-    if (p === null || !p[action]) return;
+    if (node === undefined || node.pipeline === null || !node.pipeline[action]) return;
+    const { pipeline: p, account } = node;
     const cancel = action === "cancel";
-    const args = cancel ? ["cancel", p.url, "--yes"] : ["retry", p.url, "--failed", "--yes"];
+    const as = asAccount(account);
+    const args = cancel ? ["cancel", p.url, ...as, "--yes"] : ["retry", p.url, "--failed", ...as, "--yes"];
     const quiet = cancel ? `canceled ${p.label}` : `retrying the failed jobs of ${p.label}`;
-    const is = (n: Node): boolean => n.pipeline !== null && n.pipeline.url === p.url && n.pipeline[action];
+    const is = (n: Node): boolean => n.pipeline !== null && n.account === account && n.pipeline.url === p.url && n.pipeline[action];
     return this.write(writeKey(p.url), pipelineConfirmText(action, p.label, p.watch, p.children), cancel ? "Cancel Pipeline" : "Retry Failed Jobs", args, quiet, p.watch, { what: p.label, is });
   }
 
@@ -718,13 +723,13 @@ class Controller {
     const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${watchLabel(w)}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
     // Each item is offered only when what it needs is there: a failure for the log and the
     // retry, a row with a page for the browser.
-    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode, setting);
+    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode, { setting, account: w?.account ?? null });
   }
 
-  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined, rowNode: Node | undefined, setting: string): Promise<unknown> {
+  private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined, rowNode: Node | undefined, source: LogSource): Promise<unknown> {
     switch (pick.action) {
       case "log":
-        return this.openLog(failed.job.web_url, failed.job.name, setting);
+        return this.openLog(failed.job.web_url, failed.job.name, source);
       case "retry":
         return this.jobAction("retry", node);
       case "cancelPipeline":
@@ -917,11 +922,11 @@ class Controller {
     const f = failureText(n, context);
     // The run that printed this is still the current one, or the one just stopped: the
     // next takes its setting only after this one has closed.
-    const setting = this.watchSetting;
+    const source = { setting: this.watchSetting, account: context?.watches.find((w) => w.id === n.watch)?.account ?? null };
     const page = n.url;
     const log = f.jobUrl;
     return offer(vscode.window.showErrorMessage, f.text, [
-      ...(log === null ? [] : [["Open Log", () => this.openLog(log, f.jobName, setting)] as [string, () => unknown]]),
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, f.jobName, source)] as [string, () => unknown]]),
       ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
     ]);
   }
@@ -932,11 +937,11 @@ class Controller {
   }
 
   /** `bridgewatch log <job-url> --json`, opened as a read-only document (nothing is written to disk), followed while the job runs. */
-  async openLog(url: string | null, name: string | null, setting: string, step?: string): Promise<void> {
+  async openLog(url: string | null, name: string | null, source: LogSource, step?: string): Promise<void> {
     if (url === null || !isWebUrl(url)) return;
     // The first read of this log is on its way: it opens the tab, so no second one.
-    // Keyed by config too: an open under another config reads with its own.
-    const pending = `${setting}\n${url}`;
+    // Keyed by config and account too: an open under another one reads with its own.
+    const pending = `${source.setting}\n${source.account ?? ""}\n${url}`;
     const first = this.opening.get(pending);
     if (first !== undefined) {
       if ((await first) && step !== undefined) this.logs.reveal(url, step);
@@ -944,26 +949,26 @@ class Controller {
     }
     // A follow read is on its way: it brings the tab up to date, and the step is
     // revealed again once it is shown.
-    if (await this.logs.showReading(url, setting)) {
+    if (await this.logs.showReading(url, source)) {
       if (step !== undefined) this.logs.reveal(url, step);
       return;
     }
-    const opened = this.openFirst(url, name, setting);
+    const opened = this.openFirst(url, name, source);
     this.opening.set(pending, opened);
     const shown = await opened.finally(() => this.opening.delete(pending));
     if (shown && step !== undefined) this.logs.reveal(url, step);
   }
 
   /** The read that opens a log's tab; true once the tab shows it. */
-  private async openFirst(url: string, name: string | null, setting: string): Promise<boolean> {
-    const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.readTail(url, setting));
+  private async openFirst(url: string, name: string | null, source: LogSource): Promise<boolean> {
+    const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Bridgewatch: reading the log" }, () => this.readTail(url, source));
     if (this.disposed) return false;
     if (!("lines" in r)) {
       if (r.bar) this.onProblem(r.problem);
-      else void this.announce(r.problem, this.configFor(setting));
+      else void this.announce(r.problem, this.configFor(source.setting));
       return false;
     }
-    await this.logs.open(url, name ?? "job", setting, r);
+    await this.logs.open(url, name ?? "job", source, r);
     return true;
   }
 
@@ -971,10 +976,10 @@ class Controller {
    * One `bridgewatch log --json`. A problem with the CLI itself (none found, one that
    * would not start) is `bar`: it is the status bar's to show, as the watcher's are.
    */
-  private async readTail(url: string, setting: string): Promise<LogTail | { problem: Problem; bar: boolean }> {
+  private async readTail(url: string, source: LogSource): Promise<LogTail | { problem: Problem; bar: boolean }> {
     const file = await this.resolve();
     if (file === null) return { problem: missing(), bar: true };
-    const read = (extra: string[]) => this.run(file, withConfig({ ...settings(), configPath: setting }, ["log", url, "--json", ...extra])).done;
+    const read = (extra: string[]) => this.run(file, withConfig({ ...settings(), configPath: source.setting }, ["log", url, ...asAccount(source.account), "--json", ...extra])).done;
     const extra = logArgs(vscode.workspace.getConfiguration("bridgewatch"));
     let result;
     try {
@@ -1109,7 +1114,7 @@ class Controller {
     const page = r.pipeline === null ? null : r.pipeline.web_url;
     const show = severity === "error" ? vscode.window.showErrorMessage : severity === "warning" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
     return offer(show, `Bridgewatch: ${text}`, [
-      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name, setting)] as [string, () => unknown]]),
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name, { setting, account: r.account })] as [string, () => unknown]]),
       ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
     ]);
   }

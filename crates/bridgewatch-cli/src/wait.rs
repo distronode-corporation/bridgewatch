@@ -217,6 +217,8 @@ fn report(
 ) -> String {
     let mut report = serde_json::json!({
         "watch": plan.watch,
+        // As in a snapshot, for `log --account` on the job it names.
+        "account": plan.account,
         "sha": plan.sha,
         "state": row.map(|r| r.state.as_str()),
         "exit": code,
@@ -648,6 +650,7 @@ show = { settled = 1 }
             (&report["watch"], &report["name"]),
             (&"main-push".into(), &"Website".into())
         );
+        assert_eq!(report["account"], named.account.as_str());
         assert_eq!(json(&plan()).get("name"), None);
     }
 

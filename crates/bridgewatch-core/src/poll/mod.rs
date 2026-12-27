@@ -1087,6 +1087,7 @@ fn unread_view(state: &WatchState, error: Option<String>) -> WatchView {
         jobs: state.jobs_mode,
         provider: state.provider,
         actions: state.actions,
+        account: state.watch.account.clone(),
         unreadable: true,
     }
 }
@@ -1250,6 +1251,7 @@ async fn poll_watch(
             jobs: state.jobs_mode,
             provider: state.provider,
             actions: state.actions,
+            account: state.watch.account.clone(),
             unreadable: false,
         },
         None,

@@ -100,6 +100,8 @@ export type WatchView = {
   provider: string;
   /** The account has `actions = true`, so retry and play may be offered (omitted when false). The CLI refuses a write regardless. */
   actions: boolean;
+  /** The account's name in the config, for `--account`: two accounts can share a host. Null from a CLI older than the field. */
+  account: string | null;
 };
 
 /** `JobsMode` in the core. Every job is in the rows either way; this says which to draw. */
@@ -143,6 +145,8 @@ export type WaitResult = {
   watch: string;
   /** The watch's `name`, omitted when it has none. */
   name: string | null;
+  /** The watch's account, null from a CLI older than the field. */
+  account: string | null;
   sha: string;
   state: IconState | null;
   exit: number;
@@ -326,6 +330,7 @@ function watch(v: unknown, what: string): WatchView {
     jobs: jobsMode(o, what),
     provider: o.provider === undefined ? "gitlab" : string(o, "provider", what),
     actions: o.actions === undefined ? false : bool(o, "actions", what),
+    account: optString(o, "account", what),
   };
 }
 
@@ -411,6 +416,7 @@ export function waitResult(v: unknown): WaitResult {
   return {
     watch: string(o, "watch", "wait"),
     name: optString(o, "name", "wait"),
+    account: optString(o, "account", "wait"),
     sha: string(o, "sha", "wait"),
     state: o.state === null || o.state === undefined ? null : iconState(o.state),
     exit: number(o, "exit", "wait"),
