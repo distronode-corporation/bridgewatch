@@ -24,8 +24,9 @@ does nothing else.
    code --install-extension distronode.bridgewatch
    ```
 
-   Keep it at the same version as the CLI. It is not on Open VSX yet, so for VSCodium and
-   other editors built on VS Code, build it from this repository: `npm ci` and
+   Keep it at the same version as the CLI. It is on
+   [Open VSX](https://open-vsx.org/extension/distronode/bridgewatch) too, for VSCodium and
+   other editors built on VS Code. To build it from this repository instead, run `npm ci` and
    `npm run package` in `editors/vscode/` (the second needs `npm ci --ignore-scripts` in
    `.github/publish/` first), then **Extensions: Install from VSIX...** with the
    `bridgewatch-<version>.vsix` it writes.
