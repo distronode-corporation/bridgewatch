@@ -1658,14 +1658,20 @@ async fn watch_until<F: Future>(
         verdict = exit_code(&tick.snapshot);
         ticks += 1;
 
-        let line = if args.json {
-            serde_json::to_string(&tick.snapshot)?
-        } else {
-            render::one_line(&tick.snapshot)
-        };
         // Only print when something moved: a watch loop that repeats itself
         // every twenty seconds is a log nobody reads.
-        let fingerprint = render::fingerprint(&tick.snapshot);
+        let (line, fingerprint) = if args.json {
+            let snapshot = serde_json::to_value(&tick.snapshot)?;
+            (
+                serde_json::to_string(&tick.snapshot)?,
+                render::json_fingerprint(snapshot),
+            )
+        } else {
+            (
+                render::one_line(&tick.snapshot),
+                render::fingerprint(&tick.snapshot),
+            )
+        };
         if previous.as_deref() != Some(fingerprint.as_str()) {
             println!("{line}");
             previous = Some(fingerprint);

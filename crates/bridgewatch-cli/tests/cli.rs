@@ -2528,6 +2528,42 @@ fn watch_prints_a_notification_as_one_line() {
     assert!(line.is_some(), "{}", stdout(&out));
 }
 
+/// A job that starts under a pipeline that keeps its state is a new line of
+/// `watch --json`, whose reader draws the jobs; the text form says nothing new.
+#[test]
+fn watch_json_prints_a_line_when_only_a_job_moved() {
+    let running = LOOPBACK_PIPELINE.replace("\"failed\"", "\"running\"");
+    let job = |status: &str| {
+        ok(&format!(
+            r#"[{{"id":701,"name":"test","stage":"test","status":"{status}","allow_failure":false}}]"#
+        ))
+    };
+    let lines = |args: &[&str]| {
+        let (base, _) = routed(vec![
+            ("/pipelines/7/jobs", vec![job("pending"), job("running")]),
+            ("/pipelines/7/bridges", vec![ok("[]")]),
+            ("/pipelines?", vec![ok(&format!("[{running}]"))]),
+        ]);
+        let dir = TempDir::new("loopback-watch-json");
+        let config = loopback_config(&dir, &base, "poll = { live_secs = 1, idle_secs = 1 }\n");
+        let out = run(against(&config, &dir)
+            .args(["watch", "--ticks", "3"])
+            .args(args));
+        assert_eq!(code(&out), 3, "{}", stderr(&out));
+        stdout(&out).lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let json = lines(&["--json"]);
+    let status = |l: &String| {
+        let v: serde_json::Value = serde_json::from_str(l).expect("JSON");
+        v["watches"][0]["rows"][0]["parent_jobs"][0]["status"].clone()
+    };
+    assert_eq!(
+        json.iter().map(status).collect::<Vec<_>>(),
+        ["pending", "running"]
+    );
+    assert_eq!(lines(&[]).len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // The binary's other refusals, each as a person meets it
 // ---------------------------------------------------------------------------

@@ -206,6 +206,39 @@ pub fn fingerprint(s: &Snapshot) -> String {
     parts.join("|")
 }
 
+/// The keys of a snapshot that move although nothing happened: when it was
+/// polled and with which requests, how far in a deploy or a running job is, and
+/// the token strip, which counts days.
+const MOVES_BY_ITSELF: [&str; 6] = [
+    "last_poll",
+    "request_log",
+    "tokens",
+    "eta",
+    "duration",
+    "updated_at",
+];
+
+/// [`fingerprint`] for `watch --json`: the whole snapshot but
+/// [`MOVES_BY_ITSELF`].
+///
+/// ⛔ Not the text's one: its reader draws every job and step from the last
+/// line it got, and a job that started, finished or was retried under a
+/// pipeline that kept its state printed no line at all.
+pub fn json_fingerprint(mut snapshot: serde_json::Value) -> String {
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.retain(|k, _| !MOVES_BY_ITSELF.contains(&k.as_str()));
+                o.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut snapshot);
+    snapshot.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +332,43 @@ mod tests {
         }));
         assert_eq!(fingerprint(&early), fingerprint(&later));
         assert_eq!(fingerprint(&early), fingerprint(&snapshot_with_eta(None)));
+    }
+
+    /// `watch --json` prints a line for whatever its reader draws: a job, a
+    /// step or a child's job that moved under a row whose state did not.
+    #[test]
+    fn the_json_fingerprint_follows_every_job_and_step_but_not_the_clock() {
+        let job = |status: &str, step: &str, duration: f64| {
+            serde_json::json!({
+                "id": 7, "name": "build", "class": "live", "status": status,
+                "duration": duration, "steps": [{ "number": 1, "status": step }]
+            })
+        };
+        let snapshot = |status: &str, step: &str, live: bool, child: &str, secs: u64| {
+            serde_json::json!({
+                "icon_state": "running", "last_poll": secs, "request_log": [secs], "tokens": [secs],
+                "watches": [{ "id": "w", "rows": [{
+                    "id": 1, "state": "running", "live": live, "updated_at": secs,
+                    "eta": { "typical_secs": 60, "elapsed_secs": secs },
+                    "parent_jobs": [job(status, step, secs as f64)],
+                    "bridges": [{ "name": "b", "jobs": [{ "id": 8, "status": child }] }]
+                }] }]
+            })
+        };
+        let of = |s: serde_json::Value| json_fingerprint(s);
+        let first = of(snapshot("running", "in_progress", true, "pending", 1));
+        assert_eq!(
+            first,
+            of(snapshot("running", "in_progress", true, "pending", 2))
+        );
+        for moved in [
+            snapshot("success", "in_progress", true, "pending", 1),
+            snapshot("running", "completed", true, "pending", 1),
+            snapshot("running", "in_progress", false, "pending", 1),
+            snapshot("running", "in_progress", true, "running", 1),
+        ] {
+            assert_ne!(first, of(moved.clone()), "{moved}");
+        }
     }
 
     #[test]
