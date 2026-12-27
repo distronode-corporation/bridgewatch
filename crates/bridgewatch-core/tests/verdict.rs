@@ -1323,6 +1323,31 @@ fn a_parent_failure_before_the_deploy_is_not_excused_by_its_namesake_after_it() 
     }
 }
 
+/// A trigger without `strategy: depend` is green over a child that failed
+/// before it had a job, and nothing in the job lists says so.
+#[test]
+fn a_child_that_failed_with_no_jobs_fails_a_green_parent() {
+    let pushed = |child_bridges: serde_json::Value| {
+        serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+            "jobs": [job_json(10, "lint", "success", None)],
+            "bridges": [bridge_json(100, "trigger:app", "success", Some((2, "failed")))],
+            "child_jobs": { "2": [] },
+            "child_bridges": child_bridges,
+        })
+    };
+    let view = view_with(pushed(serde_json::json!({})), "");
+    assert_eq!(view.state.as_str(), "failed");
+    assert_eq!(view.failures, ["trigger:app"]);
+
+    // The failure is a grandchild's, and the rules ignore that one.
+    let ignored = serde_json::json!({
+        "2": [bridge_json(200, "trigger:ios", "failed", Some((3, "failed")))]
+    });
+    let view = view_with(pushed(ignored), r#"jobs = { "trigger:ios" = "ignore" }"#);
+    assert_eq!(view.bridges[0].verdict, "passed");
+}
+
 /// Parent -> `trigger:app` -> child 2 -> `trigger:deploy` -> grandchild 3, which
 /// deployed at 10:05. `child_jobs` and `child_bridges` are what child 2 holds
 /// besides; `extra_jobs` is any further pipeline's jobs.

@@ -407,10 +407,25 @@ fn resolve_bridges(
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let nested: Vec<(String, BridgeVerdict)> = deeper
+        let mut nested: Vec<(String, BridgeVerdict)> = deeper
             .iter()
             .map(|(v, view)| (view.name.clone(), v.clone()))
             .collect();
+        // An ignored grandchild is in no view, but its failure is still why the
+        // child pipeline reads `failed`: without it here the child would.
+        nested.extend(
+            child_id
+                .and_then(|id| detail.child_bridges.get(&id))
+                .into_iter()
+                .flatten()
+                .filter(|n| {
+                    n.status.is_failed() && bridge::own_class(n, rules) == JobClass::Ignored
+                })
+                .map(|n| {
+                    let excused = BridgeVerdict::PassedWithWarnings { jobs: Vec::new() };
+                    (n.name.clone(), excused)
+                }),
+        );
 
         let verdict = bridge::verdict(b, child_jobs.map(Vec::as_slice), &nested, rules);
         let jobs = child_jobs

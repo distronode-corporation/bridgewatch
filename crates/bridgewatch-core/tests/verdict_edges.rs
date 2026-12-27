@@ -136,6 +136,38 @@ mod bridges {
         );
     }
 
+    /// Without `strategy: depend` the trigger is green from the moment the
+    /// child exists. A child that then fails with no job to show for it was
+    /// read as passed.
+    #[test]
+    fn a_failed_child_with_no_failed_job_is_failed_under_a_green_trigger() {
+        let r = rules("");
+        let failed = trigger("trigger:web", "success", Some("failed"));
+        let none = BridgeVerdict::Failed { jobs: Vec::new() };
+        assert_eq!(bridge::verdict(&failed, Some(&[]), &[], &r), none);
+        let green = [job(1, "lint", "success")];
+        assert_eq!(bridge::verdict(&failed, Some(&green), &[], &r), none);
+    }
+
+    #[test]
+    fn a_failed_child_whose_failure_the_rules_excuse_keeps_its_verdict() {
+        let failed = trigger("trigger:web", "success", Some("failed"));
+        let jobs = [job(1, "lint", "failed")];
+        let ignored = rules(r#"jobs = { "lint" = "ignore" }"#);
+        assert_eq!(
+            bridge::verdict(&failed, Some(&jobs), &[], &ignored),
+            BridgeVerdict::Passed
+        );
+        let nested = [(
+            "trigger:ios".to_string(),
+            BridgeVerdict::PassedWithWarnings { jobs: Vec::new() },
+        )];
+        assert_eq!(
+            bridge::verdict(&failed, Some(&[]), &nested, &rules("")),
+            BridgeVerdict::Passed
+        );
+    }
+
     #[test]
     fn a_skipped_trigger_with_a_read_child_is_skipped() {
         let v = bridge::verdict(

@@ -266,6 +266,17 @@ fn raw_verdict(
         if nested_live {
             return BridgeVerdict::Running;
         }
+        // ⛔ And the child can have FAILED over the green trigger with no job to
+        // say so: a pipeline refused before it created any, or one whose failure
+        // is a trigger job of its own that this dive did not read. A failure the
+        // rules ignore or tolerate does explain it, and keeps the verdict it has.
+        let explained = jobs.iter().any(|j| j.status.is_failed())
+            || nested
+                .iter()
+                .any(|(_, v)| matches!(v, BridgeVerdict::PassedWithWarnings { .. }));
+        if downstream.status.is_failed() && !explained {
+            return BridgeVerdict::Failed { jobs: Vec::new() };
+        }
         if !warnings.is_empty() {
             return BridgeVerdict::PassedWithWarnings { jobs: warnings };
         }
