@@ -1001,7 +1001,7 @@ describe("Cancel and Retry Failed Jobs", () => {
 
   it("holds a GitHub job's cancel while its run's cancel is in flight, both being the run's", async () => {
     const RUN = "https://github.com/o/r/actions/runs/3";
-    const gh = { provider: "github", rows: [row({ id: 3, iid: 3, live: true, status: "running", state: "running", web_url: `${RUN}/attempts/1`, parent_jobs: [
+    const gh = { provider: "github", rows: [row({ id: 3, iid: 3, live: true, status: "running", state: "running", web_url: RUN, parent_jobs: [
       job({ id: 7, name: "test:unit", class: "live", status: "running", web_url: `${RUN}/job/7` }),
       job({ id: 9, name: "lint", class: "live", status: "running", web_url: `${RUN}/job/9` }),
     ] })] };
@@ -1014,7 +1014,7 @@ describe("Cancel and Retry Failed Jobs", () => {
     expect([named("test:unit").job?.cancel, named("lint").job?.cancel, named("lint").job?.retry]).toEqual([false, false, false]);
     await run("bridgewatch.cancelJob", unit);
     await sent;
-    expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", `${RUN}/attempts/1`, "--yes"]]);
+    expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", RUN, "--yes"]]);
     expect(fake.state.messages.filter((m) => m.modal)).toHaveLength(1);
   });
 

@@ -567,7 +567,8 @@ impl GitHubClient {
 
     /// Cancel the workflow run job `job_id` belongs to, since GitHub cancels
     /// runs and not jobs: `GET /repos/{owner}/{repo}/actions/jobs/{id}` for its
-    /// `run_id`, then [`Self::cancel_pipeline`]. A WRITE; see
+    /// `run_id` and attempt, the run for the attempt it is on now (an older
+    /// one's job is refused), then [`Self::cancel_pipeline`]. A WRITE; see
     /// [`CiClient::cancel_job`]. Refused before the read, too, when the
     /// account has no `actions = true`.
     pub async fn cancel_job(
@@ -581,9 +582,29 @@ impl GitHubClient {
         #[derive(serde::Deserialize)]
         struct Job {
             run_id: u64,
+            run_attempt: Option<u64>,
         }
-        let path = format!("/repos/{}/actions/jobs/{job_id}", repo_segment(project)?);
+        #[derive(serde::Deserialize)]
+        struct Run {
+            run_attempt: u64,
+        }
+        let repo = repo_segment(project)?;
+        let path = format!("/repos/{repo}/actions/jobs/{job_id}");
         let (job, _) = self.get_json::<Job>(&path).await?;
+        // ⛔ A job belongs to one attempt, and a cancel stops the attempt running
+        // now: from an old attempt's job it would stop work nobody asked about.
+        if let Some(of) = job.run_attempt {
+            let path = format!("/repos/{repo}/actions/runs/{}", job.run_id);
+            let now = self.get_json::<Run>(&path).await?.0.run_attempt;
+            if of < now {
+                return Err(ClientError::Unsupported {
+                    message: format!(
+                        "job {job_id} is from attempt {of} of its workflow run, which is now on \
+                         attempt {now}. Nothing was sent."
+                    ),
+                });
+            }
+        }
         self.cancel_pipeline(project, job.run_id).await?;
         Ok(JobActionOutcome::default())
     }

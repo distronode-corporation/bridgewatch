@@ -2411,6 +2411,21 @@ fn cancel_on_github_cancels_the_jobs_run_and_retry_failed_reruns_a_run() {
         "--yes",
         &format!("{base}/acme/web/actions/runs/5/attempts/1"),
     ]));
+    assert_eq!(code(&out), 64, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(&format!(
+            "use the run's own page: {base}/acme/web/actions/runs/5"
+        )),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = run(against(&config, &dir).args([
+        "retry",
+        "--failed",
+        "--yes",
+        &format!("{base}/acme/web/actions/runs/5"),
+    ]));
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
         stdout(&out).trim(),

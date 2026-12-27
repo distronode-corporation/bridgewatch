@@ -96,7 +96,6 @@ describe("Cancel and Retry Failed Jobs", () => {
       "https://gitlab.example/g/p/-/pipelines/42/",
       "http://gitlab.local/g/sub/p/-/pipelines/1",
       "https://github.com/o/r/actions/runs/5",
-      "https://github.com/o/r/actions/runs/5/attempts/2",
     ]) {
       expect(isPipelinePage(url), url).toBe(true);
     }
@@ -107,6 +106,8 @@ describe("Cancel and Retry Failed Jobs", () => {
       "https://gitlab.example/g/p/-/jobs/42",
       "https://gitlab.example/g/p/-/pipelines/42/failures",
       "https://github.com/o/r/actions/runs/5/job/6",
+      // One attempt: GitHub acts on the whole run, so the CLI refuses it.
+      "https://github.com/o/r/actions/runs/5/attempts/2",
       "https://github.com/o/r/actions",
     ]) {
       expect(isPipelinePage(url), String(url)).toBe(false);

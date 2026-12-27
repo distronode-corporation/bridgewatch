@@ -1162,6 +1162,20 @@ async fn github_cancels_a_jobs_run_and_cancels_or_reruns_the_failed_jobs_of_a_ru
     t.reply("/actions/runs/99/cancel", 202, "{}");
     t.reply("/actions/runs/5/cancel", 202, "{}");
     t.reply("/actions/runs/5/rerun-failed-jobs", 201, "");
+    // Job 44 is from an attempt its run has left, job 45 from the current one.
+    t.reply(
+        "/actions/jobs/44",
+        200,
+        r#"{"id":44,"run_id":7,"run_attempt":1}"#,
+    );
+    t.reply("/actions/runs/7", 200, r#"{"id":7,"run_attempt":2}"#);
+    t.reply(
+        "/actions/jobs/45",
+        200,
+        r#"{"id":45,"run_id":8,"run_attempt":2}"#,
+    );
+    t.reply("/actions/runs/8/cancel", 202, "{}");
+    t.reply("/actions/runs/8", 200, r#"{"id":8,"run_attempt":2}"#);
     t.reply("/actions/jobs/43", 404, r#"{"message":"Not Found"}"#);
     t.reply(
         "/actions/runs/6/cancel",
@@ -1181,6 +1195,12 @@ async fn github_cancels_a_jobs_run_and_cancels_or_reruns_the_failed_jobs_of_a_ru
     );
     let done = client.cancel_pipeline(&project(), 6).await.unwrap_err();
     assert!(matches!(done, ClientError::JobRefused { .. }), "{done:?}");
+    let old = client.cancel_job(&project(), 44).await.unwrap_err();
+    assert_eq!(
+        old.to_string(),
+        "job 44 is from attempt 1 of its workflow run, which is now on attempt 2. Nothing was sent."
+    );
+    client.cancel_job(&project(), 45).await.unwrap();
 
     let sent: Vec<(String, String)> = t
         .requests()
@@ -1200,8 +1220,13 @@ async fn github_cancels_a_jobs_run_and_cancels_or_reruns_the_failed_jobs_of_a_ru
             ),
             ("GET".to_string(), format!("{base}/jobs/43")),
             ("POST".to_string(), format!("{base}/runs/6/cancel")),
+            ("GET".to_string(), format!("{base}/jobs/44")),
+            ("GET".to_string(), format!("{base}/runs/7")),
+            ("GET".to_string(), format!("{base}/jobs/45")),
+            ("GET".to_string(), format!("{base}/runs/8")),
+            ("POST".to_string(), format!("{base}/runs/8/cancel")),
         ],
-        "a job that cannot be read is not canceled"
+        "a job that cannot be read, or is from an old attempt, is not canceled"
     );
 }
 
@@ -1224,9 +1249,10 @@ fn a_pipeline_url_is_resolved_by_the_rules_a_job_url_is() {
             .account,
         "self"
     );
+    // An owner or a repository may be called `attempts`.
     for url in [
         "https://github.com/acme-corp/monorepo/actions/runs/36269522104",
-        "https://github.com/acme-corp/monorepo/actions/runs/36269522104/attempts/2",
+        "https://github.com/attempts/attempts/actions/runs/36269522104/",
     ] {
         let gh = found(url).unwrap();
         assert_eq!(
@@ -1236,6 +1262,16 @@ fn a_pipeline_url_is_resolved_by_the_rules_a_job_url_is() {
         );
     }
     let err = |url: &str| found(url).unwrap_err().to_string();
+    // GitHub has no write on one attempt: the run's own page is named instead.
+    let run = "https://github.com/o/r/actions/runs/123";
+    assert_eq!(
+        err(&format!("{run}/attempts/1")),
+        format!(
+            "\"{run}/attempts/1\" names one attempt, but GitHub acts on the whole run as it is \
+             now. Nothing was sent. If that is what you want, use the run's own page: {run}"
+        )
+    );
+    assert!(err(&format!("{run}/attempts/1/?pr=7#x")).ends_with(&format!("page: {run}")));
     for url in [
         "https://gitlab.com/acme-corp/monorepo/-/jobs/1",
         "https://gitlab.com/monorepo/-/pipelines/1",

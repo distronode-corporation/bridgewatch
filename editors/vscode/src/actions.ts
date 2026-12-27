@@ -36,8 +36,8 @@ export function canCancel(j: Pick<JobView, "class" | "web_url">, actions: boolea
 
 /**
  * A pipeline's page, as `bridgewatch cancel` and `retry --failed` take one: GitLab's
- * `.../-/pipelines/<id>`, GitHub's `.../actions/runs/<run>` (with or without
- * `/attempts/<n>`). Anything else is not offered, rather than refused by the CLI.
+ * `.../-/pipelines/<id>`, GitHub's `.../actions/runs/<run>` (not one attempt's, which it
+ * refuses: GitHub acts on the whole run). Anything else is not offered, rather than refused by the CLI.
  */
 export function isPipelinePage(url: string | null): boolean {
   if (url === null) return false;
@@ -48,7 +48,7 @@ export function isPipelinePage(url: string | null): boolean {
     return false;
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") return false;
-  return /\/-\/pipelines\/\d+\/?$/.test(u.pathname) || /^\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\/attempts\/\d+)?\/?$/.test(u.pathname);
+  return /\/-\/pipelines\/\d+\/?$/.test(u.pathname) || /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/?$/.test(u.pathname);
 }
 
 /**

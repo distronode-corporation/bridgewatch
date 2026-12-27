@@ -135,8 +135,12 @@ pub fn locate(config: &Config, url: &str, account: Option<&str>) -> Result<JobTa
 /// [`locate`]. Recognised shapes:
 ///
 /// - GitLab: `<base_url>/<group>/<project>/-/pipelines/<id>`;
-/// - GitHub: `<web host>/<owner>/<repo>/actions/runs/<run>`, with or without
-///   `/attempts/<n>` (a job's page is not a run's).
+/// - GitHub: `<web host>/<owner>/<repo>/actions/runs/<run>` (a job's page is
+///   not a run's).
+///
+/// ⛔ A run's `/attempts/<n>` page is refused, with the run's own URL: GitHub
+/// has no write on an attempt, so one asked for from an old attempt's page
+/// would land on whichever attempt is running now.
 pub fn locate_pipeline(
     config: &Config,
     url: &str,
@@ -153,6 +157,15 @@ pub fn locate_pipeline(
             parse: parse_pipeline_path,
         },
     )?;
+    if provider == Provider::Github
+        && let Some(run) = run_of_attempt(url)
+    {
+        return Err(LocateError(format!(
+            "{:?} names one attempt, but GitHub acts on the whole run as it is now. Nothing was \
+             sent. If that is what you want, use the run's own page: {run}",
+            url.trim()
+        )));
+    }
     Ok(PipelineTarget {
         account,
         provider,
@@ -328,6 +341,15 @@ fn parse_pipeline_path(provider: Provider, rest: &str) -> Option<(ProjectRef, u6
             Some((ProjectRef::Path(format!("{owner}/{repo}")), id))
         }
     }
+}
+
+/// The run's own page, for a page of one of its attempts: `None` for any other.
+/// Read from the end, so an owner or repository called `attempts` is not one.
+fn run_of_attempt(url: &str) -> Option<&str> {
+    let page = url.trim().split(['?', '#']).next().unwrap_or_default();
+    let mut parts = page.trim_end_matches('/').rsplitn(3, '/');
+    let (_, word, run) = (parts.next()?, parts.next()?, parts.next()?);
+    (word == "attempts").then_some(run)
 }
 
 /// A group, project, owner or repository name: the characters GitLab and
