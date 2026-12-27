@@ -20,9 +20,9 @@ running job's log as it grows, how long a deploy has left, and Retry, Play and C
 confirm. The command line gains `cancel`, `retry --failed` and the whole log. A child pipeline
 that outlives its trigger job no longer reads as passed, and two bridgewatch processes no longer
 overwrite each other's records. **After upgrading, restart the app and every
-`bridgewatch watch`, and reload the VS Code window**: a process of an older version still
-overwrites what a newer one saves. The one breaking change is to `bridgewatch-core`'s Rust API,
-for anyone building on the library.
+`bridgewatch watch` or `bridgewatch wait` still running, and reload the VS Code window**: a
+process of an older version still overwrites what a newer one saves. The one breaking change is
+to `bridgewatch-core`'s Rust API, for anyone building on the library.
 
 ### Breaking
 
@@ -152,14 +152,14 @@ for anyone building on the library.
   could not save because another process was saving is tried again, for up to a second per
   file, before `check`, `wait` or `watch` exits and when the app quits or reloads its
   configuration; for that, SIGTERM now ends `watch` as Ctrl-C does, with the last verdict's
-  exit code. **Restart the app and every `watch` after upgrading**, the VS Code extension's
-  included (reload its window): a process of an older version takes no lock, and while it
-  runs it still overwrites what the newer ones save. For the ledger the loss was not a
-  matter of timing: two `bridgewatch watch` processes (one of them the VS Code extension's,
-  say) each wrote back their own copy, so what one had announced since the other started
-  was forgotten and could be announced again after a restart. Nor does one trim what
-  another still has on screen, also when the two show different branches under one watch
-  `id` (#177).
+  exit code. **After upgrading, restart the app and every `watch` or `wait` still running**,
+  the VS Code extension's included (reload its window): a process of an older version takes no
+  lock, and while it runs it still overwrites what the newer ones save. For the ledger the
+  loss was not a matter of timing: two `bridgewatch watch` processes (one of them the VS
+  Code extension's, say) each wrote back their own copy, so what one had announced since
+  the other started was forgotten and could be announced again after a restart. Nor does
+  one trim what another still has on screen, also when the two show different branches
+  under one watch `id` (#177).
 - **The popover opens at the size of what it shows.** What changed while it was hidden was
   measured only once it was on screen, so it opened at the height it last had and then grew
   or shrank, and on Linux it was placed for that old height, which could leave its footer
