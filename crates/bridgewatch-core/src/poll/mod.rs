@@ -28,7 +28,7 @@ use crate::notify::{
 use crate::state;
 use crate::status::{JobClass, Status};
 use crate::verdict::{
-    DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
+    DetailSource, IconState, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
 };
 
 /// The result of one tick.
@@ -90,6 +90,8 @@ struct WatchState {
     /// over a single dropped connection, while the cache still holds every
     /// detail the last tick built — an answer that is both wrong and available.
     last_view: Option<WatchView>,
+    /// List requests that failed in a row, for [`MISSED_READS`].
+    missed_reads: u32,
     /// What the deploy-time history knows this watch by
     /// ([`crate::eta::watch_key`]).
     key: String,
@@ -99,6 +101,16 @@ struct WatchState {
     /// is a commit known to have no title to show. Trimmed to this tick's rows.
     titles: HashMap<String, Option<String>>,
 }
+
+/// How many list requests in a row must fail before a watch that has been read
+/// stops counting with its last verdict. A watch never read is `unknown` from
+/// the first.
+///
+/// ⛔ An unreadable watch may never add a green to the whole: one good watch
+/// beside it would then read as "all is well". Two, because one dropped
+/// connection says nothing about a pipeline; its error is shown from the first.
+/// A failure already seen keeps counting either way.
+pub const MISSED_READS: u32 = 2;
 
 /// The most commit titles one watch asks for in one tick. On GitLab each is a
 /// request (`/repository/commits/{sha}`), answered once per commit and kept,
@@ -211,6 +223,7 @@ impl Poller {
                 cache: PipelineCache::new(),
                 last_bridges: HashMap::new(),
                 last_view: None,
+                missed_reads: 0,
                 titles: HashMap::new(),
             });
         }
@@ -688,24 +701,14 @@ impl Poller {
                     // As every watch's error is listed: a front end matches
                     // `<id>: <error>` to show the watch's name instead.
                     errors.push(format!("{}: {error}", state.watch.id));
-                    views.push(WatchView {
-                        id: state.watch.id.clone(),
-                        name: state.watch.display_name().map(str::to_string),
-                        role: state.watch.role,
-                        icon_state: None,
-                        rows: Vec::new(),
-                        error: Some(error),
-                        jobs: state.jobs_mode,
-                        provider: state.provider,
-                        actions: state.actions,
-                    });
+                    views.push(unread_view(state, Some(error)));
                 }
                 Turn::SitOut => {
                     // ⚠ Usually the view the failing poll left, error and all.
                     // A tick dropped mid-poll (its future cancelled) records the
                     // failure in the policy but never stores the view, so the
-                    // watch may have none yet, or only an older one without the
-                    // error: shown as it is, never assumed.
+                    // watch may have none yet (an unknown with no rows), or only
+                    // an older one without the error: shown as it is.
                     if let Some(view) = &state.last_view {
                         if let Some(e) = &view.error {
                             errors.push(format!("{}: {e}", state.watch.id));
@@ -715,6 +718,8 @@ impl Poller {
                         let mut view = view.clone();
                         annotate_eta(&self.eta, state, &mut view, now);
                         views.push(view);
+                    } else {
+                        views.push(unread_view(state, None));
                     }
                 }
                 Turn::Poll => {
@@ -1060,6 +1065,32 @@ pub enum PollerError {
     Config(#[from] crate::config::ConfigError),
 }
 
+/// The icon of a watch that cannot be read, given the last one it had: that
+/// one when it is louder than `unknown`, so a known failure stays. `None` for a
+/// secondary watch, as always.
+fn unread_icon(role: Role, last: Option<IconState>) -> Option<IconState> {
+    role.is_primary().then(|| {
+        last.unwrap_or(IconState::Unknown)
+            .louder(IconState::Unknown)
+    })
+}
+
+/// A watch with nothing read yet: no rows, and no part in a green.
+fn unread_view(state: &WatchState, error: Option<String>) -> WatchView {
+    WatchView {
+        id: state.watch.id.clone(),
+        name: state.watch.display_name().map(str::to_string),
+        role: state.watch.role,
+        icon_state: unread_icon(state.watch.role, None),
+        rows: Vec::new(),
+        error,
+        jobs: state.jobs_mode,
+        provider: state.provider,
+        actions: state.actions,
+        unreadable: true,
+    }
+}
+
 /// Poll one watch: list, plan, fetch, evaluate.
 async fn poll_watch(
     client: &dyn CiClient,
@@ -1090,6 +1121,7 @@ async fn poll_watch(
         Ok(listed) => listed,
         Err(e) => {
             state.policy.on_error(&e);
+            state.missed_reads = state.missed_reads.saturating_add(1);
             let message = match (&e, &state.not_found_hint) {
                 (ClientError::NotFound { .. }, Some(hint)) => format!("{e}. {hint}"),
                 _ => e.to_string(),
@@ -1098,27 +1130,28 @@ async fn poll_watch(
             // intact, so the only thing this tick learned is that one request
             // did not arrive, and the honest way to say that is an error
             // alongside the rows — not `unknown` where a verdict already exists.
+            // Once it has failed MISSED_READS times in a row the rows still
+            // stay, but a green among them is no longer an answer.
             let view = match &state.last_view {
+                Some(previous) if previous.unreadable || state.missed_reads >= MISSED_READS => {
+                    WatchView {
+                        error: Some(message),
+                        icon_state: unread_icon(state.watch.role, previous.icon_state),
+                        unreadable: true,
+                        ..previous.clone()
+                    }
+                }
                 Some(previous) => WatchView {
                     error: Some(message),
                     ..previous.clone()
                 },
-                None => WatchView {
-                    id: state.watch.id.clone(),
-                    name: state.watch.display_name().map(str::to_string),
-                    role: state.watch.role,
-                    icon_state: None,
-                    rows: Vec::new(),
-                    error: Some(message),
-                    jobs: state.jobs_mode,
-                    provider: state.provider,
-                    actions: state.actions,
-                },
+                None => unread_view(state, Some(message)),
             };
             return (view, Some(e), sent);
         }
     };
     state.policy.on_success();
+    state.missed_reads = 0;
 
     let selected = select_rows(&rows, &state.watch, &state.rules);
     let plan = planner::plan(&selected, &state.cache);
@@ -1217,6 +1250,7 @@ async fn poll_watch(
             jobs: state.jobs_mode,
             provider: state.provider,
             actions: state.actions,
+            unreadable: false,
         },
         None,
         true,

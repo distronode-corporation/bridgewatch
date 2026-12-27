@@ -2680,6 +2680,40 @@ fn a_job_action_answered_with_nothing_still_says_it_was_done() {
     assert_eq!(stdout(&out).trim(), "retried job 7");
 }
 
+/// One good primary watch does not speak for one that cannot be read: `check`
+/// answers unknown, with the error on stderr and in the JSON.
+#[test]
+fn check_is_unknown_when_a_primary_watch_cannot_be_read() {
+    let green = r#"[{"id":9,"iid":9,"project_id":1,"sha":"0123456789abcdef0123456789abcdef01234567",
+        "ref":"main","status":"success","source":"push","web_url":null,
+        "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:01:00Z"}]"#;
+    let (base, _) = routed(vec![
+        ("acme%2Fweb/pipelines?", vec![ok(green)]),
+        ("acme%2Fdocs/pipelines?", vec![(502, "", "{}".into())]),
+        ("acme%2Fweb/", vec![ok("[]")]),
+    ]);
+    let dir = TempDir::new("loopback-unreadable");
+    let config = loopback_config(&dir, &base, "");
+    let out = run(against(&config, &dir).arg("check"));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+
+    let config = loopback_config(
+        &dir,
+        &base,
+        "\n[[watches]]\nid = \"docs\"\naccount = \"lab\"\nproject = \"acme/docs\"\nref = \"main\"\n",
+    );
+    let out = run(against(&config, &dir).args(["check", "--json"]));
+    assert_eq!(code(&out), 4, "{}", stdout(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("JSON");
+    assert_eq!(json["icon_state"], "unknown");
+    assert!(
+        json["watches"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("502")
+    );
+}
+
 /// A person asked on a terminal: a no sends nothing, a yes sends the write.
 /// Run under `script`, which gives the command a terminal; the answer is
 /// typed only once the prompt is on screen, and the terminal stays open

@@ -36,6 +36,7 @@ fn view_with_row(watch: &bridgewatch_core::config::Watch, id: u64) -> WatchView 
         jobs: Default::default(),
         provider: Default::default(),
         actions: false,
+        unreadable: false,
     }
 }
 

@@ -644,6 +644,121 @@ async fn a_list_that_fails_keeps_the_last_frame_or_is_a_bare_error() {
     assert!(!tick.polled.contains("web"), "no list was sent");
 }
 
+/// Two primary watches on one account, polled every second.
+const TWO: &str = r#"
+[accounts.lab]
+token = { env = "TOK" }
+
+[[watches]]
+id = "web"
+account = "lab"
+project = 1
+ref = "main"
+poll = { live_secs = 1, idle_secs = 1 }
+
+[[watches]]
+id = "api"
+account = "lab"
+project = 2
+ref = "main"
+poll = { live_secs = 1, idle_secs = 1 }
+"#;
+
+/// A list answer with one settled pipeline, and its two detail answers.
+fn settled(t: &ScriptTransport, project: u64, id: u64, status: &str) {
+    let list = format!("/projects/{project}/pipelines?");
+    t.reply(&list, 200, &format!("[{}]", row(id, status)));
+    t.reply(&format!("/pipelines/{id}/jobs"), 200, "[]");
+    t.reply(&format!("/pipelines/{id}/bridges"), 200, "[]");
+}
+
+/// One green watch beside one that was never read is not "all green".
+#[tokio::test]
+async fn a_primary_watch_never_read_keeps_a_green_one_from_speaking_for_both() {
+    let t = Arc::new(ScriptTransport::new());
+    settled(&t, 1, 7, "success");
+    t.reply("/projects/2/pipelines?", 500, "{}");
+    let s = scripted(TWO, &t).tick().await.snapshot;
+    assert_eq!(
+        s.watches[0].icon_state.unwrap().as_str(),
+        "succeeded_no_deploy"
+    );
+    assert_eq!(s.watches[1].icon_state.unwrap().as_str(), "unknown");
+    assert!(s.watches[1].error.is_some());
+    assert_eq!(s.icon_state.as_str(), "unknown");
+
+    // A failure that was read is louder than what was not.
+    let t = Arc::new(ScriptTransport::new());
+    settled(&t, 1, 7, "failed");
+    t.reply("/projects/2/pipelines?", 500, "{}");
+    let s = scripted(TWO, &t).tick().await.snapshot;
+    assert_eq!(s.icon_state.as_str(), "failed");
+}
+
+/// A watch that has been read keeps its verdict through one failed list and
+/// stops counting as green at the second in a row; its rows stay throughout.
+#[tokio::test]
+async fn a_read_watch_stops_counting_as_green_after_two_missed_reads_in_a_row() {
+    const { assert!(bridgewatch_core::poll::MISSED_READS == 2) };
+    let t = Arc::new(ScriptTransport::new());
+    let list = "/projects/1/pipelines?";
+    settled(&t, 1, 7, "success");
+    t.reply(list, 503, "{}");
+    t.reply(list, 200, &format!("[{}]", row(7, "success")));
+    t.reply(list, 503, "{}");
+    t.reply(list, 503, "{}");
+    let one = TWO.split("[[watches]]\nid = \"api\"").next().unwrap();
+    let mut poller = scripted(one, &t);
+    // Long enough for the backoff after one error to have passed.
+    let wait = || tokio::time::sleep(std::time::Duration::from_millis(2_100));
+
+    let mut seen = Vec::new();
+    for step in 0..5 {
+        if step == 2 || step == 4 {
+            wait().await;
+        }
+        let s = poller.tick().await.snapshot;
+        assert_eq!(s.watches[0].rows.len(), 1, "step {step}");
+        seen.push((s.icon_state.as_str(), s.watches[0].error.is_some()));
+    }
+    assert_eq!(
+        seen,
+        [
+            ("succeeded_no_deploy", false),
+            ("succeeded_no_deploy", true),
+            ("succeeded_no_deploy", false),
+            ("succeeded_no_deploy", true),
+            ("unknown", true),
+        ]
+    );
+}
+
+/// A failure already seen stays on the tray while its watch cannot be read,
+/// and a named secondary watch follows the same rule as a primary one.
+#[tokio::test]
+async fn an_unreadable_watch_keeps_its_failure_and_a_secondary_one_is_never_green() {
+    for (role, status, primary, selected) in [
+        ("primary", "failed", "failed", "failed"),
+        ("secondary", "success", "unknown", "unknown"),
+        ("secondary", "failed", "unknown", "failed"),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        settled(&t, 1, 7, status);
+        t.reply("/projects/1/pipelines?", 503, "{}");
+        t.reply("/projects/1/pipelines?", 503, "{}");
+        let raw = TWO.split("[[watches]]\nid = \"api\"").next().unwrap();
+        let mut poller = scripted(&format!("{raw}role = \"{role}\"\n"), &t);
+        poller.tick().await;
+        poller.tick().await;
+        tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+        let s = poller.tick().await.snapshot;
+        assert_eq!(s.icon_state.as_str(), primary, "{role} {status}");
+        let named = bridgewatch_core::verdict::Snapshot::icon_from_selection(&s.watches);
+        assert_eq!(named.as_str(), selected, "{role} {status}");
+        assert_eq!(s.watches[0].rows.len(), 1);
+    }
+}
+
 /// A GitHub sign-in's 404 carries the hint about the app's installations.
 #[tokio::test]
 async fn a_signed_in_github_watch_that_is_not_found_says_to_install_the_app() {

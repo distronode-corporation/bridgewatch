@@ -44,6 +44,7 @@ fn view(watch: &Watch, rows: Vec<PipelineView>) -> WatchView {
         jobs: Default::default(),
         provider: Default::default(),
         actions: false,
+        unreadable: false,
     }
 }
 

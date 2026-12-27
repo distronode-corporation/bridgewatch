@@ -85,6 +85,15 @@ impl IconState {
             IconState::SucceededNoDeploy => 7,
         }
     }
+
+    /// The louder of the two, by [`Self::severity`].
+    pub fn louder(self, other: IconState) -> IconState {
+        if other.severity() < self.severity() {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 impl std::fmt::Display for IconState {

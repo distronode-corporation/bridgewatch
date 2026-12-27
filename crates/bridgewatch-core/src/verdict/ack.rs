@@ -164,6 +164,7 @@ mod tests {
             jobs: Default::default(),
             provider: Default::default(),
             actions: false,
+            unreadable: false,
         }
     }
 

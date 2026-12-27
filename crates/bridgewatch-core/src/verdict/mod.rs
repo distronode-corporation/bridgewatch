@@ -269,6 +269,13 @@ pub struct WatchView {
     /// it did before this field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actions: bool,
+    /// The watch's list could not be read, often enough that its rows are no
+    /// longer an answer (`poll::MISSED_READS`): it cannot count as green.
+    /// [`Self::icon_state`] says so already for a primary watch; this is what
+    /// [`Snapshot::icon_from_selection`] reads for a secondary one. Not part of
+    /// the JSON, whose readers have `error`.
+    #[serde(skip)]
+    pub unreadable: bool,
 }
 
 impl WatchView {
@@ -363,7 +370,14 @@ impl Snapshot {
         }
         watches
             .iter()
-            .filter_map(WatchView::row_state)
+            .filter_map(|w| match (w.row_state(), w.unreadable) {
+                (state, true) => Some(
+                    state
+                        .unwrap_or(IconState::Unknown)
+                        .louder(IconState::Unknown),
+                ),
+                (state, false) => state,
+            })
             .min_by_key(|s| s.severity())
             .unwrap_or(IconState::Unknown)
     }
