@@ -4,16 +4,16 @@
 
 # OSV-Scanner's ignore list, read by OpenSSF Scorecard's Vulnerabilities check
 # and by `osv-scanner scan source -r .`. It MIRRORS deny.toml's [advisories]
-# `ignore`: the same six advisories, the same reasons, and the reasoning for
+# `ignore`: the same seven advisories, the same reasons, and the reasoning for
 # each (the path it arrives by and what would retire it) is written there, not
 # here. cargo-deny is the gate (CI fails on any advisory not in its list); this
-# file only stops Scorecard counting the six that list already answers, and
+# file only stops Scorecard counting the seven that list already answers, and
 # chrono, the one exception below.
 #
 # ⛔ KEEP THE TWO LISTS IN STEP. Add an advisory here only once deny.toml
 # ignores it, and remove it here the day it leaves deny.toml. cargo-deny has no
-# expiry field, so no `ignoreUntil` is set here either; the zbus entries (2027-01-21)
-# carry their review date in the reason text in both files.
+# expiry field, so no `ignoreUntil` is set here either; the zbus entries (2027-01-21,
+# and 2027-01-11 for RUSTSEC-2026-0724) carry their review date in the reason text in both files.
 #
 # One exception, chrono (RUSTSEC-2026-0543), last: it is in Cargo.lock but never
 # built, so cargo-deny, which resolves features, never meets it and deny.toml has
@@ -35,15 +35,19 @@ reason = "smartstring 1.0.1 via rhai 1.26.1, the verdict-script engine"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
-reason = "zvariant unmaintained (merged into zbus 6), via zbus 5.13 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21"
+reason = "zvariant unmaintained (merged into zbus 6), via zbus 5 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0371"
-reason = "zbus_names unmaintained (merged into zbus 6), via zbus 5.13 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21"
+reason = "zbus_names unmaintained (merged into zbus 6), via zbus 5 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
-reason = "zvariant_derive unmaintained (merged into zbus 6), via zbus 5.13 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21"
+reason = "zvariant_derive unmaintained (merged into zbus 6), via zbus 5 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+reason = "fixed in the zbus 5.19.1 we ship; the advisory does not list that version yet (rustsec/advisory-db#3841); review by 2027-01-11"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"

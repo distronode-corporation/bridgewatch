@@ -13,6 +13,12 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Security
+
+- On Linux, a message with an unknown header field could cut bridgewatch off from D-Bus, which it
+  uses for notifications and saved tokens (RUSTSEC-2026-0724). `zbus` is now 5.19.1, which ignores
+  such fields.
+
 ## [2.4.0] - 2026-12-28
 
 bridgewatch 2.4 lets you follow and steer a pipeline from VS Code: every job by stage, a
