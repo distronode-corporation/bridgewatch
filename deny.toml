@@ -35,7 +35,7 @@ all-features = true
 # below printed `warning[advisory-not-detected]` on every run, i.e. they were dead lines.
 # Under "all" the same entries are what makes the check pass (exit 0, no warnings).
 # OpenSSF Scorecard reads OSV through OSV-Scanner, not this file, so osv-scanner.toml
-# MIRRORS the seven entries below (same ids, same reasons), plus chrono (see above), for its Vulnerabilities check.
+# MIRRORS the six entries below (same ids, same reasons), plus chrono (see above), for its Vulnerabilities check.
 # ⛔ Keep the two lists in step: an entry added or removed here is added or removed there
 # in the same change.
 unmaintained = "all"
@@ -81,14 +81,6 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained (merged into zbus 6), via zbus 5 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained (merged into zbus 6), via zbus 5 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained (merged into zbus 6), via zbus 5 from secret-service, keyring, tauri-plugin-notification, tauri-plugin-opener; not a vulnerability; no zbus 6 release of those yet; replacement tracked in #25; review by 2027-01-21" },
-
-  # zbus, denial of service on Linux (2026-12-26): a message with an unknown header field
-  # makes a program stop reading from D-Bus. ⛔ A VULNERABILITY, AND FIXED HERE: Cargo.lock
-  # has zbus 5.19.1, whose release notes name this advisory. The advisory lists only
-  # `>= 6.9.0` as patched, so 5.19.1 still matches it. The correction is
-  # rustsec/advisory-db#3841. Remove this entry the day that is merged; review by
-  # 2027-01-11. Never let Cargo.lock go below zbus 5.19.1 while it stands.
-  { id = "RUSTSEC-2026-0724", reason = "fixed in the zbus 5.19.1 we ship; the advisory does not list that version yet (rustsec/advisory-db#3841); review by 2027-01-11" },
 ]
 
 [licenses]
