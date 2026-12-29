@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::http::{Conn, HttpResponse, RequestRing, Transport};
+use super::http::{Conn, HttpResponse, PaginationBudget, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::gitlab as wire;
 use super::{CiClient, ClientError};
@@ -283,7 +283,8 @@ impl GitLabClient {
         }
     }
 
-    /// `GET /projects/{project}/pipelines/{id}/jobs`, all pages.
+    /// `GET /projects/{project}/pipelines/{id}/jobs`, all pages within the
+    /// shared pagination resource budget.
     pub async fn pipeline_jobs(
         &self,
         project: &ProjectRef,
@@ -293,7 +294,8 @@ impl GitLabClient {
         self.get_paginated::<wire::Job>(&base).await.map(normalise)
     }
 
-    /// `GET /projects/{project}/pipelines/{id}/bridges`, all pages.
+    /// `GET /projects/{project}/pipelines/{id}/bridges`, all pages within the
+    /// shared pagination resource budget.
     pub async fn pipeline_bridges(
         &self,
         project: &ProjectRef,
@@ -560,14 +562,19 @@ impl GitLabClient {
         let mut out: Vec<T> = Vec::new();
         let mut page = 1u32;
         let mut fetched = 0u32;
+        let mut budget = PaginationBudget::default();
         loop {
             let path = format!("{prefix}per_page=100&page={page}");
-            let (items, next) = self.get_json_paged::<Vec<T>>(&path).await?;
+            let (items, next, decoded_bytes) = self.get_json_paged::<Vec<T>>(&path).await?;
+            budget.record_page(&path, items.len(), decoded_bytes)?;
             out.extend(items);
             fetched += 1;
             match next {
                 Some(n) if n > page && fetched >= max_pages => return Ok((out, true)),
-                Some(n) if n > page => page = n,
+                Some(n) if n > page => {
+                    budget.ensure_can_follow(&path)?;
+                    page = n;
+                }
                 _ => return Ok((out, false)),
             }
         }
@@ -576,14 +583,20 @@ impl GitLabClient {
     async fn get_paginated<T: DeserializeOwned>(&self, base: &str) -> Result<Vec<T>, ClientError> {
         let mut out: Vec<T> = Vec::new();
         let mut page = 1u32;
+        let mut budget = PaginationBudget::default();
         loop {
             let path = format!("{base}?per_page=100&page={page}");
-            let (items, next) = self.get_json_paged::<Vec<T>>(&path).await?;
+            let (items, next, decoded_bytes) = self.get_json_paged::<Vec<T>>(&path).await?;
+            budget.record_page(&path, items.len(), decoded_bytes)?;
             out.extend(items);
             match next {
                 // GitLab returns the next page number; trust it, but never loop
-                // forever if an instance echoes the current page back.
-                Some(n) if n > page => page = n,
+                // forever if an instance echoes the current page back or keeps
+                // naming a larger one past the shared resource budget.
+                Some(n) if n > page => {
+                    budget.ensure_can_follow(&path)?;
+                    page = n;
+                }
                 _ => break,
             }
         }
@@ -591,21 +604,26 @@ impl GitLabClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        self.get_json_paged::<T>(path).await.map(|(v, _)| v)
+        self.get_json_paged::<T>(path).await.map(|(v, _, _)| v)
     }
 
     /// One `GET`, decoded, with the `x-next-page` number when there is one.
     async fn get_json_paged<T: DeserializeOwned>(
         &self,
         path: &str,
-    ) -> Result<(T, Option<u32>), ClientError> {
+    ) -> Result<(T, Option<u32>, usize), ClientError> {
         let (value, response) = self
             .conn
             .get_json::<T>(self.conn.request("GET", path), |r| {
                 status_error(r.status, path, r.retry_after)
             })
             .await?;
-        Ok((value, response.next_page.and_then(|p| p.parse().ok())))
+        let decoded_bytes = response.body.len();
+        Ok((
+            value,
+            response.next_page.and_then(|p| p.parse().ok()),
+            decoded_bytes,
+        ))
     }
 }
 

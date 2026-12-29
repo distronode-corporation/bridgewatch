@@ -10,13 +10,21 @@ use std::io::{BufRead as _, Write as _};
 use std::net::TcpListener;
 use std::time::Duration;
 
+use bridgewatch_core::client::http::MAX_RESPONSE_BYTES;
 use bridgewatch_core::client::{
     ClientError, HttpRequest, InFlight, RequestLog, RequestRing, ReqwestTransport, Transport,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 
 /// A loopback server that reads one request head and writes `response`
 /// verbatim, then closes the connection, once per connection.
 fn serve(response: &'static str) -> String {
+    serve_bytes(response.as_bytes().to_vec())
+}
+
+/// [`serve`] for a response whose body is compressed or otherwise binary.
+fn serve_bytes(response: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -27,11 +35,40 @@ fn serve(response: &'static str) -> String {
             while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
                 line.clear();
             }
-            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(&response);
             let _ = stream.flush();
         }
     });
     base
+}
+
+/// Gzip expansion is limited on the decoded bytes, while a body exactly at the
+/// ceiling remains a valid ordinary response.
+#[tokio::test]
+async fn decoded_gzip_bodies_are_bounded_before_they_are_buffered() {
+    for (decoded_len, accepted) in [(MAX_RESPONSE_BYTES, true), (MAX_RESPONSE_BYTES + 1, false)] {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&vec![b'a'; decoded_len]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n",
+            compressed.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&compressed);
+        let base = serve_bytes(response);
+        let answer = transport().execute(get(format!("{base}/x"), None)).await;
+        if accepted {
+            assert_eq!(answer.unwrap().body.len(), MAX_RESPONSE_BYTES);
+        } else {
+            let ClientError::Transport(message) = answer.unwrap_err() else {
+                panic!("an oversized decoded body must be a transport error");
+            };
+            assert!(message.contains("decoded response body"), "{message}");
+            assert!(message.contains("/x"), "{message}");
+        }
+    }
 }
 
 fn get(url: String, tail_bytes: Option<usize>) -> HttpRequest {

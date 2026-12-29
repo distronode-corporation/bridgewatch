@@ -22,6 +22,81 @@ use serde::{Deserialize, Serialize};
 
 use super::ClientError;
 
+/// Most decoded bytes kept for one ordinary provider response.
+///
+/// This is the same budget as the conditional-response cache. Provider APIs
+/// return JSON pages of at most 100 records, whose largest expected shape is a
+/// few hundred KiB; eight MiB leaves ample headroom without allowing a gzip
+/// response to expand until the process runs out of memory. Job logs use their
+/// separate bounded tail path and are not subject to this limit.
+pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most pages one multi-page provider read may follow.
+///
+/// Callers may impose a smaller page cap for product reasons. These ceilings
+/// are the safety backstop when a provider keeps naming another page or sends
+/// more records than its advertised page size.
+pub const MAX_PAGINATION_PAGES: u32 = 100;
+/// Most decoded records one multi-page provider read may retain.
+pub const MAX_PAGINATION_ITEMS: usize = 10_000;
+/// Most decoded response bytes one multi-page provider read may aggregate.
+pub const MAX_PAGINATION_BYTES: usize = 32 * 1024 * 1024;
+
+/// The aggregate resources consumed by one paginated operation.
+#[derive(Debug, Default)]
+pub(crate) struct PaginationBudget {
+    pages: u32,
+    items: usize,
+    decoded_bytes: usize,
+}
+
+impl PaginationBudget {
+    /// Account for a decoded page before retaining any of its items.
+    pub(crate) fn record_page(
+        &mut self,
+        path: &str,
+        items: usize,
+        decoded_bytes: usize,
+    ) -> Result<(), ClientError> {
+        if self.pages >= MAX_PAGINATION_PAGES {
+            return Err(pagination_limit(
+                path,
+                "page",
+                MAX_PAGINATION_PAGES as usize,
+            ));
+        }
+        if items > MAX_PAGINATION_ITEMS.saturating_sub(self.items) {
+            return Err(pagination_limit(path, "item", MAX_PAGINATION_ITEMS));
+        }
+        if decoded_bytes > MAX_PAGINATION_BYTES.saturating_sub(self.decoded_bytes) {
+            return Err(pagination_limit(path, "decoded-byte", MAX_PAGINATION_BYTES));
+        }
+        self.pages += 1;
+        self.items += items;
+        self.decoded_bytes += decoded_bytes;
+        Ok(())
+    }
+
+    /// Refuse a provider-controlled next page once the hard page cap is met.
+    pub(crate) fn ensure_can_follow(&self, path: &str) -> Result<(), ClientError> {
+        if self.pages >= MAX_PAGINATION_PAGES {
+            Err(pagination_limit(
+                path,
+                "page",
+                MAX_PAGINATION_PAGES as usize,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn pagination_limit(path: &str, resource: &str, limit: usize) -> ClientError {
+    ClientError::Transport(format!(
+        "pagination for {path} exceeds the {resource} limit of {limit}"
+    ))
+}
+
 /// What a `Debug` rendering prints in place of a header value.
 ///
 /// Used by [`HttpRequest`]'s and `Conn`'s `Debug`, the two types that hold the
@@ -75,7 +150,8 @@ pub struct HttpRequest {
     /// so the transport never buffers more than about twice this: it reads
     /// the body in chunks and drops the front as it goes, and says in
     /// [`HttpResponse::truncated`] whether anything was dropped. `None` for
-    /// every JSON request, whose body is read whole as it always was.
+    /// every JSON request, whose complete body is read up to
+    /// [`MAX_RESPONSE_BYTES`] and refused if it is larger.
     pub tail_bytes: Option<usize>,
 }
 
@@ -720,6 +796,33 @@ impl ReqwestTransport {
     }
 }
 
+/// Read an automatically-decoded response without ever accumulating more than
+/// [`MAX_RESPONSE_BYTES`]. `reqwest` applies gzip decoding before yielding each
+/// chunk, so the limit is on the bytes JSON parsing and the rest of the process
+/// actually see, not on a provider-controlled compressed size.
+async fn read_bounded_body(
+    mut response: reqwest::Response,
+    path: &str,
+) -> Result<String, ClientError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| ClientError::Transport(describe(&e)))?
+    {
+        if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+            return Err(ClientError::Transport(format!(
+                "decoded response body for {path} exceeds the limit of {MAX_RESPONSE_BYTES} bytes"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(body) => body,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
+}
+
 #[async_trait::async_trait]
 impl Transport for ReqwestTransport {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ClientError> {
@@ -779,13 +882,7 @@ impl Transport for ReqwestTransport {
         let location = header("location").filter(|s| !s.is_empty());
 
         let (body, truncated) = match request.tail_bytes {
-            None => (
-                response
-                    .text()
-                    .await
-                    .map_err(|e| ClientError::Transport(describe(&e)))?,
-                false,
-            ),
+            None => (read_bounded_body(response, &request.path).await?, false),
             Some(keep) => {
                 let starts_late = status == 206
                     && header("content-range")
@@ -914,5 +1011,35 @@ fn strip_url(message: &str) -> String {
     match message.find(" for url (") {
         Some(i) => message[..i].to_string(),
         None => message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod pagination_budget_tests {
+    use super::*;
+
+    #[test]
+    fn another_page_is_refused_at_the_hard_cap() {
+        let mut budget = PaginationBudget::default();
+        for _ in 0..MAX_PAGINATION_PAGES {
+            budget.record_page("/jobs", 0, 0).unwrap();
+        }
+        let ClientError::Transport(message) = budget.ensure_can_follow("/jobs").unwrap_err() else {
+            panic!("the page cap must be a transport error");
+        };
+        assert!(message.contains("page limit"), "{message}");
+    }
+
+    #[test]
+    fn aggregate_items_and_decoded_bytes_have_independent_caps() {
+        let mut items = PaginationBudget::default();
+        items.record_page("/jobs", MAX_PAGINATION_ITEMS, 0).unwrap();
+        let item_error = items.record_page("/jobs", 1, 0).unwrap_err().to_string();
+        assert!(item_error.contains("item limit"), "{item_error}");
+
+        let mut bytes = PaginationBudget::default();
+        bytes.record_page("/jobs", 0, MAX_PAGINATION_BYTES).unwrap();
+        let byte_error = bytes.record_page("/jobs", 0, 1).unwrap_err().to_string();
+        assert!(byte_error.contains("decoded-byte limit"), "{byte_error}");
     }
 }

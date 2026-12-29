@@ -71,6 +71,10 @@ security-framework = "3.7.0"
 secret-service = { version = "5.1.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
+# Builds compressed loopback responses so the transport's limit is asserted on
+# decoded bytes rather than on the much smaller gzip representation. Already in
+# Cargo.lock through the desktop dependency graph.
+flate2 = "1.1.10"
 # Test-only: a scoped subscriber, so the tests can assert what each log LEVEL
 # carries (and that a request line never carries the token) without installing
 # anything globally.

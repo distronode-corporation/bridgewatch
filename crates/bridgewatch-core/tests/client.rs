@@ -16,7 +16,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use bridgewatch_core::client::http::{HttpRequest, Transport};
+use bridgewatch_core::client::http::{HttpRequest, MAX_PAGINATION_PAGES, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, GitLabClient, ListQuery, RequestRing};
 use bridgewatch_core::config::{Account, AuthHeader, ProjectRef, Provider};
 use bridgewatch_core::status::Status;
@@ -127,6 +127,31 @@ async fn pagination_stops_when_the_next_page_does_not_advance() {
         transport.paths().len(),
         1,
         "one request, not an infinite loop"
+    );
+}
+
+/// A hostile instance cannot keep the client allocating and requesting by
+/// returning a larger `x-next-page` forever.
+#[tokio::test]
+async fn pagination_refuses_a_next_page_at_the_hard_cap() {
+    let responses = (1..=MAX_PAGINATION_PAGES)
+        .map(|page| (200, "[]".into(), Some((page + 1).to_string())))
+        .collect();
+    let transport = Canned::new(responses);
+    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+
+    let ClientError::Transport(message) = client
+        .pipeline_jobs(&ProjectRef::Id(1), 42)
+        .await
+        .unwrap_err()
+    else {
+        panic!("the page cap must be a transport error");
+    };
+    assert!(message.contains("page limit"), "{message}");
+    assert_eq!(
+        transport.paths().len(),
+        MAX_PAGINATION_PAGES as usize,
+        "no request is made past the hard cap"
     );
 }
 

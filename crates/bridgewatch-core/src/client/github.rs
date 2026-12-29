@@ -78,7 +78,7 @@ use std::sync::{Arc, Mutex};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
-use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
+use super::http::{Conn, HttpRequest, HttpResponse, PaginationBudget, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::github as wire;
 use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
@@ -336,7 +336,7 @@ impl GitHubClient {
             repo_segment(project)?
         );
         let (pages, more) = self
-            .get_paginated::<wire::JobsResponse>(&path, JOB_PAGES)
+            .get_paginated::<wire::JobsResponse>(&path, JOB_PAGES, |page| page.jobs.len())
             .await?;
         if more {
             // Said out loud rather than silently truncated: an under-reported
@@ -480,7 +480,7 @@ impl GitHubClient {
     ) -> Result<(Vec<Project>, bool), ClientError> {
         let path = "/user/repos?sort=pushed&direction=desc&per_page=100&page=1";
         let (pages, truncated) = self
-            .get_paginated::<Vec<wire::Repository>>(path, max_pages.max(1))
+            .get_paginated::<Vec<wire::Repository>>(path, max_pages.max(1), |page| page.len())
             .await?;
         let needle = search
             .map(str::trim)
@@ -745,18 +745,26 @@ impl GitHubClient {
         &self,
         first: &str,
         max_pages: u32,
+        item_count: impl Fn(&T) -> usize,
     ) -> Result<(Vec<T>, bool), ClientError> {
         let mut out = Vec::new();
         let mut path = first.to_string();
-        for _ in 0..max_pages.max(1) {
+        let max_pages = max_pages.max(1);
+        let mut budget = PaginationBudget::default();
+        loop {
             let (value, meta) = self.get_json::<T>(&path).await?;
+            budget.record_page(&path, item_count(&value), meta.body.len())?;
             out.push(value);
             let Some(next) = meta.link.as_deref().and_then(next_link) else {
                 return Ok((out, false));
             };
-            path = self.local_path(&next)?;
+            let next_path = self.local_path(&next)?;
+            if out.len() >= max_pages as usize {
+                return Ok((out, true));
+            }
+            budget.ensure_can_follow(&path)?;
+            path = next_path;
         }
-        Ok((out, true))
     }
 
     /// Turn an absolute next-page URL from a `Link` header into a path this
