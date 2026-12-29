@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 use super::http::{Conn, HttpResponse, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::gitlab as wire;
-use super::{CiClient, ClientError};
+use super::{CiClient, ClientError, JobRefusal};
 use crate::config::{Account, ProjectRef, Provider};
 use crate::model::{Bridge, Job, Pipeline, Project, TokenInfo, User};
 use crate::token::Secret;
@@ -804,29 +804,39 @@ pub fn status_error(status: u16, path: &str, retry_after: Option<u64>) -> Option
 /// [`ClientError::WriteForbidden`], whose sentence names `api`, and never
 /// [`ClientError::Auth`], whose sentence says to check a token that works.
 /// The exception is GitLab's own refusal about the JOB, which also arrives as
-/// a 403 ("Job is not retryable"): its message says so, and it is shown as
-/// it stands. A 400 ("Unplayable Job") and a 422 are the job's too. A 401 is
-/// still a bad token.
+/// a 403 ("Job is not retryable"): its message identifies the local refusal
+/// category. A 400 ("Unplayable Job") and a 422 are the job's too. Provider
+/// text is never copied into the error: a server can reflect the credential it
+/// just received. A 401 is still a bad token.
 pub fn write_status_error(response: &HttpResponse, path: &str) -> Option<ClientError> {
     let message = joblog::sanitize_message(&response.body);
-    let about_the_job = message.as_deref().is_some_and(|m| {
+    let reason = message.as_deref().map(|m| {
         let m = m.to_ascii_lowercase();
-        m.contains("not retryable") || m.contains("not playable") || m.contains("unplayable")
+        if m.contains("not retryable") {
+            JobRefusal::NotRetryable
+        } else if m.contains("not playable") || m.contains("unplayable") {
+            JobRefusal::NotPlayable
+        } else {
+            JobRefusal::Status(response.status)
+        }
     });
+    let about_the_job = matches!(
+        reason,
+        Some(JobRefusal::NotRetryable | JobRefusal::NotPlayable)
+    );
     match response.status {
-        403 if about_the_job => Some(ClientError::JobRefused {
-            provider: Provider::Gitlab,
-            message: message.unwrap_or_default(),
-        }),
+        403 if about_the_job => Some(ClientError::job_refused(
+            Provider::Gitlab,
+            reason.unwrap_or(JobRefusal::Status(403)),
+        )),
         403 => Some(ClientError::WriteForbidden {
             status: 403,
             provider: Provider::Gitlab,
         }),
-        400 | 409 | 422 => Some(ClientError::JobRefused {
-            provider: Provider::Gitlab,
-            message: message
-                .unwrap_or_else(|| format!("the request was refused ({})", response.status)),
-        }),
+        status @ (400 | 409 | 422) => Some(ClientError::job_refused(
+            Provider::Gitlab,
+            reason.unwrap_or(JobRefusal::Status(status)),
+        )),
         status => status_error(status, path, response.retry_after),
     }
 }

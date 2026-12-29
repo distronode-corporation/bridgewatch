@@ -603,12 +603,24 @@ async fn a_gitlab_403_on_a_write_is_the_tokens_scope_and_not_a_bad_token() {
 
     let job = client.retry_job(&project(), 7).await.unwrap_err();
     assert!(
-        matches!(&job, ClientError::JobRefused { message, .. } if message.contains("not retryable")),
+        matches!(
+            &job,
+            ClientError::JobRefused {
+                message,
+                ..
+            } if message == "the job is not retryable"
+        ),
         "{job:?}"
     );
     let play = client.play_job(&project(), 7).await.unwrap_err();
     assert!(
-        matches!(&play, ClientError::JobRefused { message, .. } if message.contains("Unplayable")),
+        matches!(
+            &play,
+            ClientError::JobRefused {
+                message,
+                ..
+            } if message == "the job is not playable"
+        ),
         "{play:?}"
     );
 
@@ -676,7 +688,83 @@ async fn a_github_rerun_posts_and_a_permission_403_says_actions_write() {
     );
 
     let busy = client.retry_job(&project(), 42).await.unwrap_err();
-    assert!(matches!(busy, ClientError::JobRefused { .. }), "{busy:?}");
+    assert!(
+        matches!(
+            busy,
+            ClientError::JobRefused {
+                ref message,
+                ..
+            } if message == "the workflow run is still in progress"
+        ),
+        "{busy:?}"
+    );
+}
+
+#[tokio::test]
+async fn provider_reflections_never_enter_refusal_errors_or_the_request_ring() {
+    const TOKEN: &str = "TOKEN-SECRET-0001";
+    const ENCODED_TOKEN: &str = "VE9LRU4tU0VDUkVULTAwMDE=";
+
+    let gitlab = Arc::new(ScriptTransport::new());
+    let gitlab_body = serde_json::json!({
+        "message": format!(
+            "403 Forbidden - Job is not retryable; PRIVATE-TOKEN: {TOKEN}; {ENCODED_TOKEN}"
+        )
+    })
+    .to_string();
+    gitlab.reply("/retry", 403, &gitlab_body);
+    let (gitlab_client, gitlab_ring) = client_over(Provider::Gitlab, true, gitlab);
+    let gitlab_error = gitlab_client.retry_job(&project(), 7).await.unwrap_err();
+    assert_eq!(
+        gitlab_error.to_string(),
+        "GitLab refused: the job is not retryable"
+    );
+
+    let github = Arc::new(ScriptTransport::new());
+    let github_body = serde_json::json!({
+        "message": format!(
+            "This job cannot be re-run while its run is in progress; Authorization: Bearer {TOKEN}; {ENCODED_TOKEN}"
+        )
+    })
+    .to_string();
+    github.reply("/rerun", 409, &github_body);
+    let category = "This job cannot be re-run while its run is in progress; ";
+    let boundary = format!(
+        "{category}{}TOKEN-SECRET-0001",
+        "x".repeat(195 - category.chars().count())
+    );
+    github.reply(
+        "/rerun",
+        409,
+        &serde_json::json!({ "message": boundary }).to_string(),
+    );
+    let (github_client, github_ring) = client_over(Provider::Github, true, github);
+    let github_error = github_client.retry_job(&project(), 7).await.unwrap_err();
+    let boundary_error = github_client.retry_job(&project(), 7).await.unwrap_err();
+    assert_eq!(
+        github_error.to_string(),
+        "GitHub refused: the workflow run is still in progress"
+    );
+    assert_eq!(boundary_error.to_string(), github_error.to_string());
+
+    let outputs = [
+        gitlab_error.to_string(),
+        github_error.to_string(),
+        boundary_error.to_string(),
+        gitlab_ring.entries()[0].error.clone().unwrap(),
+        github_ring.entries()[0].error.clone().unwrap(),
+        github_ring.entries()[1].error.clone().unwrap(),
+    ];
+    for output in outputs {
+        assert!(!output.contains(TOKEN), "{output}");
+        assert!(!output.contains(ENCODED_TOKEN), "{output}");
+        assert!(
+            !output.contains("TOKEN"),
+            "a boundary fragment leaked: {output}"
+        );
+        assert!(!output.contains("Authorization"), "{output}");
+        assert!(!output.contains("PRIVATE-TOKEN"), "{output}");
+    }
 }
 
 #[tokio::test]
@@ -788,6 +876,73 @@ async fn a_write_on_a_read_api_sign_in_says_sign_in_again_and_sends_nothing() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_signed_in_write_refusal_cannot_reflect_the_active_access_token() {
+    const ACCESS_TOKEN: &str = "gl-ACCESS-SECRET";
+    let account = Account {
+        actions: true,
+        token: TokenSource::Oauth(OAuthSource { client_id: None }),
+        ..Account::for_provider(Provider::Gitlab)
+    };
+    let memory = MemoryStore::new();
+    store::save(
+        "gl",
+        &token_set(ACCESS_TOKEN, "https://gitlab.com", vec!["api".to_string()]),
+        memory.as_ref(),
+    )
+    .unwrap();
+    let transport = Arc::new(ScriptTransport::new());
+    transport.reply(
+        "/retry",
+        403,
+        &serde_json::json!({
+            "message": format!(
+                "403 Forbidden - Job is not retryable; Authorization: Bearer {ACCESS_TOKEN}"
+            )
+        })
+        .to_string(),
+    );
+    let session = OAuthSession::new(
+        "gl",
+        &account,
+        &OAuthSource { client_id: None },
+        &builtin(),
+        transport.clone(),
+        memory,
+    )
+    .unwrap();
+    let ring = RequestRing::new(8);
+    let client = client_for(
+        &oauth::bearer_account(&account),
+        &Secret::new(""),
+        Arc::new(OAuthTransport::new(transport.clone(), Arc::new(session))),
+        ring.clone(),
+    )
+    .unwrap();
+
+    let error = client.retry_job(&project(), 7).await.unwrap_err();
+    assert!(matches!(
+        &error,
+        ClientError::JobRefused {
+            message,
+            ..
+        } if message == "the job is not retryable"
+    ));
+    assert_eq!(
+        header(&transport.requests()[0], "Authorization").as_deref(),
+        Some("Bearer gl-ACCESS-SECRET"),
+        "the reflected value was the credential actually sent"
+    );
+    assert!(!error.to_string().contains(ACCESS_TOKEN), "{error}");
+    assert!(
+        !ring.entries()[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains(ACCESS_TOKEN)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,7 +1178,13 @@ async fn a_gitlab_refusal_without_a_message_says_which_status_refused() {
     let (client, _) = client_over(Provider::Gitlab, true, t);
     let error = client.retry_job(&project(), 7).await.unwrap_err();
     assert!(
-        matches!(&error, ClientError::JobRefused { message, .. } if message == "the request was refused (409)"),
+        matches!(
+            &error,
+            ClientError::JobRefused {
+                message,
+                ..
+            } if message == "the request was refused (409)"
+        ),
         "{error:?}"
     );
 }
@@ -1072,9 +1233,14 @@ async fn a_github_refusal_without_a_message_says_which_status_refused() {
         t.reply("/actions/jobs/7/rerun", status, "");
         let (client, _) = client_over(Provider::Github, true, t);
         let error = client.retry_job(&project(), 7).await.unwrap_err();
-        let expected = format!("the request was refused ({status})");
         assert!(
-            matches!(&error, ClientError::JobRefused { message, .. } if *message == expected),
+            matches!(
+                &error,
+                ClientError::JobRefused {
+                    message,
+                    ..
+                } if message == &format!("the request was refused ({status})")
+            ),
             "{error:?}"
         );
     }
@@ -1134,7 +1300,13 @@ async fn gitlab_cancels_a_job_and_cancels_or_retries_a_pipeline_by_its_own_endpo
     client.retry_pipeline(&project(), 5).await.unwrap();
     let refused = client.retry_pipeline(&project(), 6).await.unwrap_err();
     assert!(
-        matches!(&refused, ClientError::JobRefused { message, .. } if message.contains("not retryable")),
+        matches!(
+            &refused,
+            ClientError::JobRefused {
+                message,
+                ..
+            } if message == "the job is not retryable"
+        ),
         "{refused:?}"
     );
 
@@ -1180,7 +1352,16 @@ async fn github_cancels_a_jobs_run_and_cancels_or_reruns_the_failed_jobs_of_a_ru
         "{missing:?}"
     );
     let done = client.cancel_pipeline(&project(), 6).await.unwrap_err();
-    assert!(matches!(done, ClientError::JobRefused { .. }), "{done:?}");
+    assert!(
+        matches!(
+            done,
+            ClientError::JobRefused {
+                ref message,
+                ..
+            } if message == "the workflow run is already completed"
+        ),
+        "{done:?}"
+    );
 
     let sent: Vec<(String, String)> = t
         .requests()

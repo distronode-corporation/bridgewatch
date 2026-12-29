@@ -81,7 +81,7 @@ use serde::de::DeserializeOwned;
 use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::github as wire;
-use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
+use super::{AnnotationAnswer, CiClient, ClientError, JobRefusal, ListQuery};
 use crate::config::{Account, ProjectRef, Provider};
 use crate::model::{Annotation, Bridge, Job, Pipeline, Project, TokenInfo, User};
 use crate::status::Status;
@@ -1238,8 +1238,9 @@ pub const SECONDARY_LIMIT_WAIT_SECS: u64 = 60;
 /// "Resource not accessible by integration" (the GitHub App),
 /// "... by personal access token" (fine-grained) and "Must have admin
 /// rights"; any other 403 message, and a 409 or 422, is GitHub refusing this
-/// job (one whose run is still in progress, say) and is shown as it stands.
-/// A 401 is still a bad token.
+/// job (one whose run is still in progress, say). The body selects a fixed
+/// local category but is never copied into the error, because a server can
+/// reflect the credential it just received. A 401 is still a bad token.
 pub fn write_status_error(response: &HttpResponse, path: &str) -> Option<ClientError> {
     match status_error(response.status, path, response) {
         Some(ClientError::Auth { status: 403, .. }) => {
@@ -1256,20 +1257,27 @@ pub fn write_status_error(response: &HttpResponse, path: &str) -> Option<ClientE
                     provider: Provider::Github,
                 }
             } else {
-                ClientError::JobRefused {
-                    provider: Provider::Github,
-                    message: message.unwrap_or_default(),
-                }
+                ClientError::job_refused(Provider::Github, github_refusal(message.as_deref(), 403))
             })
         }
         Some(ClientError::Unexpected {
             status: status @ (409 | 422),
             ..
-        }) => Some(ClientError::JobRefused {
-            provider: Provider::Github,
-            message: joblog::sanitize_message(&response.body)
-                .unwrap_or_else(|| format!("the request was refused ({status})")),
-        }),
+        }) => Some(ClientError::job_refused(
+            Provider::Github,
+            github_refusal(joblog::sanitize_message(&response.body).as_deref(), status),
+        )),
         other => other,
+    }
+}
+
+fn github_refusal(message: Option<&str>, status: u16) -> JobRefusal {
+    let message = message.unwrap_or_default().to_ascii_lowercase();
+    if message.contains("in progress") || message.contains("still running") {
+        JobRefusal::InProgress
+    } else if message.contains("completed") || message.contains("already complete") {
+        JobRefusal::Completed
+    } else {
+        JobRefusal::Status(status)
     }
 }

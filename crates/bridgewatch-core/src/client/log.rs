@@ -897,12 +897,14 @@ pub fn blob_error(status: u16, path: &str) -> Option<ClientError> {
 }
 
 /// The `message` of a provider's JSON error body, reduced to one short line
-/// of plain text: the one piece of a write's refusal worth showing.
+/// of plain text for refusal and rate-limit classification.
 ///
 /// GitLab sends `{"message": "403 Forbidden - Job is not retryable"}` (and
 /// sometimes an object or an array under `message`), GitHub
 /// `{"message": "...", "documentation_url": ...}`. Anything else, or nothing,
-/// is `None`.
+/// is `None`. This text is untrusted and may reflect the active credential, so
+/// callers must only use it to select a fixed local category; it must never be
+/// copied into an error, log, or user-visible result.
 pub fn sanitize_message(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let message = value.get("message")?;

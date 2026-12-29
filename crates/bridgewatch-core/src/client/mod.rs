@@ -390,6 +390,37 @@ fn write_forbidden_message(status: &u16, provider: &Provider) -> String {
     }
 }
 
+/// A provider write-refusal category safe to carry into logs and user output.
+///
+/// Provider response bodies are untrusted and can reflect the credential they
+/// received. Classifiers may inspect those bodies, but reduce them to one of
+/// these local categories before constructing [`ClientError::JobRefused`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobRefusal {
+    /// GitLab says the job cannot be retried in its current state.
+    NotRetryable,
+    /// GitLab says the job cannot be played in its current state.
+    NotPlayable,
+    /// GitHub says the workflow run is still active.
+    InProgress,
+    /// GitHub says the workflow run has already completed.
+    Completed,
+    /// No narrower local category was available.
+    Status(u16),
+}
+
+impl std::fmt::Display for JobRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRetryable => f.write_str("the job is not retryable"),
+            Self::NotPlayable => f.write_str("the job is not playable"),
+            Self::InProgress => f.write_str("the workflow run is still in progress"),
+            Self::Completed => f.write_str("the workflow run is already completed"),
+            Self::Status(status) => write!(f, "the request was refused ({status})"),
+        }
+    }
+}
+
 /// Everything a GitLab call can fail with.
 ///
 /// The variants are the ones a user acts on differently: `Auth` means fix the
@@ -517,7 +548,8 @@ pub enum ClientError {
     JobRefused {
         /// Which provider refused it.
         provider: Provider,
-        /// The provider's own message, reduced by [`log::sanitize_message`].
+        /// A fixed local category rendered by [`ClientError::job_refused`];
+        /// never provider-controlled response text.
         message: String,
     },
     /// A write on a GitLab sign-in that was granted `read_api` only. Refused
@@ -577,6 +609,15 @@ fn sign_in_again_message(account: &str, provider: &Provider, never_signed_in: bo
 }
 
 impl ClientError {
+    /// Reduce an inspected provider body to a safe local refusal message before
+    /// the error can reach the request ring, logs, CLI, or IPC.
+    pub(crate) fn job_refused(provider: Provider, reason: JobRefusal) -> Self {
+        Self::JobRefused {
+            provider,
+            message: reason.to_string(),
+        }
+    }
+
     /// True when the server or the network is asking to be asked less often.
     ///
     /// Read by the OAuth device flow's polling loop, which slows down on these
