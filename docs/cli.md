@@ -120,7 +120,8 @@ The example leaves `bridges`, `parent_jobs` and `request_log` empty to stay shor
   has.
 - **Watch.** `role` is `primary` or `secondary`. `icon_state` is `null` for a secondary
   watch: read its rows. `error` says what went wrong fetching the watch, or is `null`.
-  `jobs` is the display setting (`all` or `failures`); the rows hold every job either way.
+  `jobs` is the display setting (`all` or `failures`); the rows hold every fetched job that no
+  `ignore` rule removes, either way.
   `name` is there when the config sets one, `provider` (`github`) only for a GitHub watch,
   and `actions` (`true`) only when the account allows them.
 - **Row**, one per pipeline, newest first. `status` is the provider's word and `state` is
@@ -131,7 +132,9 @@ The example leaves `bridges`, `parent_jobs` and `request_log` empty to stay shor
   there only when there is an estimate.
 - **Job**, in `parent_jobs` and in a bridge's `jobs`: `id`, `name`, `class`, `status`,
   `allow_failure`, `stage`, `web_url`, `started_at`, `finished_at`, `duration` (seconds,
-  `null` for a job that never ran) and `failure` (the first failing line, or `null`).
+  `null` for a job that never ran) and `failure` (what the provider says
+  went wrong, or `null`: on GitLab its failure reason, such as `script failure`, on GitHub
+  the first failure annotation).
   `class` is `passed`, `live`, `blocking_failure`, `warning_failure`, `gate`, `not_built`
   or `unknown`.
 - **Bridge**, in `bridges`: `name`, `status`, `verdict`, `verdict_jobs`, `child_id`,
