@@ -58,6 +58,7 @@ use serde::{Deserialize, Serialize};
 use super::ClientError;
 use super::http::HttpRequest;
 use crate::config::Provider;
+use crate::terminal::{ANSI, is_bidi_control};
 
 /// How many lines of a log are kept.
 pub const LOG_TAIL_LINES: usize = 40;
@@ -534,16 +535,6 @@ static SECTION: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a valid pattern")
 });
 
-/// ANSI escapes: CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL` or `ESC ] ...
-/// ESC \`), the character-set designations (`ESC ( B`), and any other
-/// two-byte `ESC x`.
-static ANSI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -/]+[0-~]|\x1b[@-_]?",
-    )
-    .expect("a valid pattern")
-});
-
 /// GitHub's per-line timestamp.
 static GITHUB_TIME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z ")
@@ -574,12 +565,6 @@ fn strip_timestamp(line: &str, provider: Provider) -> (&str, bool) {
         }
         None => (line, false),
     }
-}
-
-/// The Unicode bidirectional formatting characters: embeddings, overrides,
-/// isolates and the two marks.
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// A line, cut to [`MAX_LINE_CHARS`] characters, its runs with it.

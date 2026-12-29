@@ -5,6 +5,7 @@
 //! Human-readable rendering of a [`Snapshot`].
 
 use bridgewatch_core::eta::Eta;
+use bridgewatch_core::terminal;
 use bridgewatch_core::verdict::{PipelineView, Snapshot, WatchView};
 
 /// The full table `bridgewatch check` prints.
@@ -35,8 +36,22 @@ fn error_line(s: &Snapshot, error: &str) -> String {
                 .as_ref()
                 .is_some_and(|e| error == format!("{}: {e}", w.id))
         })
-        .and_then(|w| Some(format!("{}: {}", w.label(), w.error.as_ref()?)))
-        .unwrap_or_else(|| error.to_string())
+        .and_then(|w| {
+            Some(format!(
+                "{}: {}",
+                terminal::sanitize(w.label()),
+                terminal::sanitize(w.error.as_ref()?)
+            ))
+        })
+        .unwrap_or_else(|| terminal::sanitize(error).into_owned())
+}
+
+fn list(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|value| terminal::sanitize(value).into_owned())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn watch_block(w: &WatchView) -> String {
@@ -51,11 +66,14 @@ fn watch_block(w: &WatchView) -> String {
     let id = w
         .name
         .as_ref()
-        .map(|_| format!("{}, ", w.id))
+        .map(|_| format!("{}, ", terminal::sanitize(&w.id)))
         .unwrap_or_default();
-    out.push_str(&format!("\n{} ({id}{role}){icon}\n", w.label()));
+    out.push_str(&format!(
+        "\n{} ({id}{role}){icon}\n",
+        terminal::sanitize(w.label())
+    ));
     if let Some(e) = &w.error {
-        out.push_str(&format!("  error: {e}\n"));
+        out.push_str(&format!("  error: {}\n", terminal::sanitize(e)));
     }
     if w.rows.is_empty() {
         out.push_str("  (no pipelines)\n");
@@ -68,10 +86,15 @@ fn watch_block(w: &WatchView) -> String {
 
 fn row_block(p: &PipelineView) -> String {
     let mut out = String::new();
-    let source = p.source.as_deref().unwrap_or("?");
+    let source = terminal::sanitize(p.source.as_deref().unwrap_or("?"));
     out.push_str(&format!(
         "  #{} {} {} [{source}] {} -> {} (deploy: {})\n",
-        p.id, p.sha7, p.ref_name, p.status, p.state, p.deploy
+        p.id,
+        terminal::sanitize(&p.sha7),
+        terminal::sanitize(&p.ref_name),
+        terminal::sanitize(&p.status),
+        p.state,
+        terminal::sanitize(&p.deploy)
     ));
     if let Some(eta) = &p.eta {
         out.push_str(&format!("      eta: {}\n", eta_text(eta)));
@@ -79,7 +102,8 @@ fn row_block(p: &PipelineView) -> String {
     if let Some(m) = &p.deploy_marker {
         out.push_str(&format!(
             "      marker: {} in pipeline {}\n",
-            m.name, m.pipeline_id
+            terminal::sanitize(&m.name),
+            m.pipeline_id
         ));
     }
     for b in &p.bridges {
@@ -90,27 +114,28 @@ fn row_block(p: &PipelineView) -> String {
         let detail = if b.verdict_jobs.is_empty() {
             String::new()
         } else {
-            format!(" ({})", b.verdict_jobs.join(", "))
+            format!(" ({})", list(&b.verdict_jobs))
         };
         let dived = if b.dived { "" } else { " [not dived]" };
         out.push_str(&format!(
             "      {:<24} {:<22} {child}{detail}{dived}\n",
-            b.name, b.verdict
+            terminal::sanitize(&b.name),
+            terminal::sanitize(&b.verdict)
         ));
     }
     if !p.failures.is_empty() {
-        out.push_str(&format!("      failures: {}\n", p.failures.join(", ")));
+        out.push_str(&format!("      failures: {}\n", list(&p.failures)));
     }
     if !p.warnings.is_empty() {
-        out.push_str(&format!("      warnings: {}\n", p.warnings.join(", ")));
+        out.push_str(&format!("      warnings: {}\n", list(&p.warnings)));
     }
     if !p.gates.is_empty() {
-        out.push_str(&format!("      gates: {}\n", p.gates.join(", ")));
+        out.push_str(&format!("      gates: {}\n", list(&p.gates)));
     }
     if !p.post_deploy_failures.is_empty() {
         out.push_str(&format!(
             "      after deploy: {}\n",
-            p.post_deploy_failures.join(", ")
+            list(&p.post_deploy_failures)
         ));
     }
     out
@@ -127,11 +152,16 @@ pub fn one_line(s: &Snapshot) -> String {
                 .iter()
                 .max_by_key(|r| r.id)
                 .map(|r| match &r.eta {
-                    Some(eta) => format!("{} {} ({})", r.sha7, r.state, eta_text(eta)),
-                    None => format!("{} {}", r.sha7, r.state),
+                    Some(eta) => format!(
+                        "{} {} ({})",
+                        terminal::sanitize(&r.sha7),
+                        r.state,
+                        eta_text(eta)
+                    ),
+                    None => format!("{} {}", terminal::sanitize(&r.sha7), r.state),
                 })
                 .unwrap_or_else(|| "-".to_string());
-            format!("{}={head}", w.label())
+            format!("{}={head}", terminal::sanitize(w.label()))
         })
         .collect();
     format!(
@@ -139,6 +169,31 @@ pub fn one_line(s: &Snapshot) -> String {
         s.last_poll.strftime("%H:%M:%S"),
         s.icon_state,
         parts.join("  ")
+    )
+}
+
+/// One terminal-safe notification line for `bridgewatch watch`.
+pub fn notification(kind: &str, title: &str, body: &str) -> String {
+    // The default body's second line (the first failing line) joins the first
+    // with a `; `, preserving watch's one-line-per-event contract.
+    let body = body
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| {
+            let line = terminal::sanitize(line);
+            if line.is_empty() {
+                None
+            } else {
+                Some(line.into_owned())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "notify [{}] {} — {}",
+        terminal::sanitize(kind),
+        terminal::sanitize(title),
+        terminal::sanitize(&body)
     )
 }
 
@@ -285,6 +340,106 @@ mod tests {
             "00:06:30 running | main-push=0123456 running"
         );
         assert!(!super::snapshot(&snapshot).contains("eta"));
+    }
+
+    #[test]
+    fn provider_metadata_is_terminal_safe_while_unicode_and_json_stay_raw() {
+        let attack = "\x1b[31m\x1b[0m\x1b]8;;https://evil.example\x07\x1b]8;;\x07\
+                      \x1b]52;c;Y2xpcGJvYXJk\x07\r\x08\u{0085}\u{202e}\u{2069}\u{200b}\u{feff}\
+                      \x1b]52;c;unterminated";
+        let poison = |plain: &str| format!("{plain}{attack}");
+        let mut snapshot = snapshot_with_eta(None);
+        let raw_name = poison("Équipe 東京");
+        snapshot.watches[0].name = Some(raw_name.clone());
+        let watch_error = poison("watch-error");
+        snapshot.watches[0].error = Some(watch_error.clone());
+        snapshot.errors = vec![
+            format!("main-push: {watch_error}"),
+            poison("snapshot-error"),
+        ];
+
+        let row = &mut snapshot.watches[0].rows[0];
+        row.sha7 = poison("sha");
+        row.ref_name = poison("branche-é");
+        row.source = Some(poison("workflow"));
+        row.status = poison("status");
+        row.deploy = poison("deploy");
+        row.deploy_marker = Some(
+            serde_json::from_value(serde_json::json!({
+                "name": poison("marker"), "id": 9, "pipeline_id": 1,
+                "web_url": null, "started_at": null
+            }))
+            .expect("a marker deserialises"),
+        );
+        row.failures = vec![poison("failure"), "following-failure".into()];
+        row.warnings = vec![poison("warning")];
+        row.gates = vec![poison("gate")];
+        row.post_deploy_failures = vec![poison("after-deploy")];
+        row.bridges = serde_json::from_value(serde_json::json!([{
+            "name": poison("bridge"), "status": "failed", "verdict": poison("verdict"),
+            "verdict_jobs": [poison("job"), "following-job"],
+            "child_id": null, "child_url": null,
+            "child_project_id": null, "dived": true, "jobs": [], "bridges": [],
+            "web_url": null
+        }]))
+        .expect("a bridge deserialises");
+
+        let table = super::snapshot(&snapshot);
+        let line = one_line(&snapshot);
+        for expected in [
+            "Équipe 東京",
+            "watch-error",
+            "snapshot-error",
+            "sha",
+            "branche-é",
+            "workflow",
+            "status",
+            "deploy",
+            "marker",
+            "bridge",
+            "verdict",
+            "job",
+            "following-job",
+            "failure",
+            "following-failure",
+            "warning",
+            "gate",
+            "after-deploy",
+        ] {
+            assert!(table.contains(expected), "{expected:?} in {table}");
+        }
+        for rendered in [&table, &line] {
+            assert!(!rendered.contains('\x1b'), "{rendered:?}");
+            assert!(!rendered.contains("evil.example"), "{rendered:?}");
+            assert!(!rendered.contains("Y2xpcGJvYXJk"), "{rendered:?}");
+            assert!(!rendered.chars().any(|c| matches!(
+                c,
+                '\x08'
+                    | '\r'
+                    | '\u{0085}'
+                    | '\u{202e}'
+                    | '\u{2069}'
+                    | '\u{200b}'
+                    | '\u{feff}'
+            )));
+        }
+
+        let json = serde_json::to_value(&snapshot).expect("a snapshot serialises");
+        assert_eq!(json["watches"][0]["name"].as_str(), Some(raw_name.as_str()));
+    }
+
+    #[test]
+    fn notification_text_is_neutralized_and_remains_one_line() {
+        let attack = "\x1b]52;c;Y2xpcGJvYXJk\x07\r\u{202e}\u{200b}";
+        let rendered = notification(
+            "blocking_failure",
+            &format!("Déploiement{attack}"),
+            &format!("failed\x1b]52;c;unterminated\njob 東京{attack}"),
+        );
+        assert_eq!(
+            rendered,
+            "notify [blocking_failure] Déploiement — failed; job 東京"
+        );
     }
 
     #[test]

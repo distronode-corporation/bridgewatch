@@ -60,6 +60,7 @@ pub mod oauth;
 pub mod poll;
 mod state;
 pub mod status;
+pub mod terminal;
 pub mod token;
 pub mod verdict;
 pub mod wizard;

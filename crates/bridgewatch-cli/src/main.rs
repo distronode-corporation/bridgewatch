@@ -1678,16 +1678,10 @@ async fn watch_until<F: Future>(
             if args.json {
                 println!("{}", serde_json::json!({ "notify": n }));
             } else {
-                // One line per event: the default body's second line (the
-                // first failing line) joins the first with a `; `.
-                let body = n
-                    .body
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                println!("notify [{}] {} — {}", n.kind.as_str(), n.title, body);
+                println!(
+                    "{}",
+                    render::notification(n.kind.as_str(), &n.title, &n.body)
+                );
             }
         }
 
