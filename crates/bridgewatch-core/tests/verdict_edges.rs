@@ -436,6 +436,7 @@ mod icons {
 }
 
 mod scripts {
+    use bridgewatch_core::verdict::script::MAX_SCRIPT_SOURCE_BYTES;
     use bridgewatch_core::verdict::{PipelineView, ScriptError, VerdictScript};
 
     fn view() -> PipelineView {
@@ -461,6 +462,46 @@ mod scripts {
         match VerdictScript::from_path(&missing) {
             Err(ScriptError::Io { path, .. }) => assert!(path.ends_with("nope.rhai"), "{path}"),
             other => panic!("expected an Io error, got {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_at_the_source_limit_still_compiles() {
+        let mut source = r#""running""#.to_string();
+        source.push_str(&" ".repeat(MAX_SCRIPT_SOURCE_BYTES - source.len()));
+        assert_eq!(source.len(), MAX_SCRIPT_SOURCE_BYTES);
+
+        let script = VerdictScript::from_source(&source).expect("the boundary compiles");
+        assert_eq!(script.evaluate(&view()).unwrap().as_str(), "running");
+    }
+
+    #[test]
+    fn an_oversized_inline_script_is_refused() {
+        let source = " ".repeat(MAX_SCRIPT_SOURCE_BYTES + 1);
+        match VerdictScript::from_source(&source) {
+            Err(ScriptError::SourceTooLarge { max_bytes }) => {
+                assert_eq!(max_bytes, MAX_SCRIPT_SOURCE_BYTES)
+            }
+            other => panic!("expected SourceTooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_oversized_file_is_refused_before_utf8_decoding() {
+        let dir =
+            std::env::temp_dir().join(format!("bw-verdict-source-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("oversized.rhai");
+        let mut source = vec![b' '; MAX_SCRIPT_SOURCE_BYTES + 1];
+        source[MAX_SCRIPT_SOURCE_BYTES] = 0xff;
+        std::fs::write(&file, source).unwrap();
+
+        match VerdictScript::from_path(&file) {
+            Err(ScriptError::SourceTooLarge { max_bytes }) => {
+                assert_eq!(max_bytes, MAX_SCRIPT_SOURCE_BYTES)
+            }
+            other => panic!("expected SourceTooLarge, got {other:?}"),
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -90,11 +90,11 @@ Accounts of both providers can sit in one file:
 | `states` | State name to glyph: `question`, `octagon`, `triangle`, `check`, `check-outline`, `arrows`, `slash`, `hourglass`, or another state's name [`{}`]. |
 
 **`[verdict]`**: `script`, a path to a [Rhai](https://rhai.rs) script (`~` expanded), or
-`script_source`, an inline script that takes precedence. The script receives each
-pipeline's view as `pipeline` and returns an icon-state name, replacing the built-in rules
-for every watch. Sandboxed: `import` cannot load files, `eval` is disabled, and operations
-and call depth are capped. A script that errors or returns an unknown name yields
-`unknown` and an error line, never a confident wrong colour.
+`script_source`, an inline script that takes precedence. Script source is limited to 256
+KiB. The script receives each pipeline's view as `pipeline` and returns an icon-state name,
+replacing the built-in rules for every watch. Sandboxed: `import` cannot load files, `eval`
+is disabled, and operations and call depth are capped. A script that errors or returns an
+unknown name yields `unknown` and an error line, never a confident wrong colour.
 
 **`[ui]`**:
 

@@ -219,9 +219,10 @@ policy allows scripts from the app itself only.
 ### The Rhai verdict sandbox
 
 `[verdict].script` runs user-supplied [Rhai](https://rhai.rs). The module resolver is
-disabled so `import` cannot read a file, `eval` is disabled, and operations, call depth,
-expression depth, string, array and map sizes are capped. The script receives the
-pipeline view (no token, no HTTP client) and returns a state name.
+disabled so `import` cannot read a file, `eval` is disabled, source is capped at 256 KiB
+before decoding or compilation, and operations, call depth, expression depth, string,
+array and map sizes are capped. The script receives the pipeline view (no token, no HTTP
+client) and returns a state name.
 
 ### Fixtures carry no personal data
 

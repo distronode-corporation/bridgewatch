@@ -32,6 +32,7 @@
 //! # let _ = script;
 //! ```
 
+use std::io::Read;
 use std::path::Path;
 
 use super::PipelineView;
@@ -46,6 +47,13 @@ pub const MAX_OPERATIONS: u64 = 250_000;
 /// The maximum call depth a verdict script may reach.
 pub const MAX_CALL_LEVELS: usize = 16;
 
+/// The maximum size of a verdict script's UTF-8 source.
+///
+/// The byte limit is checked before Rhai sees inline source and before a file's
+/// bytes are decoded, so source loading and compilation both have a fixed
+/// resource ceiling.
+pub const MAX_SCRIPT_SOURCE_BYTES: usize = 256 * 1024;
+
 /// Why a verdict script did not produce a state.
 #[derive(Debug, thiserror::Error)]
 pub enum ScriptError {
@@ -57,6 +65,12 @@ pub enum ScriptError {
         /// The underlying error.
         #[source]
         source: std::io::Error,
+    },
+    /// The script source exceeds the compilation limit.
+    #[error("verdict script source exceeds the {max_bytes}-byte limit")]
+    SourceTooLarge {
+        /// The largest source accepted for compilation.
+        max_bytes: usize,
     },
     /// The script does not compile.
     #[error("verdict script does not compile: {0}")]
@@ -84,6 +98,11 @@ pub struct VerdictScript {
 impl VerdictScript {
     /// Compile a script from source.
     pub fn from_source(source: &str) -> Result<Self, ScriptError> {
+        if source.len() > MAX_SCRIPT_SOURCE_BYTES {
+            return Err(ScriptError::SourceTooLarge {
+                max_bytes: MAX_SCRIPT_SOURCE_BYTES,
+            });
+        }
         let engine = sandboxed_engine();
         let ast = engine
             .compile(source)
@@ -94,11 +113,27 @@ impl VerdictScript {
     /// Compile a script from a file. A leading `~` is expanded.
     pub fn from_path(path: &Path) -> Result<Self, ScriptError> {
         let path = crate::config::expand_tilde(path);
-        let source = std::fs::read_to_string(&path).map_err(|source| ScriptError::Io {
+        let file = std::fs::File::open(&path).map_err(|source| ScriptError::Io {
             path: path.display().to_string(),
             source,
         })?;
-        Self::from_source(&source)
+        let mut source = Vec::new();
+        file.take((MAX_SCRIPT_SOURCE_BYTES + 1) as u64)
+            .read_to_end(&mut source)
+            .map_err(|source| ScriptError::Io {
+                path: path.display().to_string(),
+                source,
+            })?;
+        if source.len() > MAX_SCRIPT_SOURCE_BYTES {
+            return Err(ScriptError::SourceTooLarge {
+                max_bytes: MAX_SCRIPT_SOURCE_BYTES,
+            });
+        }
+        let source = std::str::from_utf8(&source).map_err(|source| ScriptError::Io {
+            path: path.display().to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+        })?;
+        Self::from_source(source)
     }
 
     /// Run the script over one pipeline.

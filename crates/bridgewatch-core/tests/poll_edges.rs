@@ -18,6 +18,7 @@ use bridgewatch_core::client::{CiClient, ClientError, RequestRing, ScriptTranspo
 use bridgewatch_core::config::Config;
 use bridgewatch_core::poll::{CommitLookup, Poller};
 use bridgewatch_core::token::Secret;
+use bridgewatch_core::verdict::script::MAX_SCRIPT_SOURCE_BYTES;
 
 /// A path in the temp dir, unique to one call, removed when dropped.
 struct TempPath(PathBuf);
@@ -100,7 +101,7 @@ fn bridge(name: &str, child: u64) -> String {
 }
 
 #[test]
-fn a_verdict_script_that_does_not_compile_or_cannot_be_read_is_a_config_error() {
+fn an_invalid_or_oversized_verdict_script_is_a_config_error() {
     let mut config = config(ONE);
     config.verdict.script_source = Some("let x = ;".into());
     let error = Poller::with_clients(&config, BTreeMap::new(), RequestRing::new(1))
@@ -122,6 +123,18 @@ fn a_verdict_script_that_does_not_compile_or_cannot_be_read_is_a_config_error() 
         error
             .to_string()
             .contains("cannot read verdict script /nonexistent/bridgewatch/verdict.rhai"),
+        "{error}"
+    );
+
+    config.verdict.script = None;
+    config.verdict.script_source = Some(" ".repeat(MAX_SCRIPT_SOURCE_BYTES + 1));
+    let error = Poller::with_clients(&config, BTreeMap::new(), RequestRing::new(1))
+        .err()
+        .expect("an oversized script is refused");
+    assert!(
+        error.to_string().contains(&format!(
+            "verdict script source exceeds the {MAX_SCRIPT_SOURCE_BYTES}-byte limit"
+        )),
         "{error}"
     );
 }

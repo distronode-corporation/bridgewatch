@@ -1260,10 +1260,10 @@ fn default_icon_theme() -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct VerdictConfig {
-    /// Path to a `.rhai` script. `~` is expanded.
+    /// Path to a `.rhai` script of at most 256 KiB. `~` is expanded.
     pub script: Option<String>,
-    /// Inline script, which takes precedence over `script`. Mostly for tests
-    /// and for the GUI's script editor preview.
+    /// Inline script of at most 256 KiB, which takes precedence over `script`.
+    /// Mostly for tests and for the GUI's script editor preview.
     pub script_source: Option<String>,
 }
 
