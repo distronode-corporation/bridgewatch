@@ -301,6 +301,29 @@ async fn a_redirect_to_anything_but_https_or_to_nowhere_is_refused_and_not_follo
     }
 }
 
+#[test]
+fn a_redirect_to_a_literal_private_or_non_routable_address_is_refused() {
+    for location in [
+        "https://127.0.0.1/log.txt",
+        "https://127.1/log.txt",
+        "https://0177.0.0.1/log.txt",
+        "https://0x7f000001/log.txt",
+        "https://2130706433/log.txt",
+        "https://10.0.0.1/log.txt",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/log.txt",
+        "https://[::ffff:127.0.0.1]/log.txt",
+        "https://[fc00::1]/log.txt",
+    ] {
+        let error = joblog::follow(Some(location), 4096, false, "/jobs/42/logs")
+            .expect_err(location);
+        assert!(
+            matches!(error, ClientError::Unsupported { .. }),
+            "{location}: {error:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_signed_url_that_refuses_is_not_read_as_the_accounts_token() {
     let t = Arc::new(ScriptTransport::new());

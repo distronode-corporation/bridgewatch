@@ -24,8 +24,9 @@
 //! ⛔ **The transport refuses redirects, and that stays true.** A redirect
 //! followed by the HTTP client would carry the credential header to whatever
 //! host it names. So a log gets exactly ONE follow, made here by hand
-//! ([`follow`]): the `Location` must be `https`, and the second request is
-//! built with no credential header at all and marked
+//! ([`follow`]): the `Location` must be `https` and resolve only to public
+//! addresses, and the second request is built with no credential header and
+//! marked
 //! [`HttpRequest::anonymous`], which is what stops
 //! [`crate::oauth::OAuthTransport`] from adding the sign-in to it. The signed
 //! URL is its own authorisation; the account's token has no business there.
@@ -56,7 +57,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use super::ClientError;
-use super::http::HttpRequest;
+use super::http::{HttpRequest, is_public_address};
 use crate::config::Provider;
 
 /// How many lines of a log are kept.
@@ -802,12 +803,13 @@ fn palette(n: u8) -> String {
 /// The one explicit follow a log gets: the request for the `Location` a
 /// provider's log endpoint redirected to.
 ///
-/// ⛔ Refused unless the location is an absolute `https` URL with a host and
-/// no user information. The request carries NO credential header and is
-/// marked [`HttpRequest::anonymous`]; see the module documentation. `range`
-/// asks for the tail with `Range: bytes=-N` (GitLab's CDN honours it,
-/// GitHub's blob store ignores it), and the transport keeps only the tail
-/// either way.
+/// ⛔ Refused unless the location is an absolute `https` URL with a host,
+/// no user information, and no literal private or non-routable address. The
+/// production transport resolves hostnames through its pinned public-address
+/// resolver. The request carries NO credential header and is marked
+/// [`HttpRequest::anonymous`]; see the module documentation. `range` asks for
+/// the tail with `Range: bytes=-N` (GitLab's CDN honours it, GitHub's blob
+/// store ignores it), and the transport keeps only the tail either way.
 pub fn follow(
     location: Option<&str>,
     tail_bytes: usize,
@@ -817,7 +819,7 @@ pub fn follow(
     let refuse = |why: &str| ClientError::Unsupported {
         message: format!(
             "{from} redirected the log to {why}; bridgewatch follows a log's redirect only to \
-             an https URL"
+             a public https URL"
         ),
     };
     let location = location
@@ -841,6 +843,19 @@ pub fn follow(
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return Err(refuse("a URL with no host, or with a user name in it"));
+    }
+    let parsed = reqwest::Url::parse(location)
+        .map_err(|_| refuse("a location that is not a URL"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| refuse("a URL with no host"))?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| !is_public_address(address))
+    {
+        return Err(refuse("a private or non-routable address"));
     }
     let mut headers = Vec::new();
     if range {

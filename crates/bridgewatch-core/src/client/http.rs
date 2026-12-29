@@ -16,6 +16,7 @@
 //! header value, which is the one route a credential had into a log line.
 
 use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -67,7 +68,8 @@ pub struct HttpRequest {
     /// [`crate::oauth::OAuthTransport`] would otherwise put the account's
     /// bearer token on it like on every other request. The client builds it
     /// with no credential header; this flag is what stops a layer below from
-    /// adding one.
+    /// adding one, and makes [`ReqwestTransport`] use its pinned public-address
+    /// resolver rather than the ordinary account client.
     pub anonymous: bool,
     /// Keep only the last this-many bytes of the body, however long it is.
     ///
@@ -694,6 +696,102 @@ impl Conn {
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    /// The anonymous second leg of a job log. It resolves directly through
+    /// [`PublicDns`], so a proxy or a second DNS lookup cannot turn a provider's
+    /// redirect into a request to a private network.
+    public_client: reqwest::Client,
+}
+
+/// DNS for provider-selected job-log storage URLs.
+///
+/// The addresses returned here are the ones reqwest connects to: checking at
+/// this resolver boundary both rejects private answers and pins the accepted
+/// answer against DNS rebinding between validation and connection.
+#[derive(Debug)]
+struct PublicDns;
+
+impl reqwest::dns::Resolve for PublicDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addresses = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(|addresses| addresses.collect::<Vec<_>>())
+            })
+            .await
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(error)
+            })??;
+            let addresses = public_addresses(addresses)?;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Refuse the whole DNS answer when any result is not globally routable.
+/// Picking only the public results would make the decision depend on address
+/// order and would hide a split-horizon or rebinding answer.
+fn public_addresses(addresses: Vec<SocketAddr>) -> std::io::Result<Vec<SocketAddr>> {
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !is_public_address(address.ip()))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "job-log redirect resolved to a private or non-routable address",
+        ));
+    }
+    Ok(addresses)
+}
+
+/// Whether an address is in the currently allocated public unicast space.
+///
+/// Written out instead of relying on the platform resolver's idea of a local
+/// address: loopback, private, link-local, shared, benchmarking,
+/// documentation, multicast and reserved ranges must all be refused.
+pub(super) fn is_public_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => is_public_v4(address),
+        IpAddr::V6(address) => is_public_v6(address),
+    }
+}
+
+fn is_public_v4(address: Ipv4Addr) -> bool {
+    let [a, b, c, _] = address.octets();
+    !(a == 0
+        || a == 10
+        || a == 127
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224)
+}
+
+fn is_public_v6(address: Ipv6Addr) -> bool {
+    let segments = address.segments();
+    // Current global unicast space is 2000::/3. Exclude special-purpose
+    // allocations within it: 2001::/23, documentation, 6to4, and 3fff::/20.
+    (0x2000..=0x3fff).contains(&segments[0])
+        && !(segments[0] == 0x2001 && segments[1] < 0x0200)
+        && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+        && segments[0] != 0x2002
+        && !(segments[0] == 0x3fff && segments[1] < 0x1000)
+}
+
+fn client_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("bridgewatch/", env!("CARGO_PKG_VERSION")))
 }
 
 impl ReqwestTransport {
@@ -710,27 +808,42 @@ impl ReqwestTransport {
     /// error names the status, and [`super::ClientError::Redirect`] says what to
     /// do about it.
     pub fn new(timeout: std::time::Duration) -> Result<Self, ClientError> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("bridgewatch/", env!("CARGO_PKG_VERSION")))
+        let client = client_builder(timeout)
             .build()
             .map_err(|e| ClientError::Transport(describe(&e)))?;
-        Ok(Self { client })
+        // A proxy resolves CONNECT destinations itself, outside PublicDns.
+        // The provider-selected leg therefore connects directly so the
+        // checked, pinned addresses are the addresses actually used.
+        let public_client = client_builder(timeout)
+            .no_proxy()
+            .dns_resolver(Arc::new(PublicDns))
+            .build()
+            .map_err(|e| ClientError::Transport(describe(&e)))?;
+        Ok(Self {
+            client,
+            public_client,
+        })
     }
 }
 
 #[async_trait::async_trait]
 impl Transport for ReqwestTransport {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ClientError> {
+        // `anonymous` is set only by joblog::follow. Keep ordinary account and
+        // OAuth traffic on the configured client; provider-selected storage
+        // URLs must pass the public-address resolver above.
+        let client = if request.anonymous {
+            &self.public_client
+        } else {
+            &self.client
+        };
         // The OAuth endpoints post a form and the job actions post nothing;
         // everything else is a GET exactly as before.
         let mut builder = match request.method {
-            "POST" => self
-                .client
+            "POST" => client
                 .post(&request.url)
                 .body(request.body.clone().unwrap_or_default()),
-            _ => self.client.get(&request.url),
+            _ => client.get(&request.url),
         };
         for (name, value) in &request.headers {
             builder = builder.header(name.as_str(), value.as_str());
@@ -914,5 +1027,74 @@ fn strip_url(message: &str) -> String {
     match message.find(" for url (") {
         Some(i) => message[..i].to_string(),
         None => message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod redirect_address_tests {
+    use super::{is_public_address, public_addresses};
+    use std::net::{IpAddr, SocketAddr};
+
+    fn ip(value: &str) -> IpAddr {
+        value.parse().unwrap()
+    }
+
+    #[test]
+    fn private_reserved_and_mapped_addresses_are_not_public_redirect_targets() {
+        for address in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.88.99.1",
+            "192.168.0.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::7f00:1",
+            "100::1",
+            "2001::1",
+            "2001:db8::1",
+            "2002::1",
+            "3fff::1",
+            "fc00::1",
+            "fe80::1",
+            "ff00::1",
+        ] {
+            assert!(!is_public_address(ip(address)), "accepted {address}");
+        }
+    }
+
+    #[test]
+    fn public_unicast_addresses_and_only_wholly_public_answers_are_allowed() {
+        for address in [
+            "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "192.0.1.1",
+            "223.255.255.254",
+            "2001:200::1",
+            "2606:4700:4700::1111",
+        ] {
+            assert!(is_public_address(ip(address)), "refused {address}");
+        }
+
+        let public = SocketAddr::new(ip("8.8.8.8"), 0);
+        let private = SocketAddr::new(ip("10.0.0.1"), 0);
+        assert!(public_addresses(vec![public]).is_ok());
+        assert!(public_addresses(vec![public, private]).is_err());
+        assert!(public_addresses(Vec::new()).is_err());
     }
 }
