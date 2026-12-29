@@ -217,16 +217,18 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
 /// ⚠ A symlinked file (a dotfiles repository, typically) is resolved first and
 /// the REAL file is replaced; renaming over the link itself would swap it for a
 /// regular file and quietly detach the user's repository. The existing file's
-/// permissions are carried over, so a `0600` file stays `0600`.
+/// permissions are carried over, so a `0600` file stays `0600`. A new file and
+/// its temporary sibling are `0600` from creation, before either holds content.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     write_atomic_with(path, text, |temp, text| std::fs::write(temp, text))
 }
 
 /// [`write_atomic`], with the step that writes the sibling handed in.
 ///
-/// Exists so a test can fail that step part way (some bytes written, then an
-/// error, as a full disk does) and prove the target is untouched and no
-/// sibling is left behind. Everything else is [`write_atomic`]'s own path.
+/// Exists so tests can inspect the already-reserved private sibling or fail the
+/// write part way (some bytes written, then an error, as a full disk does) and
+/// prove the target is untouched and no sibling is left behind. Everything
+/// else is [`write_atomic`]'s own path.
 pub fn write_atomic_with(
     path: &Path,
     text: &str,
@@ -242,11 +244,13 @@ pub fn write_atomic_with(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "bridgewatch".into());
-    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let temp = reserve_private_sibling(dir, &name)?;
 
     let result = (|| {
         write(&temp, text)?;
-        if let Ok(meta) = std::fs::metadata(&target) {
+        if let Ok(meta) = std::fs::metadata(&target)
+            && meta.is_file()
+        {
             std::fs::set_permissions(&temp, meta.permissions())?;
         }
         std::fs::rename(&temp, &target)
@@ -255,6 +259,48 @@ pub fn write_atomic_with(
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+#[cfg(unix)]
+fn reserve_private_sibling(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    const ATTEMPTS: usize = 16;
+    for _ in 0..ATTEMPTS {
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce)
+            .map_err(|error| std::io::Error::other(format!("random temporary name: {error}")))?;
+        let temp = dir.join(format!(".{name}.{}.tmp", hex::encode(nonce)));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+        {
+            Ok(file) => {
+                if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(error);
+                }
+                return Ok(temp);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not reserve a unique temporary file",
+    ))
+}
+
+#[cfg(not(unix))]
+fn reserve_private_sibling(_dir: &Path, _name: &str) -> std::io::Result<PathBuf> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "private atomic writes require Unix file permissions",
+    ))
 }
 
 /// Validate a configuration that is already in memory. Used by the tests, by

@@ -1767,6 +1767,34 @@ deploy_markers = ["deploy:origins"]
 // write_atomic
 // ---------------------------------------------------------------------------
 
+/// The sibling is owner-only before the writer sees it, and a first write
+/// carries that mode to the new target rather than accepting the process umask.
+#[cfg(unix)]
+#[test]
+fn an_atomic_first_write_is_private_before_it_holds_content() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("bw-atomic-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("config.toml");
+    let mut mode_before_write = None;
+
+    config::write_atomic_with(&target, "private", |temp, text| {
+        mode_before_write = Some(std::fs::metadata(temp)?.permissions().mode() & 0o777);
+        std::fs::write(temp, text)
+    })
+    .unwrap();
+
+    assert_eq!(mode_before_write, Some(0o600));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "private");
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The one atomic write (config.toml, the notification ledger, the ETA
 /// history): a symlinked file stays a symlink and the real file is replaced,
 /// its mode survives, nothing temporary is left, and a missing directory is
