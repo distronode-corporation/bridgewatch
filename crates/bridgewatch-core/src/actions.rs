@@ -19,7 +19,28 @@
 //! `Display` is built without one.
 
 use crate::client::{CiClient, ClientError, JobActionOutcome, LogTail, LogView};
-use crate::config::{Config, ProjectRef, Provider};
+use crate::config::{Account, Config, ProjectRef, Provider};
+
+/// The normalised web origins an account may open in a browser.
+///
+/// GitLab serves its UI on the configured instance origin. GitHub's API may
+/// live on a distinct `api.` host, so its documented web origin is trusted as
+/// well. Invalid account URLs contribute no origin rather than widening trust.
+pub fn web_origins(account: &Account) -> Vec<String> {
+    let mut roots = vec![account.base_url.clone()];
+    if account.provider == Provider::Github {
+        roots.push(crate::client::github::web_origin(&account.base_url));
+    }
+    let mut origins = Vec::new();
+    for root in roots {
+        if let Some(origin) = crate::oauth::origin_of(&root)
+            && !origins.contains(&origin)
+        {
+            origins.push(origin);
+        }
+    }
+    origins
+}
 
 /// A job, resolved against the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,4 +457,24 @@ pub async fn perform_pipeline(
         ),
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_origins_are_normalised_and_held_to_the_account() {
+        let gitlab = Account::for_instance(Provider::Gitlab, "https://GitLab.example:443/root");
+        assert_eq!(web_origins(&gitlab), ["https://gitlab.example"]);
+
+        let github = Account::for_instance(Provider::Github, "https://api.github.com");
+        assert_eq!(
+            web_origins(&github),
+            ["https://api.github.com", "https://github.com"]
+        );
+
+        let server = Account::for_instance(Provider::Github, "https://ghe.example/api/v3");
+        assert_eq!(web_origins(&server), ["https://ghe.example"]);
+    }
 }

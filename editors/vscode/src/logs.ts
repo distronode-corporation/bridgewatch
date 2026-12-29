@@ -47,6 +47,8 @@ export type LogDeps = {
    * longer lists it (its pipeline scrolled off the watch's rows), so nobody knows.
    */
   live(url: string): boolean | null;
+  /** Open the job page through the extension's account-origin gate. */
+  open(url: string, webOrigins: readonly string[]): Promise<void>;
   /** `bridgewatch.followLogSeconds`, through {@link followSeconds}. */
   seconds(): number;
   timers: Timers;
@@ -65,6 +67,8 @@ type Entry = {
   url: string;
   name: string;
   setting: string;
+  /** Origins captured with the snapshot, notification or wait that opened this log. */
+  webOrigins: readonly string[];
   tail: LogTail;
   mode: Mode;
   /** Failed reads in a row, and the last one's message. */
@@ -179,19 +183,20 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
   }
 
   /** Show a log read once already; follow it when its job is still running. */
-  async open(url: string, name: string, setting: string, tail: LogTail): Promise<void> {
+  async open(url: string, name: string, setting: string, tail: LogTail, webOrigins: readonly string[] = []): Promise<void> {
     const known = this.byUrl.get(url);
     let e = known === undefined ? undefined : this.entries.get(known);
     if (e === undefined) {
       this.next += 1;
       const key = String(this.next);
       const file = name.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "job";
-      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false, reveal: null };
+      e = { key, uri: vscode.Uri.parse(`${LOG_SCHEME}:/${key}/${file}.log`), url, name, setting, webOrigins, tail, mode: "still", failures: 0, error: "", timer: null, reading: false, generation: 0, stick: false, reveal: null };
       this.entries.set(key, e);
       this.byUrl.set(url, key);
     }
     e.tail = tail;
     e.setting = setting;
+    e.webOrigins = webOrigins;
     e.failures = 0;
     e.generation += 1;
     // Only a job the snapshot says runs is followed from the start; one that drops out of the
@@ -293,7 +298,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
     const r = await this.deps.read(e.url, e.setting);
     e.reading = false;
     if (this.entries.get(e.key) !== e) return;
-    if (r.ok) return this.open(e.url, e.name, e.setting, r.tail);
+    if (r.ok) return this.open(e.url, e.name, e.setting, r.tail, e.webOrigins);
     // Asked for by a click, so a failure is said where the click was.
     void vscode.window.showWarningMessage(`Bridgewatch: could not read the log of ${e.name}: ${r.message}`);
     this.schedule(e);
@@ -310,7 +315,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
 
   async openInBrowser(uri?: vscode.Uri): Promise<void> {
     const e = this.byUri(uri);
-    if (e !== undefined) await vscode.env.openExternal(vscode.Uri.parse(e.url));
+    if (e !== undefined) await this.deps.open(e.url, e.webOrigins);
   }
 
   /** Write the text the tab shows to a file the person picks. */

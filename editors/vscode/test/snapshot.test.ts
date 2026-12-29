@@ -86,9 +86,10 @@ describe("snapshot", () => {
     expect([mode(undefined), mode("all"), mode("failures"), mode("newer")]).toEqual(["all", "all", "failures", "all"]);
     expect(() => mode(3)).toThrow("snapshot.watches[0].jobs is not a string");
     const w = (over: Record<string, unknown>) => snapshot({ ...bad({}), watches: [{ id: "w", role: "primary", icon_state: null, rows: [], error: null, ...over }] }).watches[0];
-    expect([w({}).actions, w({}).provider, w({ actions: true }).actions, w({ provider: "github" }).provider]).toEqual([false, "gitlab", true, "github"]);
+    expect([w({}).actions, w({}).provider, w({}).web_origins, w({ actions: true }).actions, w({ provider: "github", web_origins: ["https://github.com"] }).web_origins]).toEqual([false, "gitlab", [], true, ["https://github.com"]]);
     expect(() => w({ actions: "yes" })).toThrow("snapshot.watches[0].actions is not a boolean");
     expect(() => w({ provider: 1 })).toThrow("snapshot.watches[0].provider is not a string");
+    expect(() => w({ web_origins: [1] })).toThrow("snapshot.watches[0].web_origins[0] is not a string");
     const b = (child_id: unknown) => snapshot(bad({ bridges: [{ name: "b", status: "s", verdict: "passed", verdict_jobs: [], jobs: [], child_id }] })).watches[0].rows[0].bridges[0].child_id;
     expect([b(undefined), b(null), b(9)]).toEqual([null, null, 9]);
     expect(() => b("9")).toThrow("bridges[0].child_id is not a whole number");
@@ -143,7 +144,8 @@ describe("snapshot", () => {
 describe("notification, log and wait", () => {
   it("reads a notification", () => {
     const n = notification({ watch: "w", kind: "blocking_failure", pipeline_id: 5, title: "t", body: "b", url: null, key: "k" });
-    expect(n).toEqual({ watch: "w", kind: "blocking_failure", pipeline_id: 5, title: "t", body: "b", url: null });
+    expect(n).toEqual({ watch: "w", kind: "blocking_failure", pipeline_id: 5, title: "t", body: "b", url: null, web_origins: [] });
+    expect(notification({ watch: "w", kind: "finished", pipeline_id: 5, title: "t", body: "b", url: "https://gitlab.example/p", web_origins: ["https://gitlab.example"] }).web_origins).toEqual(["https://gitlab.example"]);
     expect(() => notification({ watch: "w" })).toThrow("notify.kind is not a string");
   });
 
@@ -176,7 +178,8 @@ describe("notification, log and wait", () => {
     expect([r.watch, r.sha, r.state, r.exit, r.timed_out, r.reason]).toEqual(["main-push", "ca41ab28", "deployed_with_failure", 2, false, null]);
     expect(r.pipeline?.sha7).toBe("ca41ab2");
     const none = waitResult({ watch: "w", sha: "1234567", state: null, exit: 4, timed_out: false, reason: "no pipeline for 1234567 after 10m", pipeline: null });
-    expect([none.state, none.pipeline]).toEqual([null, null]);
+    expect([none.state, none.pipeline, none.web_origins]).toEqual([null, null, []]);
+    expect(waitResult({ watch: "w", sha: "1234567", exit: 0, timed_out: false, web_origins: ["https://github.com"] }).web_origins).toEqual(["https://github.com"]);
     const absent = waitResult({ watch: "w", sha: "1234567", exit: 124, timed_out: true });
     expect([absent.state, absent.pipeline, absent.reason]).toEqual([null, null, null]);
     expect(() => pipeline("x", "p")).toThrow("p is not an object");

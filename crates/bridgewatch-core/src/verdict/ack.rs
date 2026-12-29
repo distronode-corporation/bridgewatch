@@ -164,6 +164,7 @@ mod tests {
             jobs: Default::default(),
             provider: Default::default(),
             actions: false,
+            web_origins: Vec::new(),
         }
     }
 

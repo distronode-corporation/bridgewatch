@@ -109,6 +109,7 @@ mod tests {
                 title: format!("web #{i}: deployed"),
                 body: String::new(),
                 url: None,
+                web_origins: Vec::new(),
                 key: format!("{i}|deployed|"),
             })
             .collect()

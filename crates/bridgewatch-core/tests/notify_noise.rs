@@ -44,6 +44,7 @@ fn view(watch: &Watch, rows: Vec<PipelineView>) -> WatchView {
         jobs: Default::default(),
         provider: Default::default(),
         actions: false,
+        web_origins: Vec::new(),
     }
 }
 
@@ -529,6 +530,7 @@ fn the_failing_set_round_trips_through_the_ledger_file() {
 // ---------------------------------------------------------------------------
 
 fn note(watch: &str, n: u64, url: Option<&str>) -> Notification {
+    let web_origins = url.map(|_| vec!["https://x".into()]).unwrap_or_default();
     Notification {
         watch: watch.into(),
         kind: NotifyKind::Deployed,
@@ -536,6 +538,7 @@ fn note(watch: &str, n: u64, url: Option<&str>) -> Notification {
         title: format!("{watch} #{n}: deployed"),
         body: "all green".into(),
         url: url.map(str::to_string),
+        web_origins,
         key: format!("{n}|deployed|"),
     }
 }
@@ -574,6 +577,7 @@ fn more_than_three_in_one_poll_are_folded_into_one() {
         "every one pointed there"
     );
     assert_eq!(n.watch, "", "more than one watch");
+    assert_eq!(n.web_origins, ["https://x"], "every link has the same trusted origin");
 }
 
 #[test]
@@ -588,6 +592,15 @@ fn a_folded_burst_links_nowhere_when_its_parts_disagree() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].url, None);
     assert_eq!(out[0].watch, "web");
+}
+
+#[test]
+fn a_folded_burst_trusts_no_origin_when_its_parts_disagree() {
+    let mut four: Vec<_> = (1..=4).map(|n| note("web", n, Some("https://x/1"))).collect();
+    four[3].web_origins = vec!["https://other.example".into()];
+    let out = batch(four);
+    assert_eq!(out[0].url.as_deref(), Some("https://x/1"));
+    assert!(out[0].web_origins.is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +636,16 @@ fn each_click_target_lands_where_it_says() {
         click_url(ClickTarget::MarkerJob, &r).as_deref(),
         Some("https://gitlab.example/p/-/jobs/1")
     );
+}
+
+#[test]
+fn a_notification_carries_only_its_views_trusted_origins() {
+    let w = watch();
+    let mut ledger = baselined(&w);
+    let mut v = view(&w, vec![row(8, "failed", "absent", true, &["lint"])]);
+    v.web_origins = vec!["https://gitlab.example".into()];
+    let out = notifications_for(&w, &v, &mut ledger);
+    assert_eq!(out[0].web_origins, ["https://gitlab.example"]);
 }
 
 #[test]

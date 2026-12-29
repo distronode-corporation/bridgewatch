@@ -80,6 +80,10 @@ pub struct Notification {
     /// Where a click should go. `None` when `click = "none"`, or when nothing
     /// suitable had a URL.
     pub url: Option<String>,
+    /// Account-derived origins allowed for [`Self::url`]. Provider responses
+    /// never populate this trust decision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_origins: Vec<String>,
     /// The dedupe key that was recorded for this notification.
     pub key: String,
 }
@@ -679,6 +683,9 @@ pub fn notifications_for(
     if baselining {
         ledger.baseline(&watch.id);
     }
+    for notification in &mut out {
+        notification.web_origins.clone_from(&view.web_origins);
+    }
     out
 }
 
@@ -820,6 +827,7 @@ fn render(
         title,
         body,
         url: click_url(watch.notify.click, row),
+        web_origins: Vec::new(),
         key,
     })
 }
@@ -906,6 +914,12 @@ pub fn batch(notifications: Vec<Notification>) -> Vec<Notification> {
         .all(|n| n.url == first_url)
         .then_some(first_url)
         .flatten();
+    let first_origins = notifications[0].web_origins.clone();
+    let web_origins = notifications
+        .iter()
+        .all(|n| n.web_origins == first_origins)
+        .then_some(first_origins)
+        .unwrap_or_default();
     let mut watches: Vec<&str> = notifications.iter().map(|n| n.watch.as_str()).collect();
     watches.sort_unstable();
     watches.dedup();
@@ -921,6 +935,7 @@ pub fn batch(notifications: Vec<Notification>) -> Vec<Notification> {
         title: format!("bridgewatch: {count} updates"),
         body: lines.join("\n"),
         url,
+        web_origins,
         key: String::new(),
     }]
 }
@@ -1087,6 +1102,7 @@ pub fn token_notifications(
             title,
             body: h.message.clone(),
             url: None,
+            web_origins: Vec::new(),
             key,
         });
     }

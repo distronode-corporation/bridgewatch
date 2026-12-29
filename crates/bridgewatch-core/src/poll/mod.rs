@@ -78,6 +78,8 @@ struct WatchState {
     /// The watch's account's `actions`, carried into every view so the
     /// popover offers Retry and Play only where they can be sent.
     actions: bool,
+    /// Account-derived origins a shell may open, never provider-derived URLs.
+    web_origins: Vec<String>,
     last_bridges: HashMap<u64, Vec<Bridge>>,
     /// What to add to a "not found" on this watch's list request, when its
     /// account signs in through a GitHub App (see `oauth::not_found_hint`).
@@ -202,6 +204,11 @@ impl Poller {
                     .accounts
                     .get(&watch.account)
                     .is_some_and(|a| a.actions),
+                web_origins: config
+                    .accounts
+                    .get(&watch.account)
+                    .map(crate::actions::web_origins)
+                    .unwrap_or_default(),
                 not_found_hint: config.accounts.get(&watch.account).and_then(|a| {
                     crate::oauth::not_found_hint(a, &crate::oauth::BuiltinClients::shipped())
                 }),
@@ -698,6 +705,7 @@ impl Poller {
                         jobs: state.jobs_mode,
                         provider: state.provider,
                         actions: state.actions,
+                        web_origins: state.web_origins.clone(),
                     });
                 }
                 Turn::SitOut => {
@@ -741,12 +749,13 @@ impl Poller {
                         errors.push(format!("{}: {e}", state.watch.id));
                     }
                     log_transition(&state.watch.id, state.last_view.as_ref(), &view);
-                    notifications.extend(notifications_for(
+                    let news = notifications_for(
                         &state.watch,
                         &state.screen_key,
                         &view,
                         &mut self.ledger,
-                    ));
+                    );
+                    notifications.extend(news);
                     state.last_view = Some(view.clone());
                     views.push(view);
                 }
@@ -1113,6 +1122,7 @@ async fn poll_watch(
                     jobs: state.jobs_mode,
                     provider: state.provider,
                     actions: state.actions,
+                    web_origins: state.web_origins.clone(),
                 },
             };
             return (view, Some(e), sent);
@@ -1217,6 +1227,7 @@ async fn poll_watch(
             jobs: state.jobs_mode,
             provider: state.provider,
             actions: state.actions,
+            web_origins: state.web_origins.clone(),
         },
         None,
         true,

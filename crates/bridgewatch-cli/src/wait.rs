@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
+use bridgewatch_core::actions;
 use bridgewatch_core::client::ClientError;
 use bridgewatch_core::config::Config;
 use bridgewatch_core::poll::{CommitLookup, Poller, Tick};
@@ -224,6 +225,7 @@ fn report(
         // Why there is no verdict: skipped, no pipeline, a refused request.
         "reason": reason,
         "pipeline": row,
+        "web_origins": plan.web_origins,
     });
     // Only on a watch that has one, as in a snapshot.
     if let Some(name) = &plan.name {
@@ -256,6 +258,8 @@ struct Plan {
     name: Option<String>,
     /// The watch's account, named in a refusal.
     account: String,
+    /// Account-derived browser origins carried with a JSON answer.
+    web_origins: Vec<String>,
     sha: String,
     timeout: Option<Duration>,
     grace: Duration,
@@ -345,12 +349,18 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
     let only = config.watches.first();
     let account = only.map(|w| w.account.clone()).unwrap_or_default();
     let name = only.and_then(|w| w.display_name()).map(str::to_string);
+    let web_origins = config
+        .accounts
+        .get(&account)
+        .map(actions::web_origins)
+        .unwrap_or_default();
 
     let mut poller = build_poller(&config, args.fixture.as_ref())?;
     let plan = Plan {
         watch,
         name,
         account,
+        web_origins,
         sha,
         timeout: args.timeout,
         grace: args.no_pipeline_grace,
@@ -620,6 +630,7 @@ show = { settled = 1 }
             watch: "main-push".into(),
             name: None,
             account: "gitlab".into(),
+            web_origins: vec!["https://gitlab.com".into()],
             sha: A.into(),
             // An hour, so a wait that never answers fails as `TimedOut`
             // rather than hanging the test run.

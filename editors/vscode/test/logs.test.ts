@@ -17,10 +17,20 @@ const tail = (lines: string[], truncated = false, extra: Partial<LogTail> = {}):
 /** A LogDocuments with a job that is live while `state.live` says so, and reads a test answers by hand. */
 function rig(seconds = 5) {
   const t = manualTimers();
-  const state = { live: true as boolean | null, seconds, reads: [] as { url: string; setting: string; answer(r: LogRead): void }[] };
+  const state = {
+    live: true as boolean | null,
+    seconds,
+    reads: [] as { url: string; setting: string; answer(r: LogRead): void }[],
+    opens: [] as { url: string; webOrigins: readonly string[] }[],
+  };
   const docs = new LogDocuments({
     read: (url, setting) => new Promise<LogRead>((answer) => void state.reads.push({ url, setting, answer })),
     live: () => state.live,
+    open: (url, webOrigins) => {
+      state.opens.push({ url, webOrigins });
+      fake.state.opened.push(url);
+      return Promise.resolve();
+    },
     seconds: () => state.seconds,
     timers: t.timers,
   });
@@ -407,12 +417,13 @@ describe("LogDocuments", () => {
     it("scrolls to the bottom, opens the job and saves the text shown, each only for a log it holds", async () => {
       const r = rig();
       r.state.live = false;
-      await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]));
+      await r.docs.open(URL1, "test:unit", "", tail(["a", "b"]), ["https://gitlab.example"]);
       const run = (id: string, ...args: unknown[]) => fake.state.commands.get(id)!(...args);
       await run("bridgewatch.scrollLogToBottom", r.uri);
       expect(fake.editor(r.uri)!.reveals).toEqual([new Range(4, 0, 4, 0)]);
       await run("bridgewatch.openLogInBrowser", r.uri);
       expect(fake.state.opened).toEqual([URL1]);
+      expect(r.state.opens).toEqual([{ url: URL1, webOrigins: ["https://gitlab.example"] }]);
       await run("bridgewatch.saveLogAs", r.uri);
       expect([fake.state.saveDialogs, fake.state.written]).toEqual([[{ saveLabel: "Save Log", filters: { Log: ["log", "txt"] } }], []]);
       fake.state.saveAnswer = Uri.file("/home/u/test-unit.log");

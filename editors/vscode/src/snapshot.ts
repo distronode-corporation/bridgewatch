@@ -100,6 +100,8 @@ export type WatchView = {
   provider: string;
   /** The account has `actions = true`, so retry and play may be offered (omitted when false). The CLI refuses a write regardless. */
   actions: boolean;
+  /** Normalised browser origins derived from the watch's configured account, never from provider JSON. */
+  web_origins: string[];
 };
 
 /** `JobsMode` in the core. Every job is in the rows either way; this says which to draw. */
@@ -120,6 +122,8 @@ export type Notification = {
   title: string;
   body: string;
   url: string | null;
+  /** Normalised browser origins derived from the notification's account. */
+  web_origins: string[];
 };
 
 /** A named run of lines of a log (`LogSection`): a GitLab section or a GitHub group, `end` included. */
@@ -149,6 +153,8 @@ export type WaitResult = {
   timed_out: boolean;
   reason: string | null;
   pipeline: PipelineView | null;
+  /** Normalised browser origins derived from the selected watch's account. */
+  web_origins: string[];
 };
 
 /** One problem of `config validate --json`; `line` and `column` are 1-based, null when it has no place in the file. */
@@ -326,6 +332,7 @@ function watch(v: unknown, what: string): WatchView {
     jobs: jobsMode(o, what),
     provider: o.provider === undefined ? "gitlab" : string(o, "provider", what),
     actions: o.actions === undefined ? false : bool(o, "actions", what),
+    web_origins: defaultList(o, "web_origins", what, str),
   };
 }
 
@@ -349,6 +356,7 @@ export function notification(v: unknown): Notification {
     title: string(o, "title", "notify"),
     body: string(o, "body", "notify"),
     url: optString(o, "url", "notify"),
+    web_origins: defaultList(o, "web_origins", "notify", str),
   };
 }
 
@@ -417,6 +425,7 @@ export function waitResult(v: unknown): WaitResult {
     timed_out: bool(o, "timed_out", "wait"),
     reason: optString(o, "reason", "wait"),
     pipeline: o.pipeline === null || o.pipeline === undefined ? null : pipeline(o.pipeline, "wait.pipeline"),
+    web_origins: defaultList(o, "web_origins", "wait", str),
   };
 }
 

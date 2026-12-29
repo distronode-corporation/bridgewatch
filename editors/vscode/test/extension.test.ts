@@ -22,6 +22,7 @@ import {
   TICK_MS,
   WINDOWS_MESSAGE,
   activate,
+  authorizedWebUrl,
   deactivate,
   describeWait,
   diagnostic,
@@ -57,6 +58,7 @@ function failedSnapshot(extra: Record<string, unknown>[] = []): Record<string, u
         id: "main-push",
         role: "primary",
         icon_state: "failed",
+        web_origins: ["https://gitlab.example"],
         rows: [
           row({
             id: 42,
@@ -84,7 +86,7 @@ function failedSnapshot(extra: Record<string, unknown>[] = []): Record<string, u
 
 const notifyLine = (over: Record<string, unknown> = {}): string =>
   JSON.stringify({
-    notify: { watch: "main-push", kind: "blocking_failure", pipeline_id: 42, title: "main-push abcdef0 failed", body: "failed\ntest:unit: exit 1", url: "https://gitlab.example/p/-/pipelines/42", key: "k", ...over },
+    notify: { watch: "main-push", kind: "blocking_failure", pipeline_id: 42, title: "main-push abcdef0 failed", body: "failed\ntest:unit: exit 1", url: "https://gitlab.example/p/-/pipelines/42", web_origins: ["https://gitlab.example"], key: "k", ...over },
   });
 
 let rig: Rig;
@@ -709,7 +711,7 @@ describe("every kind of notification, and a pause", () => {
   });
 
   it("words a notification by its title and the first line of its body", () => {
-    const n = { watch: "w", kind: "deployed", pipeline_id: 1, title: "T", url: null };
+    const n = { watch: "w", kind: "deployed", pipeline_id: 1, title: "T", url: null, web_origins: [] };
     expect([notifyText({ ...n, body: "" }), notifyText({ ...n, body: " \n x \n y" })]).toEqual(["T", "T: x"]);
   });
 });
@@ -1308,6 +1310,7 @@ describe("Open Log and Open in Browser", () => {
     expanded: false,
     url: null,
     jobUrl: null,
+    webOrigins: ["https://gitlab.example"],
     job: null,
     pipeline: null,
     contextValue: "job",
@@ -1374,11 +1377,18 @@ describe("Open Log and Open in Browser", () => {
     expect(logs.map((c) => c.slice(0, 2))).toEqual([["--config", "/home/u/a.toml"], ["--config", "/home/u/b.toml"]]);
   });
 
-  it("opens only web pages", async () => {
+  it("opens only pages on the account origin", async () => {
     await start({ watch: { hang: true } });
     await until(() => rig.calls().length === 1, 5000, "the watch");
     const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
     await open(node({ url: "https://gitlab.example/p" }));
+    await open(node({ url: "https://evil.example/phish" }));
+    await open(node({ url: "https://gitlab.example.evil/p" }));
+    await open(node({ url: "https://gitlab.example:444/p" }));
+    await open(node({ url: "https://user@gitlab.example/p" }));
+    await open(node({ url: "http://gitlab.example/p" }));
+    await open(node({ url: "https://127.0.0.1/p" }));
+    await open(node({ url: "https://10.0.0.1/p" }));
     await open(node({ url: "file:///etc/passwd" }));
     await open(node({ url: null }));
     await open(undefined);
@@ -1578,7 +1588,7 @@ describe("Open Log and Open in Browser", () => {
 
 describe("Wait for This Commit", () => {
   const folder = (path: string, index = 0) => ({ uri: Uri.file(path), name: path.split("/").pop() as string, index });
-  const waitJson = (over: Record<string, unknown> = {}) => JSON.stringify({ watch: "main-push", sha: SHA, state: "deployed", exit: 0, timed_out: false, reason: null, pipeline: row({ sha: SHA, sha7: SHA.slice(0, 7) }), ...over });
+  const waitJson = (over: Record<string, unknown> = {}) => JSON.stringify({ watch: "main-push", sha: SHA, state: "deployed", exit: 0, timed_out: false, reason: null, pipeline: row({ sha: SHA, sha7: SHA.slice(0, 7) }), web_origins: ["https://gitlab.example"], ...over });
 
   async function waitFor(scenario: Record<string, unknown>, setup: () => void = () => undefined, over: Partial<Deps> = {}): Promise<void> {
     fake.state.folders = [folder("/work/app")];
@@ -2021,13 +2031,36 @@ describe("pure helpers", () => {
     expect(isWebUrl("javascript:alert(1)")).toBe(false);
   });
 
+  it("authorizes only the configured normalized origin", () => {
+    const gitlab = ["https://GitLab.example:443/root"];
+    expect(authorizedWebUrl("https://gitlab.example/p?q=1#job", gitlab)).toBe("https://gitlab.example/p?q=1#job");
+    expect(authorizedWebUrl("https://gitlab.example:443/p", gitlab)).toBe("https://gitlab.example/p");
+    expect(authorizedWebUrl("http://gitlab.internal/p", ["http://gitlab.internal:80"])).toBe("http://gitlab.internal/p");
+    expect(authorizedWebUrl("https://gitlab.internal:8443/p", ["https://gitlab.internal:8443"])).toBe("https://gitlab.internal:8443/p");
+    expect(authorizedWebUrl("https://github.com/o/r/actions/runs/1", ["https://api.github.com", "https://github.com"])).toBe("https://github.com/o/r/actions/runs/1");
+    for (const url of [
+      "https://evil.example/phish",
+      "https://gitlab.example.evil/p",
+      "https://gitlab.example:444/p",
+      "https://user@gitlab.example/p",
+      "http://gitlab.example/p",
+      "https://127.0.0.1/p",
+      "https://10.0.0.1/p",
+      "file:///etc/passwd",
+      "not a URL",
+    ]) {
+      expect(authorizedWebUrl(url, gitlab), url).toBeNull();
+    }
+    expect(authorizedWebUrl("https://gitlab.example/p", ["not an origin"])).toBeNull();
+  });
+
   it("quotes for a POSIX shell", () => {
     expect(shellQuote("a b")).toBe("'a b'");
     expect(shellQuote("it's")).toBe("'it'\\''s'");
   });
 
   it("words every kind of wait answer", () => {
-    const base = { watch: "w", name: null, sha: SHA, exit: 0, timed_out: false, reason: null };
+    const base = { watch: "w", name: null, sha: SHA, exit: 0, timed_out: false, reason: null, web_origins: [] };
     const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
     expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
     expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");
@@ -2040,7 +2073,7 @@ describe("pure helpers", () => {
   });
 
   it("finds the failing line from the snapshot or the body", () => {
-    const n = { watch: "w", kind: "blocking_failure", pipeline_id: 1, title: "T", body: "", url: null };
+    const n = { watch: "w", kind: "blocking_failure", pipeline_id: 1, title: "T", body: "", url: null, web_origins: [] };
     expect(failureText(n, null)).toEqual({ text: "T", jobUrl: null, jobName: null });
     expect(failureText({ ...n, body: "only line" }, null).text).toBe("T: only line");
   });

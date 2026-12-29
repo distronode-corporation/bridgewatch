@@ -269,6 +269,11 @@ pub struct WatchView {
     /// it did before this field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actions: bool,
+    /// Normalised account origins whose HTTP(S) pages the shell may open.
+    /// Derived from configuration, never from a provider response. Omitted
+    /// only for an unknown account, whose watch has no trusted destination.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_origins: Vec<String>,
 }
 
 impl WatchView {
