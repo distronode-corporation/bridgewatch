@@ -21,18 +21,36 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ### Changed
 
-- **A verdict script can be up to 256 KiB long.** A longer one is an error in the configuration.
-- **An answer from GitLab or GitHub is read up to 16 MiB**, and the jobs or bridges of a GitLab
-  pipeline up to 100 pages of 100. More than that is an error of the watch, never a verdict from
-  a part of the list. A job's log is not affected.
+- **A pipeline that could not be read whole is never shown as passed or deployed.** When the jobs
+  of a child pipeline cannot be read, or a pipeline that changed cannot be read again, its row is
+  `unknown` with the error on the watch, and `check` exits 4. `wait` waits for an error that can
+  pass, and ends with 4 when no retry can help. A failure that was read, and a job that is
+  running, still show. Before, such a row could be green, and `deployed` could be
+  announced. A trigger job whose child your token can never read (a project it has no access to)
+  now keeps its pipeline at `unknown`: give the token access, or leave the trigger job out with
+  `dive.exclude`. In the JSON such a row has `"incomplete": true`, and a verdict script is not
+  asked about it.
+- **A list that is longer than bridgewatch reads is an error of the watch**, never a verdict from
+  a part of it: more than 100 pages of 100 jobs or bridges on GitLab, more than 10 pages of 100
+  jobs in a GitHub run (which used to be a line in the log), or a GitLab page that does not name
+  the page after it as the next one. An answer is read up to 16 MiB. A job's log is not affected.
+- **On GitHub, a push that starts more workflow runs than one page of the list holds is read to
+  its end**, up to five pages, before `group = "commit"` shows it. Before, it was shown without
+  the runs that were missing. That costs a request per further page, and only for such a push.
+- **A verdict script can be up to 256 KiB long.** A longer one, which was accepted before, is now
+  an error in the configuration, and the watches do not start until it is shorter.
 - The tools that package and publish the VS Code extension use minimatch 11.0.25.
 
 ### Fixed
 
-- A new `config.toml`, and the files bridgewatch keeps about notifications and past deploys, can be
-  read only by you. A file that exists keeps its mode.
-- The command line prints the names of jobs, triggers and branches without control characters, so a
-  name cannot colour, move or hide the rest of the output. `--json` gives them as they are.
+- On macOS and Linux, a new `config.toml`, and the files bridgewatch keeps about notifications and
+  past deploys, can be read only by you (mode 0600). A file that exists keeps its mode. On Windows
+  a new file has the permissions of its folder, as before.
+- Two saves of the same file at the same moment no longer remove each other's temporary file, which
+  made one of them fail.
+- The command line prints the names of jobs, triggers and branches on one line and without control
+  characters, so a name cannot colour, move, hide or imitate the rest of the output. The title of a
+  notification is one line too. `--json` gives the names as they are.
 - An error text from GitLab, GitHub or a proxy in between that repeats the token it was sent is
   shown and logged without it.
 
