@@ -1289,6 +1289,144 @@ fn view_with(detail: serde_json::Value, extra: &str) -> bridgewatch_core::verdic
     evaluate_pipeline(&detail, DetailSource::Fetched, watch, &rules, None).0
 }
 
+/// ⛔ Every job on the list has finished and the pipeline has not. On GitHub the
+/// next job may not be listed yet: that is `running` and never green, and what
+/// has deployed or failed by then stands, on a row that is still live. Unless a
+/// person is waited for, or a job that `ignore` takes out of the verdict.
+#[test]
+fn a_pipeline_that_goes_on_after_every_job_on_its_list_is_running() {
+    let ignore = r#"jobs = { "slow" = "ignore" }"#;
+    for (jobs, bridges, extra, state, live) in [
+        (vec![("build", "success")], vec![], "", "running", true),
+        (vec![("deploy", "success")], vec![], "", "deployed", true),
+        (vec![("build", "failed")], vec![], "", "failed", true),
+        (
+            vec![("build", "success"), ("approve", "manual")],
+            vec![],
+            "",
+            "parked_gate",
+            false,
+        ),
+        (
+            vec![("build", "success"), ("slow", "running")],
+            vec![],
+            ignore,
+            "succeeded_no_deploy",
+            false,
+        ),
+        (
+            vec![("build", "success"), ("slow", "failed")],
+            vec![],
+            ignore,
+            "running",
+            true,
+        ),
+        (
+            vec![("build", "success")],
+            vec![bridge_json(100, "slow", "success", Some((2, "running")))],
+            ignore,
+            "succeeded_no_deploy",
+            false,
+        ),
+    ] {
+        let jobs: Vec<_> = jobs
+            .iter()
+            .zip(10..)
+            .map(|((name, status), id)| job_json(id, name, status, None))
+            .collect();
+        let detail = |status: &str| {
+            serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": status, "sha": "abc" },
+                "jobs": jobs, "bridges": bridges, "child_jobs": {}
+            })
+        };
+        let view = view_with(detail("running"), extra);
+        assert_eq!((view.state.as_str(), view.live), (state, live), "{jobs:?}");
+        let settled = view_with(detail("success"), extra);
+        assert_ne!(settled.state.as_str(), "running", "{jobs:?}");
+    }
+}
+
+/// ⛔ A status this build does not know may be one that says that something
+/// failed. Wherever it is, nothing around it is green; a failure still is one,
+/// and `ignore` takes it out as it does any other.
+#[test]
+fn a_status_this_build_does_not_know_is_never_green() {
+    let green = || job_json(10, "build", "success", None);
+    let deploy = || job_json(11, "deploy", "success", None);
+    let odd = || job_json(12, "odd", "brand_new", None);
+    let trigger = |status: &str| bridge_json(100, "odd", "success", Some((2, status)));
+    let ignore = r#"jobs = { "odd" = "ignore" }"#;
+    let none = || serde_json::json!({});
+    for (own, jobs, bridges, children, extra, state) in [
+        (
+            "success",
+            vec![green(), odd()],
+            vec![],
+            none(),
+            "",
+            "unknown",
+        ),
+        (
+            "success",
+            vec![deploy(), odd()],
+            vec![],
+            none(),
+            "",
+            "unknown",
+        ),
+        ("brand_new", vec![green()], vec![], none(), "", "unknown"),
+        (
+            "success",
+            vec![green()],
+            vec![trigger("brand_new")],
+            none(),
+            "",
+            "unknown",
+        ),
+        (
+            "success",
+            vec![green()],
+            vec![trigger("success")],
+            serde_json::json!({ "2": [odd()] }),
+            "",
+            "unknown",
+        ),
+        (
+            "success",
+            vec![job_json(13, "lint", "failed", None), odd()],
+            vec![],
+            none(),
+            "",
+            "failed",
+        ),
+        (
+            "brand_new",
+            vec![green(), odd()],
+            vec![],
+            none(),
+            ignore,
+            "succeeded_no_deploy",
+        ),
+        (
+            "brand_new",
+            vec![green()],
+            vec![trigger("brand_new")],
+            none(),
+            ignore,
+            "succeeded_no_deploy",
+        ),
+    ] {
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": own, "sha": "abc" },
+            "jobs": jobs, "bridges": bridges, "child_jobs": children
+        });
+        let view = view_with(detail.clone(), extra);
+        assert_eq!(view.state.as_str(), state, "{detail}");
+        assert_eq!(view.incomplete, extra.is_empty(), "{detail}");
+    }
+}
+
 const POLICIES: [(&str, &str); 3] = [
     ("ignore", "deployed"),
     ("downgrade", "deployed_with_failure"),

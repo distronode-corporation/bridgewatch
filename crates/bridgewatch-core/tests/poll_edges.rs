@@ -650,6 +650,36 @@ async fn a_verdict_script_does_not_judge_a_pipeline_that_was_not_read_whole() {
     assert_eq!(said(&poller.tick().await).0, "unknown");
 }
 
+/// ⛔ The deploy succeeded beside a job in a status this build does not know,
+/// which may be one that failed: `unknown`, and no word of the deploy. A verdict
+/// script is asked, because it sees the word and its author may know it.
+#[tokio::test]
+async fn a_status_this_build_does_not_know_announces_no_deploy() {
+    let deploy = child_job(70, "deploy", "success");
+    let odd = format!("{deploy},{}", child_job(71, "scan", "brand_new"));
+
+    let t = Arc::new(ScriptTransport::new());
+    let mut poller = scripted(DEPLOYS, &t);
+    poll_of(
+        &t,
+        &row(7, "running"),
+        &child_job(70, "deploy", "running"),
+        "",
+    );
+    assert_eq!(said(&poller.tick().await), ("running", false, vec![]));
+    poll_of(&t, &moved(7, "success"), &odd, "");
+    assert_eq!(said(&poller.tick().await), ("unknown", true, vec![]));
+
+    let mut config = config(DEPLOYS);
+    config.verdict.script_source = Some("\"canceled\"".into());
+    let t = Arc::new(ScriptTransport::new());
+    let ring = RequestRing::new(50);
+    let mut poller =
+        Poller::with_clients(&config, clients(&config, &t, &ring), ring).expect("builds");
+    poll_of(&t, &row(7, "success"), &odd, "");
+    assert_eq!(said(&poller.tick().await), ("canceled", false, vec![]));
+}
+
 #[test]
 fn a_poller_built_from_ready_clients_has_nothing_to_retry() {
     let t = Arc::new(ScriptTransport::new());

@@ -501,6 +501,12 @@ fn is_passing_state(state: IconState) -> bool {
     matches!(state, IconState::Deployed | IconState::SucceededNoDeploy)
 }
 
+/// Is there something about this pipeline that is not known? Then nothing about
+/// it is good news: it is not the fix of a failure, and no deploy is announced.
+fn is_unread(row: &PipelineView) -> bool {
+    row.incomplete || row.state == IconState::Unknown
+}
+
 /// The newest pipeline (by id) that has settled to a pass or a fail, and
 /// whether a pipeline newer than it is still running.
 ///
@@ -518,8 +524,7 @@ fn newest_settled(view: &WatchView) -> Option<(&PipelineView, bool)> {
         .filter(|r| !r.live && (is_failing_state(r.state) || is_passing_state(r.state)))
         .max_by_key(|r| r.id)?;
     let newer: Vec<&PipelineView> = view.rows.iter().filter(|r| r.id > settled.id).collect();
-    let unread = |r: &&PipelineView| r.incomplete || r.state == IconState::Unknown;
-    (!newer.iter().any(unread)).then(|| (settled, newer.iter().any(|r| r.live)))
+    (!newer.iter().any(|r| is_unread(r))).then(|| (settled, newer.iter().any(|r| r.live)))
 }
 
 /// Build the notifications one watch's rows imply, recording each in the ledger.
@@ -608,13 +613,13 @@ pub fn notifications_for(
         // in the list that is missing, failed or still waiting. The deploy is
         // said on the tick that reads all of it.
         let hold_deploy = !baselining
-            && (row.incomplete
+            && (is_unread(row)
                 || (watch.notify.recovered && row.live && ledger.is_failing(&watch.id)));
         let mut events = candidate_events(watch, row);
         if hold_deploy {
             events.retain(|(kind, _)| *kind != NotifyKind::Deployed);
         }
-        if baselining && row.incomplete && !row.live {
+        if baselining && is_unread(row) && !row.live {
             events = settled_events();
         }
         if recovering {

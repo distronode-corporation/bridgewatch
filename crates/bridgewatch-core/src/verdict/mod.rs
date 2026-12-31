@@ -26,7 +26,7 @@ pub use script::{ScriptError, VerdictScript};
 use crate::client::RequestLog;
 use crate::config::{JobsMode, Provider, Role, Watch, WatchRules};
 use crate::model::{Bridge, Job, PipelineDetail};
-use crate::status::JobClass;
+use crate::status::{JobClass, Status};
 
 /// Whether a pipeline's `/jobs` and `/bridges` were actually read.
 ///
@@ -234,10 +234,9 @@ pub struct PipelineView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Part of the pipeline, or the list it is on, could not be read this tick,
-    /// so this row says what is known and not that nothing else is wrong. Omitted
-    /// when false, so a
-    /// row that was read whole serialises exactly as it did before this field
-    /// existed.
+    /// or is in a status this build does not know, so this row says what is known
+    /// and not that nothing else is wrong. Omitted when false, so a row that was
+    /// read whole serialises exactly as it did before this field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
 }
@@ -803,13 +802,60 @@ pub fn evaluate_pipeline(
         }
     }
 
-    // A pipeline is live only when a job or a bridge is actually in flight.
-    // The pipeline's own `running` is not enough: a parent sits `running` for as
-    // long as a bridge waits on a manual child, and calling that "running" is
-    // exactly the mistake this tool exists to stop making.
+    let awaiting_gate =
+        // A manual job in the PARENT parks the pipeline just as surely as a
+        // manual child does. Reading only the bridges meant every project
+        // without bridges — which is most of them — showed the outline check
+        // where README rule 8 promises the hourglass.
+        all_bridges.iter().any(|b| b.verdict == "awaiting_gate")
+            || parent_classified.iter().any(|(c, _)| c.is_gate())
+            // ⛔ And a pipeline whose own status is the gate, when there are no
+            // jobs to read it from. GitHub's `conclusion: action_required` is
+            // exactly that shape: a fork pull request waiting for a
+            // maintainer's approval arrives SETTLED, with a non-success
+            // conclusion and a job list of length zero, and it was 13% of all
+            // runs in the sample the port was scoped from. Without this the row
+            // falls through every rule to `succeeded_no_deploy` and an
+            // unapproved run reads green. The list row is all there is, so it is
+            // what answers.
+            || (nothing_fetched && detail.pipeline.status.is_gate());
+
+    // Whether something that `ignore` takes out of the verdict has a status like
+    // this: then that is why the pipeline has it, and it says no more about the
+    // rest than the user asked to hear.
+    let ignored = |like: fn(&Status) -> bool| {
+        let job = |j: &Job| job::classify(j, rules) == JobClass::Ignored && like(&j.status);
+        let bridge = |b: &Bridge| {
+            let child = b.downstream_pipeline.as_ref();
+            bridge::own_class(b, rules) == JobClass::Ignored
+                && (like(&b.status) || child.is_some_and(|c| like(&c.status)))
+        };
+        detail.jobs.iter().any(job) || detail.bridges.iter().any(bridge)
+    };
+
+    // A pipeline is live when a job or a bridge is actually in flight. Its own
+    // `running` is not enough by itself: a parent sits `running` for as long as a
+    // bridge waits on a manual child, and calling that "running" is exactly the
+    // mistake this tool exists to stop making.
+    //
+    // ⛔ But when nothing waits on a person, it is: every job on the list has
+    // finished and the pipeline has not, so there is more to come. A GitHub run
+    // can be between two jobs there, the next of them not listed yet, and it
+    // read green.
     let anything_live = parent_classified.iter().any(|(c, _)| c.is_live())
         || all_bridges.iter().any(|b| b.verdict == "running")
-        || (nothing_fetched && detail.pipeline.status.is_live());
+        || (detail.pipeline.status.is_live() && !awaiting_gate && !ignored(Status::is_live));
+
+    // ⛔ A status this build does not know may be one that says "failed". With
+    // one of those anywhere, nothing says that nothing failed.
+    let is_unknown = |status: &Status| matches!(status, Status::Unknown(_));
+    let unrecognised = parent_classified
+        .iter()
+        .any(|(c, _)| *c == JobClass::Unknown)
+        || all_bridges
+            .iter()
+            .any(|b| b.verdict == "unknown" || b.jobs.iter().any(|j| j.class == JobClass::Unknown))
+        || (is_unknown(&detail.pipeline.status) && !ignored(is_unknown));
 
     let facts = PipelineFacts {
         deploy: &outcome,
@@ -822,32 +868,19 @@ pub fn evaluate_pipeline(
         marker_scope_failure: !marker_scope_failures.is_empty(),
         detail_unavailable: source == DetailSource::Unavailable,
         anything_live,
-        // A manual job in the PARENT parks the pipeline just as surely as a
-        // manual child does. Reading only the bridges meant every project
-        // without bridges — which is most of them — showed the outline check
-        // where README rule 8 promises the hourglass.
-        awaiting_gate: all_bridges.iter().any(|b| b.verdict == "awaiting_gate")
-            || parent_classified.iter().any(|(c, _)| c.is_gate())
-            // ⛔ And a pipeline whose own status is the gate, when there are no
-            // jobs to read it from. GitHub's `conclusion: action_required` is
-            // exactly that shape: a fork pull request waiting for a
-            // maintainer's approval arrives SETTLED, with a non-success
-            // conclusion and a job list of length zero, and it was 13% of all
-            // runs in the sample the port was scoped from. Without this the row
-            // falls through every rule to `succeeded_no_deploy` and an
-            // unapproved run reads green. Same shape as `anything_live`'s last
-            // clause above, and the same justification: the list row is all
-            // there is, so it is what answers.
-            || (nothing_fetched && detail.pipeline.status.is_gate()),
+        awaiting_gate,
         parent_not_built: detail.pipeline.status.is_not_built(),
         any_blocking_failure: !failures.is_empty(),
         sibling_policy: watch.sibling_failure,
         post_deploy_policy: watch.post_deploy_failure,
     };
 
-    let state = match (icon::state(&facts), source) {
-        (state, DetailSource::Partial) if !state.holds_when_incomplete() => IconState::Unknown,
-        (state, _) => state,
+    // A script is asked about such a status like about any other: it sees the raw
+    // word, and what it answers is what the user wants it to mean.
+    let whole = source == DetailSource::Fetched && (!unrecognised || script.is_some());
+    let state = match icon::state(&facts) {
+        state if !whole && !state.holds_when_incomplete() => IconState::Unknown,
+        state => state,
     };
     // `deploy_failures` is "what else broke in the pipeline carrying the
     // marker", whether that stopped the deploy or merely happened around it.
@@ -886,7 +919,7 @@ pub fn evaluate_pipeline(
         live: anything_live,
         eta: None,
         title: detail.pipeline.title.clone(),
-        incomplete: source != DetailSource::Fetched,
+        incomplete: !whole,
     };
 
     let mut script_error = None;

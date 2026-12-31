@@ -69,9 +69,10 @@ impl IconState {
     }
 
     /// Whether this state still stands when part of the pipeline was not read
-    /// ([`super::DetailSource::Partial`]): a failure that was seen is one
-    /// whatever the missing list holds, and so is a job that is running. Every
-    /// other state says that nothing failed, which only the whole pipeline can.
+    /// ([`super::DetailSource::Partial`]), or has a status this build does not
+    /// know: a failure that was seen is one whatever the rest holds, and so is a
+    /// job that is running. Every other state says that nothing failed, which
+    /// only the whole pipeline can.
     pub fn holds_when_incomplete(&self) -> bool {
         matches!(
             self,

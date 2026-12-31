@@ -11,7 +11,7 @@
 | `canceled` | <img src="../src-tauri/icons/tray/color/canceled@1x.png" width="22" height="22" alt=""> grey slash | The parent was canceled, or every marker was. A skipped pipeline ran nothing and is not listed. |
 | `parked_gate` | <img src="../src-tauri/icons/tray/color/parked_gate@1x.png" width="22" height="22" alt=""> amber hourglass | No marker, nothing running, nothing broken, and a manual job or bridge is waiting for a person. |
 | `succeeded_no_deploy` | <img src="../src-tauri/icons/tray/color/succeeded_no_deploy@1x.png" width="22" height="22" alt=""> green outline check | Everything settled green and no marker ran. Normal for a lane that does not deploy. |
-| `unknown` | <img src="../src-tauri/icons/tray/color/unknown@1x.png" width="22" height="22" alt=""> grey question mark | No data yet, the watch's pipelines could not be listed, the pipeline's job lists could not be read, or not all of them and what was read shows no failure, a marker is in a status this build does not know, or a verdict script failed. |
+| `unknown` | <img src="../src-tauri/icons/tray/color/unknown@1x.png" width="22" height="22" alt=""> grey question mark | No data yet, the watch's pipelines could not be listed, the pipeline's job lists could not be read, or not all of them and what was read shows no failure, something in it is in a status this build does not know, or a verdict script failed. |
 
 The icon reflects the newest pipeline of each primary watch. With more than one primary
 watch the worst state wins (in the order `failed`, `deployed_with_failure`, `running`,
@@ -61,7 +61,11 @@ The state is the first rule that matches:
    is no marker and any bridge failed, or the pipeline itself failed with no jobs and no
    bridges at all (a `.gitlab-ci.yml` that does not parse, a GitHub run that ended
    `startup_failure`). That last one is named `pipeline failed` in `failures`.
-3. **`unknown`** if a marker is in a status this build does not recognise.
+3. **`unknown`** if a marker is in a status this build does not recognise. When a job, a
+   bridge or the pipeline itself is in one, the rules below still say `failed`,
+   `deployed_with_failure` or `running`, and anything else is `unknown`: that status may be
+   one that says that something failed. The row has `"incomplete": true` too. `"<job>" =
+   "ignore"` under `[watches.jobs]` leaves such a job out.
 4. If a marker succeeded and no marker can still move: **`failed`** when a sibling failure or post-deploy failure
    applies with policy `fail`; **`deployed_with_failure`** when one applies with policy
    `downgrade`; otherwise **`deployed`**. A sibling failure is a failed or dead bridge
@@ -72,7 +76,9 @@ The state is the first rule that matches:
    lane, `deploy_failures` lists what did not start after the marker and
    `post_deploy_failures` what did, a bridge with no job to name by when its trigger job
    started.
-5. **`running`** if a marker is in flight, or there is no marker and something is live.
+5. **`running`** if a marker is in flight, or there is no marker and something is live. The
+   pipeline itself is, when it says so and neither a manual gate nor an ignored job is what it
+   waits for: every job on the list may have finished while the next one is not listed yet.
    A job waiting on a manual gate is not live. A marker still queued after another one
    succeeded counts as in flight, and so does a live trigger job that `dive` would walk
    into whose child has not been read yet (it may not exist yet): a marker in there has

@@ -202,7 +202,7 @@ because a secondary watch must not be able to outvote a primary one.
   1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play/cancel: answered no
   2   check/watch/wait: deployed_with_failure
   3   check/watch: running, parked_gate or canceled; wait: parked_gate or canceled, or interrupted
-  4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, no pipeline after --no-pipeline-grace, or a request that no retry will change (401, 403, 404, or a list or an answer that is too long or does not say where it goes on)
+  4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, unknown for good, no pipeline after --no-pipeline-grace, or a request that no retry will change (401, 403, 404, or a list or an answer that is too long or does not say where it goes on)
   64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play/cancel with no terminal and no --yes
   70  any other error (token, fixture, recording, I/O, or a log or job request that failed)
   78  the configuration is missing, unreadable or invalid, or retry/play/cancel on an account without actions = true

@@ -239,7 +239,7 @@ export function describeWait(r: WaitResult): { severity: "info" | "warning" | "e
   const failing = first === undefined ? "" : `. First failure: ${first.job.name}${first.job.failure === null ? "" : `: ${first.job.failure}`}`;
   const text = `${sha7} on ${watch}: ${words}${failing}`;
   if (r.state === "failed") return { severity: "error", text };
-  if (r.state === "deployed_with_failure" || r.state === "canceled") return { severity: "warning", text };
+  if (r.state === "deployed_with_failure" || r.state === "canceled" || r.state === "unknown") return { severity: "warning", text };
   return { severity: "info", text };
 }
 

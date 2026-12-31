@@ -209,6 +209,20 @@ fn settled(row: &PipelineView) -> bool {
     !row.live && !matches!(row.state, IconState::Running | IconState::Unknown)
 }
 
+/// Whether a pipeline that has ended stays `unknown`: everything there is of it
+/// was read, on this tick or before.
+///
+/// ⛔ A job in a status this build does not know, or a verdict script that cannot
+/// say, is the same on the next poll, and a wait without a `--timeout` never
+/// ended. What could not be read is asked for again.
+fn stays_unknown(tick: &Tick, watch: &str, row: &PipelineView) -> bool {
+    let unread = tick.row_errors.get(watch);
+    !row.live
+        && row.state == IconState::Unknown
+        && may_look_up(tick, watch)
+        && unread.is_none_or(|rows| !rows.contains_key(&row.id))
+}
+
 fn report(
     plan: &Plan,
     row: Option<&PipelineView>,
@@ -521,7 +535,7 @@ where
             if r.status == "skipped" {
                 return Ended::Skipped;
             }
-            if settled(r) {
+            if settled(r) || stays_unknown(&tick, &plan.watch, r) {
                 return Ended::Verdict(Box::new(r.clone()));
             }
             if let Some(why) = unreadable(plan, &tick, r) {
@@ -944,10 +958,10 @@ show = { settled = 1 }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
         let base = format!("http://{}", listener.local_addr().expect("an address"));
         std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
+            for stream in listener.incoming().flatten() {
                 let mut asked = String::new();
-                let mut head = std::io::BufReader::new(&stream);
-                while head.read_line(&mut asked).is_ok_and(|n| n > 2) {}
+                let mut request = std::io::BufReader::new(&stream);
+                while request.read_line(&mut asked).is_ok_and(|n| n > 2) {}
                 let first = asked.lines().next().unwrap_or_default();
                 let body = if first.contains(long) {
                     " ".repeat(bridgewatch_core::client::http::MAX_BODY_BYTES + 1)
@@ -958,8 +972,7 @@ show = { settled = 1 }
                 };
                 let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
                 // The client hangs up once it has read enough.
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
+                let _ = (&stream).write_all(format!("{head}{body}").as_bytes());
             }
         });
         base
@@ -1015,7 +1028,7 @@ show = { settled = 1 }
         let too_long = list(&vec![pipeline(10, A, "success"); 10_001]);
         let script = Arc::new(ScriptTransport::new());
         always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
-        always(&script, "pipelines/10/jobs", 200, &too_long);
+        script.reply("pipelines/10/jobs", 200, &too_long);
         always(&script, "pipelines/10/bridges", 200, "[]");
         let plan = Plan {
             timeout: None,
@@ -1035,6 +1048,49 @@ show = { settled = 1 }
             refusal(&plan, &elsewhere, None).as_deref(),
             Some("account gitlab: a next page on another host")
         );
+    }
+
+    /// ⛔ Every job that is listed has passed and the pipeline still runs: the
+    /// next job may not be listed yet, and it is the one that fails.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_between_two_jobs_is_waited_for() {
+        let script = Arc::new(ScriptTransport::new());
+        let build = r#"{"id":1,"name":"build","status":"success"}"#;
+        script.reply(TICK, 200, &list(&[pipeline(10, A, "running")]));
+        script.reply("pipelines/10/jobs", 200, &format!("[{build}]"));
+        script.reply(TICK, 200, &list(&[pipeline(10, A, "failed")]));
+        script.reply(
+            "pipelines/10/jobs",
+            200,
+            &format!(r#"[{build},{{"id":2,"name":"test","status":"failed"}}]"#),
+        );
+        always(&script, "pipelines/10/bridges", 200, "[]");
+        let ended = wait(&mut poller(&script), &plan()).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.failures, ["test"]);
+        assert_eq!(ended.code(), crate::exit::FAILED);
+    }
+
+    /// ⛔ A job in a status this build does not know is not green, and asking
+    /// again does not make it known: the wait ends, with the code of `unknown`.
+    #[tokio::test(start_paused = true)]
+    async fn a_status_this_build_does_not_know_ends_a_wait_that_has_no_timeout() {
+        let script = Arc::new(ScriptTransport::new());
+        always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        let odd = r#"[{"id":1,"name":"build","status":"brand_new"}]"#;
+        always(&script, "pipelines/10/jobs", 200, odd);
+        always(&script, "pipelines/10/bridges", 200, "[]");
+        let plan = Plan {
+            timeout: None,
+            ..plan()
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(3600), async {
+            wait(&mut poller(&script), &plan).await
+        });
+        let ended = waited.await.expect("the wait ends by itself");
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.state.as_str(), "unknown");
+        assert_eq!(ended.code(), crate::exit::UNKNOWN);
     }
 
     /// A child that cannot be read for now is waited for: no verdict from the

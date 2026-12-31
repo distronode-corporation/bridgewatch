@@ -44,6 +44,13 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **A next page that cannot be made out is an error**, not the end of the list, and on GitHub it is
   found in every `Link` header of an answer. `wait` ends with 4 when an answer is longer than
   bridgewatch reads. Before, it asked again without end.
+- **A status bridgewatch does not know is never shown as passed or deployed.** A job, a trigger
+  job or a pipeline in such a status (GitHub's `neutral`, for one) makes the row `unknown`, unless
+  something else in it failed or runs, and `wait` ends with 4. Give the job `"ignore"` under
+  `[watches.jobs]` to leave it out.
+- **A pipeline that still runs is `running`** when every job on its list has finished, as a GitHub
+  run can be before its next job is listed. Before, it could be green for that moment, and `wait`
+  could end with 0.
 - **On GitHub, a push that starts more workflow runs than one page of the list holds is read to
   its end**, up to five pages, before `group = "commit"` shows it. Before, it was shown without
   the runs that were missing. That costs a request per further page, and only for such a push.

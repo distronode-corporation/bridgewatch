@@ -125,7 +125,10 @@ export interface PipelineView {
    * time; absent everywhere else, so older recordings type-check unchanged.
    */
   eta?: Eta | null;
-  /** Part of the pipeline could not be read this tick. Absent when all of it was. */
+  /**
+   * Part of the pipeline could not be read this tick, or is in a status the core does not
+   * know. Absent when all of it was read.
+   */
   incomplete?: boolean;
 }
 
