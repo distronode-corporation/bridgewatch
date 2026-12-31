@@ -233,8 +233,9 @@ pub struct PipelineView {
     /// row serialises exactly as it did before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Part of the pipeline could not be read this tick, so this row says what
-    /// is known and not that nothing else is wrong. Omitted when false, so a
+    /// Part of the pipeline, or the list it is on, could not be read this tick,
+    /// so this row says what is known and not that nothing else is wrong. Omitted
+    /// when false, so a
     /// row that was read whole serialises exactly as it did before this field
     /// existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -254,7 +255,9 @@ pub struct WatchView {
     /// Primary or secondary.
     pub role: Role,
     /// The icon state for this watch, computed on the highest pipeline id it
-    /// matched. `None` for a secondary watch, which never touches the icon.
+    /// matched. `None` for a secondary watch, which never touches the icon, and
+    /// for a primary one that matched no pipeline. One whose pipelines could not
+    /// be listed is `unknown`; see [`Self::mark_unread`].
     pub icon_state: Option<IconState>,
     /// The pipelines, newest first.
     pub rows: Vec<PipelineView>,
@@ -296,11 +299,33 @@ impl WatchView {
     /// The same rule the poller applies to a primary watch (the newest
     /// pipeline **id**, not the one that finished most recently), answered for
     /// a secondary watch too, whose [`Self::icon_state`] is deliberately
-    /// `None` because it must never reach the tray. `None` here means this
-    /// watch produced no verdict at all: nothing matched its filter, or the
-    /// list request failed with nothing cached.
+    /// `None` because it must never reach the tray. `None` here means that
+    /// nothing matched its filter. No rows and an error is a list that was never
+    /// read, and that is `unknown`: as `None` it was left out of the worst state
+    /// of several watches, and the ones that passed answered for it.
     pub fn row_state(&self) -> Option<IconState> {
-        self.rows.iter().max_by_key(|r| r.id).map(|r| r.state)
+        match self.rows.iter().max_by_key(|r| r.id) {
+            Some(newest) => Some(newest.state),
+            None => self.error.is_some().then_some(IconState::Unknown),
+        }
+    }
+
+    /// Say of this view that its pipelines were not listed since it was made.
+    ///
+    /// ⛔ The rows stay, and what they saw fail or run stands: see
+    /// [`IconState::holds_when_incomplete`]. Nothing else does. The list that
+    /// was not read may hold a newer pipeline, and it may be the one that
+    /// failed, so a view that was green is `unknown` from here on.
+    pub fn mark_unread(&mut self) {
+        for row in &mut self.rows {
+            row.incomplete = true;
+            if !row.state.holds_when_incomplete() {
+                row.state = IconState::Unknown;
+            }
+        }
+        if self.role.is_primary() {
+            self.icon_state = Some(self.row_state().unwrap_or(IconState::Unknown));
+        }
     }
 }
 

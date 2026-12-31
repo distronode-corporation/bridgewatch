@@ -123,6 +123,9 @@ async fn a_next_page_that_does_not_follow_is_an_error_not_the_end_of_the_list() 
         (vec![page("1")], 1),
         (vec![page("3")], 1),
         (vec![page("two")], 1),
+        // What a header that is not text comes to, and one that came twice.
+        (vec![page("2\u{fffd}")], 1),
+        (vec![page("2, 2")], 1),
         (vec![page("-2")], 1),
         (vec![page("99999999999999999999")], 1),
         (vec![page("2"), page("1")], 2),
@@ -211,6 +214,37 @@ async fn a_list_of_more_than_ten_thousand_entries_is_an_error() {
             ),
         }
     }
+}
+
+/// ⛔ The entries are counted before one of them is built: a page of very small
+/// ones takes many times its length in memory once it is a list of jobs. These
+/// are no jobs at all, so decoding the page first says that instead.
+#[tokio::test]
+async fn a_page_with_too_many_entries_is_refused_before_it_is_decoded() {
+    let zeros = format!("[{}]", vec!["0"; MAX_LIST_ITEMS + 1].join(","));
+    let said = |error: ClientError| {
+        (
+            matches!(error, ClientError::Incomplete { .. }),
+            error.to_string(),
+        )
+    };
+    let list = |name: &str| {
+        (
+            true,
+            format!("the list /projects/1/{name} has more than 10000 entries"),
+        )
+    };
+    let answer = || vec![(200, zeros.clone(), None)];
+
+    let (client, _) = client_with(Canned::new(answer()), AuthHeader::PrivateToken);
+    let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await;
+    assert_eq!(said(jobs.unwrap_err()), list("pipelines/42/jobs"));
+
+    let (client, _) = client_with(Canned::new(answer()), AuthHeader::PrivateToken);
+    let rows = client
+        .list_pipelines(&ProjectRef::Id(1), &ListQuery::scan(30))
+        .await;
+    assert_eq!(said(rows.unwrap_err()), list("pipelines"));
 }
 
 /// The pages of one list may have 32 MiB together, each of them within the limit

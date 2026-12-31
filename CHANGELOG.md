@@ -35,6 +35,15 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   jobs in a GitHub run (which used to be a line in the log), or a GitLab page that does not name
   the page after it as the next one. An answer is read up to 16 MiB, and one
   list up to 10,000 entries and 32 MiB over all its pages. A job's log is not affected.
+- **A watch whose pipelines cannot be listed is `unknown`, also when it was green before.** A
+  newer pipeline may be on the list, and it may have failed. The rows stay, and a failure or a
+  running pipeline that was seen still shows; everything else reads `unknown` until the list is
+  read again. With several watches, one that is green no longer hides one that cannot be read.
+- **"Fixed again" waits for a pipeline that was read.** When a newer pipeline cannot be read, the
+  green one before it does not end a failure any more.
+- **A next page that cannot be made out is an error**, not the end of the list, and on GitHub it is
+  found in every `Link` header of an answer. `wait` ends with 4 when an answer is longer than
+  bridgewatch reads. Before, it asked again without end.
 - **On GitHub, a push that starts more workflow runs than one page of the list holds is read to
   its end**, up to five pages, before `group = "commit"` shows it. Before, it was shown without
   the runs that were missing. That costs a request per further page, and only for such a push.

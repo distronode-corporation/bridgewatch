@@ -138,6 +138,7 @@ async fn a_watch_whose_account_has_no_client_is_an_error_on_that_watch() {
         tick.snapshot.watches[0].error.as_deref(),
         Some("unknown account \"lab\"")
     );
+    assert_eq!(watch_said(&tick, "web"), (Some("unknown"), true));
     assert_eq!(
         tick.snapshot.errors,
         ["web: unknown account \"lab\""],
@@ -406,6 +407,157 @@ async fn a_child_list_too_long_to_read_is_unknown_and_announces_nothing() {
         assert_eq!(said(&tick), ("deployed", false, vec!["deployed"]), "{list}");
         assert_eq!(tick.snapshot.watches[0].error, None);
         assert_eq!(t.remaining(), 0);
+    }
+}
+
+/// Two projects with one watch each, asked every second whatever failed before.
+const TWO: &str = r#"
+[accounts.lab]
+token = { env = "TOK" }
+rate_limit_backoff = { max_secs = 1 }
+
+[[watches]]
+id = "web"
+account = "lab"
+project = 1
+ref = "main"
+deploy_markers = ["deploy"]
+poll = { live_secs = 1, idle_secs = 1 }
+
+[[watches]]
+id = "api"
+account = "lab"
+project = 2
+ref = "main"
+deploy_markers = ["deploy"]
+poll = { live_secs = 1, idle_secs = 1 }
+"#;
+
+/// The icon state of one watch, and whether it has an error.
+fn watch_said(tick: &bridgewatch_core::poll::Tick, id: &str) -> (Option<&'static str>, bool) {
+    let watch = tick.snapshot.watches.iter().find(|w| w.id == id);
+    let watch = watch.expect("every watch is in every snapshot");
+    (watch.icon_state.map(|s| s.as_str()), watch.error.is_some())
+}
+
+/// The list of `project`: one pipeline `id`, which passed.
+fn listed(t: &ScriptTransport, project: u64, id: u64) {
+    let row = row(id, "success");
+    t.reply(
+        &format!("/projects/{project}/pipelines?"),
+        200,
+        &format!("[{row}]"),
+    );
+}
+
+/// [`listed`], and what is read of that pipeline: it deployed.
+fn deployed(t: &ScriptTransport, project: u64, id: u64) {
+    listed(t, project, id);
+    t.reply(
+        &format!("/pipelines/{id}/jobs"),
+        200,
+        &format!("[{}]", child_job(id * 10, "deploy", "success")),
+    );
+    t.reply(&format!("/pipelines/{id}/bridges"), 200, "[]");
+}
+
+/// ⛔ The list of a watch cannot be read, because it is over a limit or because
+/// the request failed. A newer pipeline may be on it, and it may have failed:
+/// the watch is `unknown`, whether it was green before or was never read, and
+/// so is the icon, however green the other watch is. No word of a recovery when
+/// it is read again.
+#[tokio::test]
+async fn a_watch_whose_list_cannot_be_read_is_unknown_and_no_green_one_hides_it() {
+    let too_long = format!("[{}]", vec![row(1, "success"); 10_001].join(","));
+    for (status, body) in [(200, too_long.as_str()), (503, "{}"), (429, "{}")] {
+        for seen_before in [true, false] {
+            let t = Arc::new(ScriptTransport::new());
+            let mut poller = scripted(TWO, &t);
+            deployed(&t, 2, 9);
+            if seen_before {
+                deployed(&t, 1, 7);
+                let tick = poller.tick().await;
+                assert_eq!(tick.snapshot.icon_state.as_str(), "deployed");
+                listed(&t, 2, 9);
+            }
+
+            t.reply("/projects/1/pipelines?", status, body);
+            let tick = poller.tick().await;
+            let case = format!("{status}, seen before: {seen_before}");
+            assert_eq!(watch_said(&tick, "web"), (Some("unknown"), true), "{case}");
+            assert_eq!(
+                watch_said(&tick, "api"),
+                (Some("deployed"), false),
+                "{case}"
+            );
+            assert_eq!(tick.snapshot.icon_state.as_str(), "unknown", "{case}");
+            assert!(tick.notifications.is_empty(), "{:?}", tick.notifications);
+            let web = &tick.snapshot.watches[0];
+            assert_eq!(web.rows.len(), usize::from(seen_before), "{case}");
+            for row in &web.rows {
+                assert_eq!((row.state.as_str(), row.incomplete), ("unknown", true));
+            }
+
+            // Still waiting to ask again: the same answer, not the old green.
+            listed(&t, 2, 9);
+            let tick = poller.tick().await;
+            assert_eq!(watch_said(&tick, "web"), (Some("unknown"), true), "{case}");
+            assert_eq!(tick.snapshot.icon_state.as_str(), "unknown", "{case}");
+
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            listed(&t, 2, 9);
+            if seen_before {
+                listed(&t, 1, 7);
+            } else {
+                deployed(&t, 1, 7);
+            }
+            let tick = poller.tick().await;
+            assert_eq!(
+                watch_said(&tick, "web"),
+                (Some("deployed"), false),
+                "{case}"
+            );
+            assert_eq!(tick.snapshot.icon_state.as_str(), "deployed", "{case}");
+            assert!(tick.notifications.is_empty(), "{:?}", tick.notifications);
+        }
+    }
+}
+
+/// The same for watches that never set the icon, when they are all that was
+/// asked for (`check --watch`).
+#[tokio::test]
+async fn a_selection_with_a_watch_that_was_never_read_is_unknown() {
+    let raw = TWO.replace("ref = \"main\"", "ref = \"main\"\nrole = \"secondary\"");
+    let t = Arc::new(ScriptTransport::new());
+    deployed(&t, 2, 9);
+    t.reply("/projects/1/pipelines?", 503, "{}");
+    let tick = scripted(&raw, &t).tick().await;
+    assert_eq!(watch_said(&tick, "web"), (None, true));
+    let selected = bridgewatch_core::verdict::Snapshot::icon_from_selection(&tick.snapshot.watches);
+    assert_eq!(selected.as_str(), "unknown");
+}
+
+/// A failure that was seen is one whatever the list that was not read holds,
+/// and so is a pipeline that was running: neither leaves the screen over a
+/// dropped connection. Everything else says that nothing failed.
+#[tokio::test]
+async fn what_a_watch_saw_fail_or_run_stands_when_its_list_cannot_be_read() {
+    for (job, status, before, after) in [
+        ("failed", "failed", "failed", "failed"),
+        ("running", "running", "running", "running"),
+        ("manual", "manual", "parked_gate", "unknown"),
+        ("canceled", "canceled", "canceled", "unknown"),
+        ("success", "success", "succeeded_no_deploy", "unknown"),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        poll_of(&t, &row(7, status), &child_job(70, "build", job), "");
+        assert_eq!(said(&poller.tick().await), (before, false, vec![]), "{job}");
+
+        t.reply("/projects/1/pipelines?", 502, "{}");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), (after, true, vec![]), "{job}");
+        assert_eq!(watch_said(&tick, "web"), (Some(after), true), "{job}");
     }
 }
 
@@ -794,7 +946,7 @@ async fn a_list_that_fails_keeps_the_last_frame_or_is_a_bare_error() {
     t.reply("/projects/1/pipelines?", 500, "{}");
     let first = scripted(ONE, &t).tick().await;
     assert!(first.snapshot.watches[0].rows.is_empty());
-    assert!(first.snapshot.watches[0].error.is_some());
+    assert_eq!(watch_said(&first, "web"), (Some("unknown"), true));
 
     let t = Arc::new(ScriptTransport::new());
     t.reply(
@@ -813,7 +965,7 @@ async fn a_list_that_fails_keeps_the_last_frame_or_is_a_bare_error() {
         1,
         "the last frame is kept"
     );
-    assert!(failed.snapshot.watches[0].error.is_some());
+    assert_eq!(watch_said(&failed, "web"), (Some("unknown"), true));
 
     let t = Arc::new(ScriptTransport::new());
     t.reply("/user", 200, r#"{"id":1,"username":"ada"}"#);

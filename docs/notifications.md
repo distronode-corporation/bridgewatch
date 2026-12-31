@@ -14,7 +14,8 @@ Notifications are for news, so bridgewatch says each thing once:
   "fixed again" if it passed, or as "deployed" with a "blocking failure" if it didn't.
   Cancelled and parked pipelines neither break nor fix a watch. While a newer pipeline is
   still running (a new push, or a failed one being retried), an older green pipeline
-  never counts as the fix, but a failure that settles meanwhile still counts.
+  never counts as the fix, but a failure that settles meanwhile still counts. While a newer
+  one cannot be read, nothing counts until it is.
 - **A burst becomes one.** More than 3 notifications from one poll (a laptop waking up, a
   push fanning out across watches) are shown as one, "bridgewatch: 5 updates", quoting
   the first three. The CLI's `watch` still prints every one.

@@ -2148,6 +2148,39 @@ fn a_watch_that_is_terminated_saves_what_its_last_tick_could_not() {
     assert!(saved.contains(r#""secs":600"#), "{saved}");
 }
 
+/// ⛔ One watch cannot be listed, because the request fails or because the list
+/// is longer than is read, and the other one deployed. The exit code is that of
+/// `unknown`, for the two as they are and as the ones that were asked for.
+#[test]
+fn a_watch_that_cannot_be_listed_is_not_exit_0_because_another_one_is_green() {
+    let pipeline = format!(
+        r#"{{"id":9,"status":"success","ref":"main","sha":"{DEPLOYED_SHA}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}"#
+    );
+    let too_long = format!("[{}]", vec![pipeline.as_str(); 10_001].join(","));
+    for unread in [(503, "", "{}".to_string()), ok(&too_long)] {
+        let (base, _) = routed(vec![
+            ("acme%2Fweb/pipelines", vec![unread]),
+            ("/pipelines/9/", vec![ok("[]")]),
+            ("/pipelines", vec![ok(&format!("[{pipeline}]"))]),
+        ]);
+        let dir = TempDir::new("unlisted");
+        let other = "\n[[watches]]\nid = \"api\"\naccount = \"lab\"\nproject = \"acme/api\"\nref = \"main\"\n";
+        let config = loopback_config(&dir, &base, other);
+        let alone = against(&config, &dir)
+            .args(["check", "--watch", "api"])
+            .output();
+        assert_eq!(alone.expect("runs").status.code(), Some(0), "the green one");
+        for args in [
+            vec!["check"],
+            vec!["check", "--watch", "w", "--watch", "api"],
+            vec!["check", "--json"],
+        ] {
+            let out = against(&config, &dir).args(&args).output().expect("runs");
+            assert_eq!(out.status.code(), Some(4), "{args:?}: {out:?}");
+        }
+    }
+}
+
 #[test]
 fn log_prints_the_tail_and_says_when_it_is_long_empty_or_unreadable() {
     let (base, _) = routed(vec![(

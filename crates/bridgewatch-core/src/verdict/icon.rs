@@ -18,7 +18,7 @@ use super::deploy::DeployOutcome;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IconState {
-    /// No data, or an error with nothing cached to fall back on.
+    /// No data, or not all of it and no failure in what there is.
     Unknown,
     /// Something that should have worked did not.
     Failed,

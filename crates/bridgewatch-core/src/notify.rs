@@ -504,16 +504,22 @@ fn is_passing_state(state: IconState) -> bool {
 /// The newest pipeline (by id) that has settled to a pass or a fail, and
 /// whether a pipeline newer than it is still running.
 ///
-/// Running, parked, cancelled and unknown rows say nothing about whether the
-/// watch is red: a cancelled push neither breaks nor fixes it.
+/// Running, parked and cancelled rows say nothing about whether the watch is
+/// red: a cancelled push neither breaks nor fixes it.
+///
+/// ⛔ A newer one that could not be read is no answer at all, not a row to pass
+/// over: how it ended is what counts, and it is not known. A failed pipeline
+/// whose jobs could not be read on one tick left the green one before it as the
+/// newest, and that read as the fix.
 fn newest_settled(view: &WatchView) -> Option<(&PipelineView, bool)> {
     let settled = view
         .rows
         .iter()
         .filter(|r| !r.live && (is_failing_state(r.state) || is_passing_state(r.state)))
         .max_by_key(|r| r.id)?;
-    let newer_running = view.rows.iter().any(|r| r.live && r.id > settled.id);
-    Some((settled, newer_running))
+    let newer: Vec<&PipelineView> = view.rows.iter().filter(|r| r.id > settled.id).collect();
+    let unread = |r: &&PipelineView| r.incomplete || r.state == IconState::Unknown;
+    (!newer.iter().any(unread)).then(|| (settled, newer.iter().any(|r| r.live)))
 }
 
 /// Build the notifications one watch's rows imply, recording each in the ledger.

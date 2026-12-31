@@ -1184,10 +1184,11 @@ impl bridgewatch_core::client::Transport for Acting {
 
 /// ⛔ A tick whose future is dropped mid-poll records a watch's failure in
 /// its backoff but never stores the view it would have shown. The next tick
-/// defers that watch and must show what it has: nothing for a watch never
-/// seen, the older view for one seen before, and no panic either way.
+/// defers that watch and must say that it was not read: a watch never seen was
+/// left out, and one seen before was shown as it had been, green and without a
+/// word of the failure.
 #[tokio::test]
-async fn a_tick_dropped_mid_poll_leaves_the_next_one_showing_what_it_has() {
+async fn a_tick_dropped_mid_poll_leaves_a_watch_that_says_it_was_not_read() {
     const RAW: &str = r#"
         [accounts.lab]
         token = { env = "TOK" }
@@ -1240,8 +1241,12 @@ async fn a_tick_dropped_mid_poll_leaves_the_next_one_showing_what_it_has() {
 
         let tick = poller.tick().await;
         let fails = tick.snapshot.watches.iter().find(|w| w.id == "fails");
-        assert_eq!(fails.is_some(), seen_before, "{:?}", tick.snapshot.watches);
-        assert!(fails.is_none_or(|w| w.error.is_none()));
+        let fails = fails.expect("every watch is in every snapshot");
+        assert_eq!(fails.icon_state.map(|s| s.as_str()), Some("unknown"));
+        let error = fails.error.clone().unwrap_or_default();
+        assert!(error.contains("asked again"), "{seen_before}: {error}");
+        assert!(tick.snapshot.errors.contains(&format!("fails: {error}")));
+        assert_eq!(tick.snapshot.icon_state.as_str(), "unknown");
         assert!(tick.snapshot.watches.iter().any(|w| w.id == "slow"));
     }
 }

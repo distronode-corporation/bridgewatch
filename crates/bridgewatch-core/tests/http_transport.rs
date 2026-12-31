@@ -17,7 +17,7 @@ use bridgewatch_core::client::{
 
 /// A loopback server that reads one request head and writes `response`
 /// verbatim, then closes the connection, once per connection.
-fn serve(response: &'static str) -> String {
+fn serve(response: impl AsRef<[u8]> + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -28,7 +28,7 @@ fn serve(response: &'static str) -> String {
             while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
                 line.clear();
             }
-            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(response.as_ref());
             let _ = stream.flush();
         }
     });
@@ -62,10 +62,12 @@ async fn an_answer_that_is_too_long_is_refused_and_a_log_is_not() {
     let fits = whole(MAX_BODY_BYTES, None).await.unwrap();
     assert_eq!(fits.body.len(), MAX_BODY_BYTES);
 
-    let ClientError::Transport(message) = whole(MAX_BODY_BYTES + 1, None).await.unwrap_err() else {
-        panic!("a transport error");
+    // Not as a connection that failed: the next try gets the same answer.
+    let ClientError::Incomplete { message } = whole(MAX_BODY_BYTES + 1, None).await.unwrap_err()
+    else {
+        panic!("an answer that is not whole");
     };
-    assert_eq!(message, "the answer is longer than 16 MiB");
+    assert_eq!(message, "the answer to /x is longer than 16 MiB");
 
     let log = whole(MAX_BODY_BYTES + 1, Some(4)).await.unwrap();
     assert_eq!((log.body.as_str(), log.truncated), ("    ", true));
@@ -136,6 +138,41 @@ async fn every_header_the_clients_read_is_taken_from_the_response() {
         Some("https://elsewhere.example/")
     );
     assert!(!response.truncated);
+}
+
+/// ⛔ What says where a list goes on is kept as it came, from every header that
+/// says it. One that is not text used to be gone, and so was a second header:
+/// either way the list ended there.
+#[tokio::test]
+async fn a_paging_header_that_cannot_be_read_or_comes_twice_is_all_there() {
+    let paging = |headers: &[u8]| {
+        let mut answer = b"HTTP/1.1 200 OK\r\n".to_vec();
+        answer.extend_from_slice(headers);
+        answer.extend_from_slice(b"content-length: 2\r\nconnection: close\r\n\r\n[]");
+        let url = format!("{}/x", serve(answer));
+        async move {
+            let response = transport().execute(get(url, None)).await.unwrap();
+            (response.next_page, response.link)
+        }
+    };
+    let some = |text: &str| Some(text.to_string());
+
+    assert_eq!(
+        paging(b"x-next-page: 2\xff\r\nlink: <https://x/\xff>; rel=\"next\"\r\n").await,
+        (
+            some("2\u{fffd}"),
+            some("<https://x/\u{fffd}>; rel=\"next\"")
+        ),
+    );
+    assert_eq!(
+        paging(b"link: <https://x/1>; rel=\"prev\"\r\nlink: <https://x/3>; rel=\"next\"\r\n").await,
+        (
+            None,
+            some("<https://x/1>; rel=\"prev\", <https://x/3>; rel=\"next\"")
+        ),
+    );
+    // How GitLab says that a page is the last one.
+    assert_eq!(paging(b"x-next-page: \r\n").await, (None, None));
 }
 
 /// A 206 says where its bytes start: only a range that starts past zero

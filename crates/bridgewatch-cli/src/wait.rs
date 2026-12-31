@@ -307,15 +307,17 @@ impl Ended {
 }
 
 /// An answer no retry will change: the token is refused or has to be signed
-/// in again, the project is not there, or a list is longer than is read. A
-/// 429, a 5xx or a dropped connection is not one, and keeps the poller's
-/// backoff.
+/// in again, the project is not there, a list or an answer is longer than is
+/// read, or a request is one bridgewatch does not send (a next page on another
+/// host). A 429, a 5xx or a dropped connection is not one, and keeps the
+/// poller's backoff.
 fn refusal(plan: &Plan, error: &ClientError, text: Option<&str>) -> Option<String> {
     let status = match error {
         ClientError::Auth { status, .. } => format!(" (HTTP {status})"),
         ClientError::NotFound { .. } => " (HTTP 404)".to_string(),
         ClientError::SignInAgain { .. }
         | ClientError::Token { .. }
+        | ClientError::Unsupported { .. }
         | ClientError::Incomplete { .. } => String::new(),
         _ => return None,
     };
@@ -571,7 +573,7 @@ mod tests {
     use std::time::Duration;
 
     use bridgewatch_core::client::script::ScriptTransport;
-    use bridgewatch_core::client::{RequestRing, client_for};
+    use bridgewatch_core::client::{ClientError, RequestRing, ReqwestTransport, client_for};
     use bridgewatch_core::config::parse_str;
     use bridgewatch_core::poll::Poller;
     use bridgewatch_core::token::Secret;
@@ -933,6 +935,106 @@ show = { settled = 1 }
             assert_eq!(ended.code(), crate::exit::UNKNOWN);
             assert_eq!(requests_to(&script, TICK), polls, "{status}");
         }
+    }
+
+    /// A GitLab on loopback with pipeline 10 of [`A`], whose answer to every
+    /// request with `long` in it is one byte longer than is read.
+    fn answers_too_much(long: &'static str) -> String {
+        use std::io::{BufRead as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut asked = String::new();
+                let mut head = std::io::BufReader::new(&stream);
+                while head.read_line(&mut asked).is_ok_and(|n| n > 2) {}
+                let first = asked.lines().next().unwrap_or_default();
+                let body = if first.contains(long) {
+                    " ".repeat(bridgewatch_core::client::http::MAX_BODY_BYTES + 1)
+                } else if first.contains("/pipelines?") {
+                    list(&[pipeline(10, A, "success")])
+                } else {
+                    "[]".to_string()
+                };
+                let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+                // The client hangs up once it has read enough.
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        base
+    }
+
+    /// ⛔ An answer that is longer than is read is as long the next time. The
+    /// wait has no `--timeout`, and ends: with `unknown`, and the reason.
+    #[tokio::test]
+    async fn an_answer_that_is_too_long_ends_a_wait_that_has_no_timeout() {
+        for long in ["/pipelines?", "/pipelines/10/jobs"] {
+            let raw = format!(
+                "[accounts.gitlab]\nbase_url = \"{}\"\n\
+                 token = {{ env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }}\n\
+                 rate_limit_backoff = {{ max_secs = 1 }}\n\
+                 [[watches]]\nid = \"main-push\"\naccount = \"gitlab\"\nproject = 1\n\
+                 ref = \"main\"\npoll = {{ live_secs = 1, idle_secs = 1 }}\n",
+                answers_too_much(long)
+            );
+            let config = parse_str(&raw, Path::new("wait.toml"))
+                .expect("config")
+                .config;
+            let ring = RequestRing::default();
+            let transport = ReqwestTransport::new(Duration::from_secs(30)).expect("a transport");
+            let client = client_for(
+                &config.accounts["gitlab"],
+                &Secret::new("t"),
+                Arc::new(transport),
+                ring.clone(),
+            )
+            .expect("client");
+            let clients = BTreeMap::from([("gitlab".to_string(), client)]);
+            let mut poller = Poller::with_clients(&config, clients, ring).expect("poller");
+
+            let plan = Plan {
+                timeout: None,
+                ..plan()
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(20), wait(&mut poller, &plan))
+                .await
+                .expect("the wait ends by itself");
+            let Ended::Refused(why) = &ended else {
+                panic!("{long}: {ended:?}");
+            };
+            assert!(why.contains("is longer than 16 MiB"), "{long}: {why}");
+            assert_eq!(ended.code(), crate::exit::UNKNOWN, "{long}");
+        }
+    }
+
+    /// A list that is over a limit, or that says it goes on somewhere it is not
+    /// followed to, says the same next time: `unknown` at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_is_never_read_to_its_end_ends_a_wait_that_has_no_timeout() {
+        let too_long = list(&vec![pipeline(10, A, "success"); 10_001]);
+        let script = Arc::new(ScriptTransport::new());
+        always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        always(&script, "pipelines/10/jobs", 200, &too_long);
+        always(&script, "pipelines/10/bridges", 200, "[]");
+        let plan = Plan {
+            timeout: None,
+            ..plan()
+        };
+        let ended = wait(&mut poller(&script), &plan).await;
+        assert!(
+            matches!(&ended, Ended::Refused(why) if why.contains("more than 10000 entries")),
+            "{ended:?}"
+        );
+        assert_eq!(ended.code(), crate::exit::UNKNOWN);
+
+        let elsewhere = ClientError::Unsupported {
+            message: "a next page on another host".into(),
+        };
+        assert_eq!(
+            refusal(&plan, &elsewhere, None).as_deref(),
+            Some("account gitlab: a next page on another host")
+        );
     }
 
     /// A child that cannot be read for now is waited for: no verdict from the

@@ -474,6 +474,78 @@ fn a_failure_that_settles_under_a_running_push_is_still_a_failure() {
     assert!(notifications_for(&w, &view(&w, fixed), &mut ledger).is_empty());
 }
 
+/// ⛔ The failed pipeline, or a newer one, cannot be read on a tick. The green
+/// one before it is not the fix, and is still not when the read works again:
+/// "fixed again" is said once, for the pipeline that passed.
+#[test]
+fn a_pipeline_that_cannot_be_read_is_not_passed_over_for_the_green_one_before_it() {
+    let w = watch();
+    let green = row(9, "deployed", "live", false, &[]);
+    let red = row(10, "failed", "absent", false, &["lint"]);
+    // As a job list that failed leaves it, and as a verdict script does that
+    // cannot judge it.
+    let mut unread = row(10, "unknown", "absent", false, &[]);
+    unread.incomplete = true;
+    let unjudged = row(10, "unknown", "absent", false, &[]);
+    let mut newer = row(11, "running", "absent", true, &[]);
+    newer.incomplete = true;
+    for rows in [
+        vec![unread, green.clone()],
+        vec![unjudged, green.clone()],
+        vec![newer, green.clone()],
+    ] {
+        let mut ledger = baselined(&w);
+        notifications_for(&w, &view(&w, vec![red.clone(), green.clone()]), &mut ledger);
+        assert!(ledger.is_failing(&w.id));
+
+        let case = format!("{} {}", rows[0].id, rows[0].state);
+        let out = notifications_for(&w, &view(&w, rows), &mut ledger);
+        assert!(out.is_empty(), "{case}: {:?}", kinds(&out));
+        assert!(ledger.is_failing(&w.id), "{case}");
+
+        let back = view(&w, vec![red.clone(), green.clone()]);
+        assert!(
+            notifications_for(&w, &back, &mut ledger).is_empty(),
+            "{case}"
+        );
+        assert!(ledger.is_failing(&w.id), "{case}");
+
+        let fixed = view(
+            &w,
+            vec![row(12, "deployed", "live", false, &[]), red.clone()],
+        );
+        let out = notifications_for(&w, &fixed, &mut ledger);
+        assert_eq!(kinds(&out), ["recovered"], "{case}");
+        assert_eq!(out[0].pipeline_id, 12);
+    }
+}
+
+/// ⛔ Nor the other way round: the pipeline that fixed a watch cannot be read
+/// on a tick, and the failed one below it does not make the watch failing. Its
+/// fix would be announced a second time.
+#[test]
+fn a_fix_that_cannot_be_read_for_a_tick_is_not_announced_twice() {
+    let w = watch();
+    let mut ledger = baselined(&w);
+    let red = row(20, "failed", "absent", false, &["lint"]);
+    let fixed = view(
+        &w,
+        vec![row(21, "deployed", "live", false, &[]), red.clone()],
+    );
+    notifications_for(&w, &view(&w, vec![red]), &mut ledger);
+    assert_eq!(
+        kinds(&notifications_for(&w, &fixed, &mut ledger)),
+        ["recovered"]
+    );
+
+    let mut unread = fixed.clone();
+    unread.mark_unread();
+    unread.error = Some("transport error".into());
+    assert!(notifications_for(&w, &unread, &mut ledger).is_empty());
+    assert!(!ledger.is_failing(&w.id));
+    assert!(notifications_for(&w, &fixed, &mut ledger).is_empty());
+}
+
 /// A green watch that stays green never says "fixed again".
 #[test]
 fn a_green_watch_is_never_fixed_again() {

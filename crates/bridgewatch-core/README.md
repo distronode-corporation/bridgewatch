@@ -113,7 +113,8 @@ This is the whole contract; the GUI renders exactly this and computes nothing.
   "watches": [{
     "id": "main-push",
     "role": "primary",                     // "primary" | "secondary"
-    "icon_state": "deployed_with_failure", // null for a secondary watch, always
+    "icon_state": "deployed_with_failure", // null for a secondary watch, always, and for a
+                                           // primary one that matched no pipeline
     "error": null,
     "jobs": "all",                         // show.jobs, else ui.jobs: "all" | "failures".
                                            // Presentation only; rows carry every job either way

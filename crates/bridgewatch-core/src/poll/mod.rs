@@ -93,11 +93,14 @@ struct WatchState {
     not_found_hint: Option<String>,
     /// The last view this watch produced.
     ///
-    /// ⛔ It is what a failed list request falls back to. Returning no rows
-    /// there drops the primary watch's icon to `unknown` for a doubled interval
-    /// over a single dropped connection, while the cache still holds every
-    /// detail the last tick built — an answer that is both wrong and available.
+    /// ⛔ It is what a failed list request falls back to, so that a failure
+    /// somebody has to look at does not leave the screen over a dropped
+    /// connection. Marked with [`WatchView::mark_unread`]: what was green in it
+    /// is `unknown` until a list is read again.
     last_view: Option<WatchView>,
+    /// A poll was begun whose view was never stored: the tick was dropped (its
+    /// future cancelled) before it ended. `last_view` is older than that poll.
+    unfinished: bool,
     /// What the deploy-time history knows this watch by
     /// ([`crate::eta::watch_key`]).
     key: String,
@@ -107,6 +110,32 @@ struct WatchState {
     /// is a commit known to have no title to show. Trimmed to this tick's rows.
     titles: HashMap<String, Option<String>>,
 }
+
+impl WatchState {
+    /// The watch when its pipelines were not listed, and why: the rows of the
+    /// last view, if there is one, as far as they still say anything.
+    fn unread(&self, error: String) -> WatchView {
+        let mut view = self.last_view.clone().unwrap_or_else(|| WatchView {
+            id: self.watch.id.clone(),
+            name: self.watch.display_name().map(str::to_string),
+            role: self.watch.role,
+            icon_state: None,
+            rows: Vec::new(),
+            error: None,
+            jobs: self.jobs_mode,
+            provider: self.provider,
+            actions: self.actions,
+        });
+        view.error = Some(error);
+        view.mark_unread();
+        view
+    }
+}
+
+/// Why a watch that waits after an error has nothing newer to show, when the
+/// tick that met the error was stopped before it could say so.
+const NOT_READ_YET: &str =
+    "the last request failed or was stopped; it is asked again after a pause";
 
 /// The most commit titles one watch asks for in one tick. On GitLab each is a
 /// request (`/repository/commits/{sha}`), answered once per commit and kept,
@@ -219,6 +248,7 @@ impl Poller {
                 cache: PipelineCache::new(),
                 last_bridges: HashMap::new(),
                 last_view: None,
+                unfinished: false,
                 titles: HashMap::new(),
             });
         }
@@ -697,34 +727,25 @@ impl Poller {
                     // As every watch's error is listed: a front end matches
                     // `<id>: <error>` to show the watch's name instead.
                     errors.push(format!("{}: {error}", state.watch.id));
-                    views.push(WatchView {
-                        id: state.watch.id.clone(),
-                        name: state.watch.display_name().map(str::to_string),
-                        role: state.watch.role,
-                        icon_state: None,
-                        rows: Vec::new(),
-                        error: Some(error),
-                        jobs: state.jobs_mode,
-                        provider: state.provider,
-                        actions: state.actions,
-                    });
+                    views.push(state.unread(error));
                 }
                 Turn::SitOut => {
-                    // ⚠ Usually the view the failing poll left, error and all.
-                    // A tick dropped mid-poll (its future cancelled) records the
-                    // failure in the policy but never stores the view, so the
-                    // watch may have none yet, or only an older one without the
-                    // error: shown as it is, never assumed.
-                    if let Some(view) = &state.last_view {
-                        if let Some(e) = &view.error {
-                            errors.push(format!("{}: {e}", state.watch.id));
-                        }
-                        // Nothing was fetched, but time still passed: the
-                        // elapsed half of an estimate is re-read.
-                        let mut view = view.clone();
-                        annotate_eta(&self.eta, state, &mut view, now);
-                        views.push(view);
-                    }
+                    // The view the failing poll left, error and all. ⛔ Unless
+                    // that poll never got to leave one: what there is from
+                    // before it does not say how the watch is doing now.
+                    let mut view = match &state.last_view {
+                        Some(view) if !state.unfinished => view.clone(),
+                        _ => state.unread(NOT_READ_YET.to_string()),
+                    };
+                    errors.extend(
+                        view.error
+                            .iter()
+                            .map(|e| format!("{}: {e}", state.watch.id)),
+                    );
+                    // Nothing was fetched, but time still passed: the elapsed
+                    // half of an estimate is re-read.
+                    annotate_eta(&self.eta, state, &mut view, now);
+                    views.push(view);
                 }
                 Turn::Poll => {
                     // A Poll turn is only given to a watch whose account has a client.
@@ -760,6 +781,7 @@ impl Poller {
                         &mut self.ledger,
                     ));
                     state.last_view = Some(view.clone());
+                    state.unfinished = false;
                     views.push(view);
                 }
             }
@@ -1081,6 +1103,7 @@ async fn poll_watch(
     owner: Option<Result<String, ClientError>>,
     titles: bool,
 ) -> (WatchView, Option<ClientError>, bool, RowErrors) {
+    state.unfinished = true;
     let project = state.watch.project.clone();
     let query = list_query(&state.watch, &state.rules);
     // `owner` is `Some` for a `mine` watch only: who to hold the list to,
@@ -1107,28 +1130,9 @@ async fn poll_watch(
                 (ClientError::NotFound { .. }, Some(hint)) => format!("{e}. {hint}"),
                 _ => e.to_string(),
             };
-            // Keep the last frame rather than blanking the watch. The cache is
-            // intact, so the only thing this tick learned is that one request
-            // did not arrive, and the honest way to say that is an error
-            // alongside the rows — not `unknown` where a verdict already exists.
-            let view = match &state.last_view {
-                Some(previous) => WatchView {
-                    error: Some(message),
-                    ..previous.clone()
-                },
-                None => WatchView {
-                    id: state.watch.id.clone(),
-                    name: state.watch.display_name().map(str::to_string),
-                    role: state.watch.role,
-                    icon_state: None,
-                    rows: Vec::new(),
-                    error: Some(message),
-                    jobs: state.jobs_mode,
-                    provider: state.provider,
-                    actions: state.actions,
-                },
-            };
-            return (view, Some(e), sent, RowErrors::new());
+            // The rows are kept rather than blanked, so a failure stays on
+            // screen; what they say beyond that is no longer known.
+            return (state.unread(message), Some(e), sent, RowErrors::new());
         }
     };
     state.policy.on_success();
