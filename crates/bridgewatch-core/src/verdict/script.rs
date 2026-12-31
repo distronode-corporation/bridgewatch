@@ -104,18 +104,25 @@ impl VerdictScript {
     /// Compile a script from a file. A leading `~` is expanded.
     pub fn from_path(path: &Path) -> Result<Self, ScriptError> {
         let path = crate::config::expand_tilde(path);
+        let unreadable = |source| ScriptError::Io {
+            path: path.display().to_string(),
+            source,
+        };
         // One byte more than fits, so a file that is too long is known without
-        // reading the rest of it.
-        let mut source = String::new();
+        // reading the rest of it. Its length first: that byte can be in the
+        // middle of a character, which would read as a file that is not UTF-8.
+        let mut bytes = Vec::new();
         std::fs::File::open(&path)
             .and_then(|file| {
                 file.take(MAX_SOURCE_BYTES as u64 + 1)
-                    .read_to_string(&mut source)
+                    .read_to_end(&mut bytes)
             })
-            .map_err(|source| ScriptError::Io {
-                path: path.display().to_string(),
-                source,
-            })?;
+            .map_err(unreadable)?;
+        if bytes.len() > MAX_SOURCE_BYTES {
+            return Err(ScriptError::TooLong);
+        }
+        let source = String::from_utf8(bytes)
+            .map_err(|e| unreadable(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
         Self::from_source(&source)
     }
 

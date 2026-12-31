@@ -475,16 +475,26 @@ mod scripts {
 
         let file =
             std::env::temp_dir().join(format!("bw-verdict-long-{}.rhai", std::process::id()));
-        std::fs::write(&file, format!("{fits} ")).unwrap();
-        for refused in [
-            VerdictScript::from_source(&format!("{fits} ")),
-            VerdictScript::from_path(&file),
-        ] {
-            assert_eq!(
-                refused.expect_err("too long").to_string(),
-                "verdict script is longer than 256 KiB"
-            );
+        // The second one ends in the middle of a character where the reading
+        // stops: too long, and not "not UTF-8".
+        for long in [format!("{fits} "), format!("{fits}é")] {
+            std::fs::write(&file, &long).unwrap();
+            for refused in [
+                VerdictScript::from_source(&long),
+                VerdictScript::from_path(&file),
+            ] {
+                assert_eq!(
+                    refused.expect_err("too long").to_string(),
+                    "verdict script is longer than 256 KiB"
+                );
+            }
         }
+        std::fs::write(&file, b"\"running\" // \xff").unwrap();
+        let refused = VerdictScript::from_path(&file).expect_err("not UTF-8");
+        assert!(
+            refused.to_string().contains("cannot read verdict script"),
+            "{refused}"
+        );
         std::fs::remove_file(&file).unwrap();
     }
 
