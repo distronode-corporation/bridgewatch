@@ -79,7 +79,7 @@ use std::sync::{Arc, Mutex};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
-use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
+use super::http::{Conn, HttpRequest, HttpResponse, ListSize, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::github as wire;
 use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
@@ -249,8 +249,10 @@ impl GitHubClient {
         // onto the second.
         let mut seen: HashSet<u64> = HashSet::new();
         let mut from = path.to_string();
+        let mut size = ListSize::default();
         for _ in 0..GROUP_PAGES {
             let (page, meta) = self.get_json::<wire::RunsResponse>(&from).await?;
+            size.add(path, page.workflow_runs.len(), meta.bytes)?;
             runs.extend(page.workflow_runs.into_iter().filter(|r| seen.insert(r.id)));
             let next = meta.link.as_deref().and_then(next_link);
             let workflow_url = |file: &str| self.workflow_url(repo, file);
@@ -388,7 +390,9 @@ impl GitHubClient {
             repo_segment(project)?
         );
         let (pages, more) = self
-            .get_paginated::<wire::JobsResponse>(&path, JOB_PAGES)
+            .get_paginated(&path, JOB_PAGES, |page: &wire::JobsResponse| {
+                page.jobs.len()
+            })
             .await?;
         if more {
             return Err(ClientError::Incomplete {
@@ -527,7 +531,7 @@ impl GitHubClient {
     ) -> Result<(Vec<Project>, bool), ClientError> {
         let path = "/user/repos?sort=pushed&direction=desc&per_page=100&page=1";
         let (pages, truncated) = self
-            .get_paginated::<Vec<wire::Repository>>(path, max_pages.max(1))
+            .get_paginated(path, max_pages.max(1), Vec::<wire::Repository>::len)
             .await?;
         let needle = search
             .map(str::trim)
@@ -782,11 +786,14 @@ impl GitHubClient {
         &self,
         first: &str,
         max_pages: u32,
+        items: impl Fn(&T) -> usize,
     ) -> Result<(Vec<T>, bool), ClientError> {
         let mut out = Vec::new();
         let mut path = first.to_string();
+        let mut size = ListSize::default();
         for _ in 0..max_pages.max(1) {
             let (value, meta) = self.get_json::<T>(&path).await?;
+            size.add(first, items(&value), meta.bytes)?;
             out.push(value);
             let Some(next) = meta.link.as_deref().and_then(next_link) else {
                 return Ok((out, false));
@@ -850,6 +857,7 @@ impl GitHubClient {
         Ok((
             value,
             ResponseMeta {
+                bytes: response.body.len(),
                 link: response.link,
                 oauth_scopes: response.oauth_scopes,
             },
@@ -920,6 +928,7 @@ fn runs_path(repo: &str, workflow: Option<&str>, parts: &[String]) -> String {
 
 /// What a caller may need from the response beyond its body.
 struct ResponseMeta {
+    bytes: usize,
     link: Option<String>,
     oauth_scopes: Option<String>,
 }

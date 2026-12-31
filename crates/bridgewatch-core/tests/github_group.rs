@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use bridgewatch_core::client::http::{HttpRequest, HttpResponse, Transport};
+use bridgewatch_core::client::http::{HttpRequest, HttpResponse, MAX_LIST_BYTES, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, GitHubClient, ListQuery, RequestRing};
 use bridgewatch_core::config::{Account, Config, GroupMode, ProjectRef, Provider};
 use bridgewatch_core::model::{Bridge, Pipeline};
@@ -2312,6 +2312,29 @@ async fn a_push_with_no_end_is_an_error_and_not_the_runs_read_so_far() {
         .unwrap_err();
     assert!(error.to_string().contains("one whole commit"), "{error}");
     assert_eq!(transport.seen().len(), pages as usize);
+}
+
+/// ⛔ The pages of runs are held to the total of any list: the runs of the first
+/// page are not handed back as the push when the second one is too much.
+#[tokio::test]
+async fn a_list_of_runs_over_its_total_is_an_error() {
+    let (transport, query) = page_of_two(
+        &[
+            Run::push(4102, "CI", "2026-09-18T09:00:00Z", "success"),
+            Run::push(4101, "Lint", "2026-09-18T09:00:00Z", "success"),
+        ],
+        true,
+    );
+    let last = runs_page(&[Run::push(4100, "Docs", "2026-09-18T09:00:00Z", "failure")]);
+    transport.on(&more_runs(2), Reply::ok(last + &" ".repeat(MAX_LIST_BYTES)));
+    let error = client(transport)
+        .list_pipelines(&repo(), &query)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the list /repos/acme-corp/monorepo/actions/runs has more than 32 MiB"
+    );
 }
 
 /// A group whose time cannot be read cannot have lost a member to the next

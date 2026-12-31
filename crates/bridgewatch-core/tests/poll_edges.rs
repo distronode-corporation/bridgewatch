@@ -353,11 +353,15 @@ fn said(tick: &bridgewatch_core::poll::Tick) -> (&'static str, bool, Vec<&'stati
 
 /// ⛔ Everything that was read is green and the deploy marker succeeded, but a
 /// child's list has more pages than are read, its jobs or the bridges it has
-/// itself. The missing part may hold the job that failed: no green verdict, an
+/// itself, or more entries than a list may have. The missing part may hold the job that failed: no green verdict, an
 /// error, and no word of a deploy until a later tick reads all of it.
 #[tokio::test]
 async fn a_child_list_too_long_to_read_is_unknown_and_announces_nothing() {
-    for (depth, list) in [(1, "/pipelines/8/jobs"), (2, "/pipelines/8/bridges")] {
+    for (depth, list, over) in [
+        (1, "/pipelines/8/jobs", "more than 100 pages"),
+        (2, "/pipelines/8/bridges", "more than 100 pages"),
+        (1, "/pipelines/8/jobs", "more than 10000 entries"),
+    ] {
         let raw = format!("{DEPLOYS}dive = {{ bridges = \"*\", depth = {depth} }}\n");
         let t = Arc::new(ScriptTransport::new());
         let mut poller = scripted(&raw, &t);
@@ -375,20 +379,25 @@ async fn a_child_list_too_long_to_read_is_unknown_and_announces_nothing() {
         if depth == 2 {
             t.reply("/pipelines/8/jobs", 200, "[]");
         }
-        for next in 2..=101 {
-            t.reply_with(
-                list,
-                HttpResponse {
-                    next_page: Some(next.to_string()),
-                    ..HttpResponse::plain(200, "[]")
-                },
-            );
+        if over.ends_with("entries") {
+            let green = child_job(80, "test", "success");
+            t.reply(list, 200, &format!("[{}]", vec![green; 10_001].join(",")));
+        } else {
+            for next in 2..=101 {
+                t.reply_with(
+                    list,
+                    HttpResponse {
+                        next_page: Some(next.to_string()),
+                        ..HttpResponse::plain(200, "[]")
+                    },
+                );
+            }
         }
         let tick = poller.tick().await;
         assert_eq!(said(&tick), ("unknown", true, vec![]), "{list}");
         assert_eq!(tick.snapshot.icon_state.as_str(), "unknown");
         let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
-        assert!(error.contains("more than 100 pages"), "{error}");
+        assert!(error.contains(over), "{error}");
 
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         poll_of(&t, &moved(7, "success"), &passed, &child);

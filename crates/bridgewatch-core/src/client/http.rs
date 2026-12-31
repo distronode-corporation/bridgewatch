@@ -833,6 +833,46 @@ impl Transport for ReqwestTransport {
 /// [`HttpRequest::tail_bytes`]).
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// The most entries one list may have, over all its pages.
+pub const MAX_LIST_ITEMS: usize = 10_000;
+
+/// The most bytes the pages of one list may have together, decompressed.
+pub const MAX_LIST_BYTES: usize = 32 * 1024 * 1024;
+
+/// What the pages of one list come to so far.
+#[derive(Debug, Default)]
+pub(crate) struct ListSize {
+    items: usize,
+    bytes: usize,
+}
+
+impl ListSize {
+    /// Counts one more page of the list at `path`, before anything of it is kept.
+    ///
+    /// ⛔ A list over a limit is an error, never the pages read so far: what is
+    /// missing from them can be the job that failed.
+    pub(crate) fn add(
+        &mut self,
+        path: &str,
+        items: usize,
+        bytes: usize,
+    ) -> Result<(), ClientError> {
+        self.items += items;
+        self.bytes += bytes;
+        let over = if self.items > MAX_LIST_ITEMS {
+            format!("{MAX_LIST_ITEMS} entries")
+        } else if self.bytes > MAX_LIST_BYTES {
+            format!("{} MiB", MAX_LIST_BYTES / (1024 * 1024))
+        } else {
+            return Ok(());
+        };
+        let list = path.split('?').next().unwrap_or(path);
+        Err(ClientError::Incomplete {
+            message: format!("the list {list} has more than {over}"),
+        })
+    }
+}
+
 /// A whole body, refused as soon as it is longer than [`MAX_BODY_BYTES`].
 async fn whole_body(mut response: reqwest::Response) -> Result<String, ClientError> {
     let mut bytes = Vec::new();

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::http::{Conn, HttpResponse, RequestRing, Transport};
+use super::http::{Conn, HttpResponse, ListSize, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::gitlab as wire;
 use super::{CiClient, ClientError};
@@ -567,9 +567,11 @@ impl GitLabClient {
     ) -> Result<(Vec<T>, bool), ClientError> {
         let mut out: Vec<T> = Vec::new();
         let mut page = 1u32;
+        let mut size = ListSize::default();
         loop {
             let path = format!("{prefix}per_page=100&page={page}");
-            let (items, next) = self.get_json_paged::<Vec<T>>(&path).await?;
+            let (items, next, bytes) = self.get_json_paged::<Vec<T>>(&path).await?;
+            size.add(&path, items.len(), bytes)?;
             out.extend(items);
             let next = match next.as_deref().map(str::trim) {
                 None | Some("") => return Ok((out, false)),
@@ -605,21 +607,21 @@ impl GitLabClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        self.get_json_paged::<T>(path).await.map(|(v, _)| v)
+        self.get_json_paged::<T>(path).await.map(|(v, ..)| v)
     }
 
-    /// One `GET`, decoded, with `x-next-page` as it came.
+    /// One `GET`, decoded, with `x-next-page` as it came and the body's length.
     async fn get_json_paged<T: DeserializeOwned>(
         &self,
         path: &str,
-    ) -> Result<(T, Option<String>), ClientError> {
+    ) -> Result<(T, Option<String>, usize), ClientError> {
         let (value, response) = self
             .conn
             .get_json::<T>(self.conn.request("GET", path), |r| {
                 status_error(r.status, path, r.retry_after)
             })
             .await?;
-        Ok((value, response.next_page))
+        Ok((value, response.next_page, response.body.len()))
     }
 }
 

@@ -16,7 +16,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use bridgewatch_core::client::http::{HttpRequest, Transport};
+use bridgewatch_core::client::http::{HttpRequest, MAX_LIST_BYTES, MAX_LIST_ITEMS, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, GitLabClient, ListQuery, RequestRing};
 use bridgewatch_core::config::{Account, AuthHeader, ProjectRef, Provider};
 use bridgewatch_core::status::Status;
@@ -181,6 +181,64 @@ async fn a_list_that_does_not_end_is_refused_after_a_hundred_pages() {
         "{error}"
     );
     assert_eq!(transport.paths().len(), 100);
+}
+
+/// A list may have 10,000 entries over all its pages, however many a page
+/// holds. One more is an error, not the entries read so far.
+#[tokio::test]
+async fn a_list_of_more_than_ten_thousand_entries_is_an_error() {
+    let entries = |n: usize| {
+        format!(
+            "[{}]",
+            vec![r#"{"id":1,"name":"a","status":"success"}"#; n].join(",")
+        )
+    };
+    for (last, whole) in [(MAX_LIST_ITEMS - 1, true), (MAX_LIST_ITEMS, false)] {
+        let transport = Canned::new(vec![
+            (200, entries(1), Some("2".into())),
+            (200, entries(last), None),
+        ]);
+        let (client, _) = client_with(transport, AuthHeader::PrivateToken);
+        let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await;
+        match jobs {
+            Ok(jobs) => assert!(whole && jobs.len() == MAX_LIST_ITEMS, "{}", jobs.len()),
+            Err(error) => assert_eq!(
+                (whole, error.to_string().as_str()),
+                (
+                    false,
+                    "the list /projects/1/pipelines/42/jobs has more than 10000 entries"
+                )
+            ),
+        }
+    }
+}
+
+/// The pages of one list may have 32 MiB together, each of them within the limit
+/// of one answer. One byte more is an error.
+#[tokio::test]
+async fn a_list_of_more_than_32_mib_is_an_error() {
+    let entry = r#"[{"id":1,"name":"a","status":"success"}"#;
+    let page = |bytes: usize| format!("{entry}{}]", " ".repeat(bytes - entry.len() - 1));
+    let quarter = MAX_LIST_BYTES / 4;
+    for (last, whole) in [(quarter, true), (quarter + 1, false)] {
+        let transport = Canned::new(vec![
+            (200, page(quarter), Some("2".into())),
+            (200, page(quarter), Some("3".into())),
+            (200, page(quarter), Some("4".into())),
+            (200, page(last), None),
+        ]);
+        let (client, _) = client_with(transport, AuthHeader::PrivateToken);
+        match client.pipeline_bridges(&ProjectRef::Id(1), 42).await {
+            Ok(bridges) => assert!(whole && bridges.len() == 4, "{}", bridges.len()),
+            Err(error) => assert_eq!(
+                (whole, error.to_string().as_str()),
+                (
+                    false,
+                    "the list /projects/1/pipelines/42/bridges has more than 32 MiB"
+                )
+            ),
+        }
+    }
 }
 
 /// Statuses map to the error the poller reacts to.

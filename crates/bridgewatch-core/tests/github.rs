@@ -21,7 +21,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use bridgewatch_core::client::http::{HttpRequest, HttpResponse, Transport};
+use bridgewatch_core::client::http::{HttpRequest, HttpResponse, MAX_LIST_ITEMS, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, GitHubClient, ListQuery, RequestRing};
 use bridgewatch_core::config::{Account, AuthHeader, Config, ProjectRef, Provider};
 use bridgewatch_core::poll::Poller;
@@ -1805,6 +1805,25 @@ async fn jobs_pagination_stops_at_its_cap_and_follows_a_bare_origin() {
     let (client, _) = github_client(transport.clone());
     assert_eq!(client.pipeline_jobs(&repo(), 4001).await.unwrap().len(), 1);
     assert_eq!(transport.paths()[1], "");
+}
+
+/// A page with more jobs than a list may have is an error, whatever its place.
+#[tokio::test]
+async fn a_run_with_more_jobs_than_a_list_may_have_is_an_error() {
+    let job = job_body(
+        1,
+        "build",
+        "success",
+        "2026-09-18T09:00:30Z",
+        "2026-09-18T09:01:00Z",
+    );
+    let transport = Scripted::new(vec![Reply::ok(&jobs_body(&vec![job; MAX_LIST_ITEMS + 1]))]);
+    let (client, _) = github_client(transport);
+    let error = client.pipeline_jobs(&repo(), 4001).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the list /repos/acme-corp/monorepo/actions/runs/4001/jobs has more than 10000 entries"
+    );
 }
 
 /// A job that did not fail, or a project that is not `owner/repo`, costs no
