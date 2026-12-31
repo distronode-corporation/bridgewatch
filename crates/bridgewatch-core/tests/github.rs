@@ -1765,17 +1765,11 @@ async fn a_redirect_and_an_unlisted_status_are_errors_of_their_own() {
     ));
 }
 
-/// The jobs pagination stops at its cap and says so, rather than reading
-/// forever; and a next link naming only the origin is the API root.
+/// The jobs pagination stops at its cap with an error, rather than reading
+/// forever or handing back the jobs read so far; a list that ends on the last
+/// page is whole; and a next link naming only the origin is the API root.
 #[tokio::test]
 async fn jobs_pagination_stops_at_its_cap_and_follows_a_bare_origin() {
-    // A listening subscriber, so the warning's fields are evaluated.
-    let _log = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .with_test_writer()
-            .finish(),
-    );
     let next =
         "<https://api.github.com/repositories/1/actions/runs/4001/jobs?page=2>; rel=\"next\"";
     let page = jobs_body(&[job_body(
@@ -1788,9 +1782,21 @@ async fn jobs_pagination_stops_at_its_cap_and_follows_a_bare_origin() {
     let pages = bridgewatch_core::client::github::JOB_PAGES as usize;
     let transport = Scripted::new((0..pages).map(|_| Reply::ok(&page).link(next)).collect());
     let (client, _) = github_client(transport.clone());
-    let jobs = client.pipeline_jobs(&repo(), 4001).await.unwrap();
-    assert_eq!(jobs.len(), pages);
+    let error = client.pipeline_jobs(&repo(), 4001).await.unwrap_err();
+    assert!(error.to_string().contains("run 4001"), "{error}");
     assert_eq!(transport.paths().len(), pages, "no page past the cap");
+
+    let transport = Scripted::new(
+        (1..=pages)
+            .map(|n| match n == pages {
+                true => Reply::ok(&page),
+                false => Reply::ok(&page).link(next),
+            })
+            .collect(),
+    );
+    let (client, _) = github_client(transport.clone());
+    let jobs = client.pipeline_jobs(&repo(), 4001).await.unwrap();
+    assert_eq!(jobs.len(), pages, "ten pages and no eleventh are the list");
 
     let transport = Scripted::new(vec![
         Reply::ok(&page).link("<https://api.github.com>; rel=\"next\""),

@@ -111,23 +111,53 @@ async fn jobs_paginate_on_x_next_page() {
     assert!(paths[1].contains("page=2"), "{paths:?}");
 }
 
-/// An instance that echoes the current page back must not loop forever.
+/// A next page that is not the one after this one says nothing about where the
+/// list ends, so it is an error and never the pages read so far: the same page
+/// again (which must not loop forever either), an earlier one, one further on,
+/// and one that is no number.
 #[tokio::test]
-async fn pagination_stops_when_the_next_page_does_not_advance() {
+async fn a_next_page_that_does_not_follow_is_an_error_not_the_end_of_the_list() {
     let body = r#"[{"id":1,"name":"a","status":"success"}]"#.to_string();
-    let transport = Canned::new(vec![
-        (200, body.clone(), Some("1".into())),
-        (200, body, Some("1".into())),
-    ]);
-    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+    let page = |next: &str| (200, body.clone(), Some(next.to_string()));
+    for (pages, asked) in [
+        (vec![page("1")], 1),
+        (vec![page("3")], 1),
+        (vec![page("two")], 1),
+        (vec![page("-2")], 1),
+        (vec![page("99999999999999999999")], 1),
+        (vec![page("2"), page("1")], 2),
+        (vec![page("2"), page("2")], 2),
+    ] {
+        let named = pages.last().and_then(|p| p.2.clone()).unwrap();
+        let transport = Canned::new(pages.clone());
+        let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+        let error = client
+            .pipeline_jobs(&ProjectRef::Id(1), 42)
+            .await
+            .expect_err("jobs");
+        assert!(error.to_string().contains(&format!("{named:?}")), "{error}");
+        assert_eq!(transport.paths().len(), asked, "{:?}", transport.paths());
 
+        let transport = Canned::new(pages);
+        let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+        let error = client
+            .pipeline_bridges(&ProjectRef::Id(1), 42)
+            .await
+            .expect_err("bridges");
+        assert!(error.to_string().contains(&format!("{named:?}")), "{error}");
+        assert_eq!(transport.paths().len(), asked);
+    }
+}
+
+/// An empty `x-next-page` is how GitLab says that there is no further page.
+#[tokio::test]
+async fn an_empty_next_page_is_the_end_of_the_list() {
+    let body = r#"[{"id":1,"name":"a","status":"success"}]"#.to_string();
+    let transport = Canned::new(vec![(200, body, Some(String::new()))]);
+    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
     let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await.unwrap();
     assert_eq!(jobs.len(), 1);
-    assert_eq!(
-        transport.paths().len(),
-        1,
-        "one request, not an infinite loop"
-    );
+    assert_eq!(transport.paths().len(), 1);
 }
 
 /// A list of jobs that never ends is an error, not the jobs read so far.

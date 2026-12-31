@@ -603,11 +603,12 @@ async fn one_commit_pushed_to_two_branches_is_two_rows() {
     assert_eq!(rows[1].ref_name, "main");
 }
 
-/// ⛔ A page that came back full may have cut its oldest group in half, and a
-/// half group is a wrong verdict: the run that did not fit could be the red
-/// one. The groups whose window reaches the oldest run on the page are dropped.
+/// ⛔ A page that the list goes on after may have cut its oldest group in half,
+/// and a half group is a wrong verdict: the run that did not fit could be the
+/// red one. The groups whose window reaches the oldest run on the page are
+/// dropped. A page that is full and the last one has cut nothing.
 #[tokio::test]
-async fn a_full_page_drops_the_oldest_group_rather_than_show_half_of_it() {
+async fn a_page_with_more_after_it_drops_the_oldest_group_rather_than_show_half_of_it() {
     let older = |id, name, created| Run {
         id,
         name,
@@ -624,12 +625,11 @@ async fn a_full_page_drops_the_oldest_group_rather_than_show_half_of_it() {
         older(4202, "Lint", "2026-09-18T09:00:00Z"),
         older(4201, "CI", "2026-09-18T09:00:00Z"),
     ]);
-    let full = "/repos/acme-corp/monorepo/actions/runs?branch=main&event=push&exclude_pull_requests=true&per_page=4&page=1";
-    let roomy = "/repos/acme-corp/monorepo/actions/runs?branch=main&event=push&exclude_pull_requests=true&per_page=5&page=1";
+    let path = "/repos/acme-corp/monorepo/actions/runs?branch=main&event=push&exclude_pull_requests=true&per_page=4&page=1";
     let transport = Routed::new()
-        .on(full, Reply::ok(page.clone()))
-        .on(roomy, Reply::ok(page));
-    let client = client(transport);
+        .on(path, Reply::ok(page.clone()).link(&next_runs(2)))
+        .on(path, Reply::ok(page));
+    let client = client(transport.clone());
 
     let rows = client
         .list_pipelines(&repo(), &grouped("push", 4, 90))
@@ -638,18 +638,29 @@ async fn a_full_page_drops_the_oldest_group_rather_than_show_half_of_it() {
     assert_eq!(
         ids(&rows),
         [4302],
-        "four of four asked for: the older push may have a third run on page 2"
+        "the older push may have a third run on page 2"
     );
+    assert_eq!(transport.seen().len(), 1, "a whole group needs no page 2");
 
     let rows = client
-        .list_pipelines(&repo(), &grouped("push", 5, 90))
+        .list_pipelines(&repo(), &grouped("push", 4, 90))
         .await
         .unwrap();
     assert_eq!(
         ids(&rows),
         [4302, 4202],
-        "four of five: the page is everything there is, so both groups are whole"
+        "four of four asked for and no next page: both groups are whole"
     );
+}
+
+/// The `Link` header of a runs page that names page `page` as the next one.
+fn next_runs(page: u32) -> String {
+    format!("<https://api.github.com{}>; rel=\"next\"", more_runs(page))
+}
+
+/// The path [`next_runs`] names.
+fn more_runs(page: u32) -> String {
+    format!("/repositories/99/actions/runs?branch=main&event=push&per_page=2&page={page}")
 }
 
 // ---------------------------------------------------------------------------
@@ -2201,17 +2212,21 @@ async fn a_rebuilt_row_is_asked_by_commit_and_actor_and_found_by_any_of_its_runs
     );
 }
 
-fn page_of_two(per_page: &str, runs: &[Run]) -> (Arc<Routed>, ListQuery) {
-    let path = format!(
-        "/repos/acme-corp/monorepo/actions/runs?branch=main&event=push&exclude_pull_requests=true&per_page={per_page}&page=1"
-    );
-    let transport = Routed::new().on(&path, Reply::ok(runs_page(runs)));
-    (transport, grouped("push", per_page.parse().unwrap(), 90))
+/// The first page of a watch that asks for two runs a page, with more after it
+/// when `more` says so.
+fn page_of_two(runs: &[Run], more: bool) -> (Arc<Routed>, ListQuery) {
+    let path = "/repos/acme-corp/monorepo/actions/runs?branch=main&event=push&exclude_pull_requests=true&per_page=2&page=1";
+    let page = Reply::ok(runs_page(runs));
+    let page = match more {
+        true => page.link(&next_runs(2)),
+        false => page,
+    };
+    (Routed::new().on(path, page), grouped("push", 2, 90))
 }
 
 #[tokio::test]
 async fn an_empty_page_folds_to_no_rows() {
-    let (transport, query) = page_of_two("20", &[]);
+    let (transport, query) = page_of_two(&[], false);
     let rows = client(transport)
         .list_pipelines(&repo(), &query)
         .await
@@ -2219,49 +2234,101 @@ async fn an_empty_page_folds_to_no_rows() {
     assert!(rows.is_empty());
 }
 
-/// A full page whose every group may have lost older runs keeps them all
-/// rather than show nothing, and a run with no name is called by its id.
+/// ⛔ A push with more workflow runs than the page holds: the runs on the page
+/// all passed, and the one that failed is on the next page. The next page is
+/// read, so the row is the whole push, and a run on both pages (one that a new
+/// run pushed down) is one bridge. A run with no name is called by its id.
 #[tokio::test]
-async fn a_full_page_of_incomplete_groups_is_kept_and_a_nameless_run_is_named_by_its_id() {
-    // A listening subscriber, so the debug line that says so is evaluated.
-    let _log = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_test_writer()
-            .finish(),
-    );
+async fn a_push_longer_than_its_page_is_read_to_its_end_before_it_is_judged() {
     let (transport, query) = page_of_two(
-        "2",
         &[
-            Run::push(4102, " ", "2026-09-18T09:00:00Z", "success"),
-            Run::push(4101, "CI", "2026-09-18T09:00:00Z", "success"),
+            Run::push(4104, " ", "2026-09-18T09:00:01Z", "success"),
+            Run::push(4103, "Docs", "2026-09-18T09:00:00Z", "success"),
         ],
+        true,
     );
-    let client = client(transport);
+    let mut older = Run::push(4001, "CI", "2026-09-18T08:00:00Z", "success");
+    older.sha = OTHER_SHA;
+    transport
+        .on(
+            &more_runs(2),
+            Reply::ok(runs_page(&[
+                Run::push(4103, "Docs", "2026-09-18T09:00:00Z", "success"),
+                Run::push(4102, "CI", "2026-09-18T09:00:00Z", "failure"),
+            ]))
+            .link(&next_runs(3)),
+        )
+        .on(
+            &more_runs(3),
+            Reply::ok(runs_page(&[
+                Run::push(4101, "Lint", "2026-09-18T09:00:00Z", "success"),
+                older,
+            ]))
+            .link(&next_runs(4)),
+        );
+    let client = client(transport.clone());
     let rows = client.list_pipelines(&repo(), &query).await.unwrap();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(ids(&rows), [4104], "the older push may go on past page 3");
+    assert_eq!(rows[0].status, Status::Failed);
     let (_, bridges) = CiClient::listed_detail(&client, &repo(), &rows[0], &query)
         .await
         .unwrap();
     let names: Vec<&str> = bridges.iter().map(|b| b.name.as_str()).collect();
-    assert_eq!(names, ["CI", "workflow run 4102"]);
+    assert_eq!(names, ["Lint", "CI", "Docs", "workflow run 4104"]);
+    assert_eq!(transport.seen().len(), 3, "{:#?}", transport.seen());
 }
 
-/// On a full page, a group whose time cannot be read cannot have lost a
-/// member, so it stays.
+/// ⛔ A push that has not ended after the last page a list may spend is an
+/// error, not the runs read so far: the next page's failed run is what the row
+/// would leave out. A row asked for again by its commit is held to the same.
 #[tokio::test]
-async fn a_group_with_no_readable_time_is_complete_on_a_full_page() {
+async fn a_push_with_no_end_is_an_error_and_not_the_runs_read_so_far() {
+    let page = |n: u64| {
+        runs_page(&[
+            Run::push(4200 - 2 * n, "CI", "2026-09-18T09:00:00Z", "success"),
+            Run::push(4199 - 2 * n, "Lint", "2026-09-18T09:00:00Z", "success"),
+        ])
+    };
+    let pages = bridgewatch_core::client::github::GROUP_PAGES;
+    let by_sha = format!(
+        "/repos/acme-corp/monorepo/actions/runs?head_sha={SHA}&exclude_pull_requests=true&per_page=100&page=1"
+    );
+    let (transport, query) = page_of_two(&[], true);
+    transport.on(&by_sha, Reply::ok(page(0)).link(&next_runs(2)));
+    for n in 2..=pages {
+        transport.on(
+            &more_runs(n),
+            Reply::ok(page(n.into())).link(&next_runs(n + 1)),
+        );
+    }
+    let client = client(transport.clone());
+    let error = client.list_pipelines(&repo(), &query).await.unwrap_err();
+    assert!(error.to_string().contains("one whole commit"), "{error}");
+    assert_eq!(transport.seen().len(), pages as usize);
+
+    transport.clear_seen();
+    let error = CiClient::listed_detail(&client, &repo(), &row(4200, "", None), &query)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("one whole commit"), "{error}");
+    assert_eq!(transport.seen().len(), pages as usize);
+}
+
+/// A group whose time cannot be read cannot have lost a member to the next
+/// page, so it stays.
+#[tokio::test]
+async fn a_group_with_no_readable_time_is_complete_on_a_page_with_more_after_it() {
     let mut other = Run::push(4101, "CI", "2026-09-18T09:00:00Z", "success");
     other.sha = OTHER_SHA;
     let (transport, query) = page_of_two(
-        "2",
         &[Run::push(4102, "Deploy", "not a time", "success"), other],
+        true,
     );
     let rows = client(transport)
         .list_pipelines(&repo(), &query)
         .await
         .unwrap();
-    assert!(rows.iter().any(|r| r.id == 4102), "{:?}", ids(&rows));
+    assert_eq!(ids(&rows), [4102]);
 }
 
 /// A rate-limited annotation is owed, not an error: the row is the same

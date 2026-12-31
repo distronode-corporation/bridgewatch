@@ -73,6 +73,7 @@ pub fn web_origin(base_url: &str) -> String {
     group::web_origin(base_url)
 }
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
@@ -109,6 +110,13 @@ pub const ACCEPT: &str = "application/vnd.github+json";
 /// already guards. A thousand jobs is far past anything a tray can draw; the
 /// largest run either research lane measured was 108.
 pub const JOB_PAGES: u32 = 10;
+
+/// How many pages of runs one list of commit groups may spend.
+///
+/// One is enough unless every group on it may go on past its end: a push that
+/// starts more workflow runs than the page holds. Only then is the next page
+/// asked for, and after this many the list is an error.
+pub const GROUP_PAGES: u32 = 5;
 
 /// How many jobs' annotations one client remembers. A failed pipeline's first
 /// blocking failure is the only job ever asked about, so this is that many
@@ -200,8 +208,9 @@ impl GitHubClient {
     /// ordering both of `order_by`'s values were asking for anyway.
     ///
     /// With [`ListQuery::commit_group`] set the rows are commit groups rather
-    /// than runs, folded from this same page (see [`group`]), and the groups
-    /// are remembered so the row's bridges cost no second request.
+    /// than runs, folded from this same page (see [`group`] and
+    /// [`GROUP_PAGES`]), and the groups are remembered so the row's bridges
+    /// cost no second request.
     pub async fn list_pipelines(
         &self,
         project: &ProjectRef,
@@ -209,22 +218,61 @@ impl GitHubClient {
     ) -> Result<Vec<Pipeline>, ClientError> {
         let repo = repo_segment(project)?;
         let path = list_path(&repo, query);
-        let (page, _) = self.get_json::<wire::RunsResponse>(&path).await?;
         let Some(window) = query.commit_group else {
+            let (page, _) = self.get_json::<wire::RunsResponse>(&path).await?;
             return Ok(page.workflow_runs.into_iter().map(Into::into).collect());
         };
-        let page_full = page.workflow_runs.len() >= query.per_page.clamp(1, 100) as usize;
-        let workflow_url = |file: &str| self.workflow_url(&repo, file);
-        let expect = group::Expect::new(&query.expect, (self.clock)(), &workflow_url);
-        let groups = group::fold(
-            page.workflow_runs,
-            window,
-            &|sha| self.commit_url(&repo, sha),
-            page_full,
-            &expect,
-        );
+        let groups = self.whole_groups(&repo, &path, query, window).await?;
         self.memo().replace(&path, window, &query.expect, &groups);
         Ok(groups.into_iter().map(|g| g.pipeline).collect())
+    }
+
+    /// The commit groups of the runs `path` lists, none of them missing a run.
+    ///
+    /// Whether there is more after a page is what its `Link` header says, not
+    /// how many runs are on it: a page that is full to the last run can be the
+    /// last one.
+    ///
+    /// ⛔ When every group on the page may go on past its end, the next page is
+    /// read as well, and after [`GROUP_PAGES`] the list is an error. Such
+    /// groups used to be shown as they were, and the run that was missing
+    /// could be the one that failed.
+    async fn whole_groups(
+        &self,
+        repo: &str,
+        path: &str,
+        query: &ListQuery,
+        window: u64,
+    ) -> Result<Vec<group::Group>, ClientError> {
+        let mut runs: Vec<wire::WorkflowRun> = Vec::new();
+        // A run that starts between two pages moves the last one of the first
+        // onto the second.
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut from = path.to_string();
+        for _ in 0..GROUP_PAGES {
+            let (page, meta) = self.get_json::<wire::RunsResponse>(&from).await?;
+            runs.extend(page.workflow_runs.into_iter().filter(|r| seen.insert(r.id)));
+            let next = meta.link.as_deref().and_then(next_link);
+            let workflow_url = |file: &str| self.workflow_url(repo, file);
+            let expect = group::Expect::new(&query.expect, (self.clock)(), &workflow_url);
+            let groups = group::fold(
+                runs.clone(),
+                window,
+                &|sha| self.commit_url(repo, sha),
+                next.is_some(),
+                &expect,
+            );
+            match next {
+                Some(next) if groups.is_empty() => from = self.local_path(&next)?,
+                _ => return Ok(groups),
+            }
+        }
+        Err(ClientError::Incomplete {
+            message: format!(
+                "the newest {} workflow runs do not hold one whole commit",
+                runs.len()
+            ),
+        })
     }
 
     /// The workflow files the newest `commits` commits ran, newest first, from
@@ -326,6 +374,10 @@ impl GitHubClient {
     /// bumps `run_attempt` on the SAME run id, and the alternative value
     /// (`all`) would list every superseded attempt's jobs as though they were
     /// still current.
+    ///
+    /// ⛔ A list that has not ended after [`JOB_PAGES`] is an error, as on
+    /// GitLab: the jobs read so far can all have passed while one further on
+    /// failed.
     pub async fn pipeline_jobs(
         &self,
         project: &ProjectRef,
@@ -339,14 +391,9 @@ impl GitHubClient {
             .get_paginated::<wire::JobsResponse>(&path, JOB_PAGES)
             .await?;
         if more {
-            // Said out loud rather than silently truncated: an under-reported
-            // job list reads as a run with nothing wrong in it.
-            tracing::warn!(
-                run = id,
-                pages = JOB_PAGES,
-                "stopped following the jobs pagination at the page cap; \
-                 this run's job list is incomplete"
-            );
+            return Err(ClientError::Incomplete {
+                message: format!("run {id} has more than {JOB_PAGES} pages of 100 jobs"),
+            });
         }
         Ok(pages
             .into_iter()
@@ -677,17 +724,7 @@ impl GitHubClient {
         parts.push("per_page=100".to_string());
         parts.push("page=1".to_string());
         let path = runs_path(&repo, query.workflow.as_deref(), &parts);
-        let (page, _) = self.get_json::<wire::RunsResponse>(&path).await?;
-        let page_full = page.workflow_runs.len() >= 100;
-        let workflow_url = |file: &str| self.workflow_url(&repo, file);
-        let expect = group::Expect::new(&query.expect, (self.clock)(), &workflow_url);
-        let groups = group::fold(
-            page.workflow_runs,
-            window,
-            &|sha| self.commit_url(&repo, sha),
-            page_full,
-            &expect,
-        );
+        let groups = self.whole_groups(&repo, &path, query, window).await?;
         // The group that IS this row, else the one holding its run: a run that
         // joined since the row was listed moves the group's id to its own.
         let found = groups.iter().find(|g| g.pipeline.id == row.id).or_else(|| {
