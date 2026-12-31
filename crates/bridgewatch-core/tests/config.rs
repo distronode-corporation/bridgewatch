@@ -1779,9 +1779,6 @@ fn an_atomic_first_write_is_private_from_the_start() {
     let dir = std::env::temp_dir().join(format!("bw-atomic-private-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // What a process of the same id that was killed leaves behind.
-    let left = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
-    std::fs::write(&left, "half of an older text, and longer").unwrap();
     let target = dir.join("config.toml");
 
     config::write_atomic_with(&target, "new", |temp, text| {
@@ -1792,7 +1789,62 @@ fn an_atomic_first_write_is_private_from_the_start() {
 
     assert_eq!(mode(&target).unwrap(), 0o600);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
-    assert!(!left.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ⛔ Two writes of one file that overlap in one process: each has a temporary
+/// file of its own, so neither takes the other's away, and the one that ends
+/// last is what the file holds.
+#[test]
+fn two_atomic_writes_that_overlap_do_not_disturb_each_other() {
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+    let dir = std::env::temp_dir().join(format!("bw-atomic-overlap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("notify.json");
+
+    config::write_atomic_with(&target, "first", |temp, text| {
+        std::fs::write(temp, text)?;
+        config::write_atomic(&target, "second")?;
+        assert_eq!(read(&target), "second");
+        assert_eq!(read(temp), "first");
+        Ok(())
+    })
+    .expect("the first write still has its file");
+    assert_eq!(read(&target), "first");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "nothing temporary is left"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A temporary file that is there already, of another write or of a process of
+/// the same id that was killed, is neither used nor removed.
+#[test]
+fn an_atomic_write_passes_over_a_temporary_file_that_is_not_its_own() {
+    let dir = std::env::temp_dir().join(format!("bw-atomic-taken-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("notify.json");
+    let mut taken: Vec<std::path::PathBuf> = Vec::new();
+    config::write_atomic_with(&target, "one", |temp, text| {
+        let name = temp.file_name().unwrap().to_string_lossy().into_owned();
+        let (head, n) = name.trim_end_matches(".tmp").rsplit_once('.').unwrap();
+        let n: u64 = n.parse().unwrap();
+        for next in n + 1..n + 200 {
+            taken.push(dir.join(format!("{head}.{next}.tmp")));
+            std::fs::write(taken.last().unwrap(), "not yours")?;
+        }
+        std::fs::write(temp, text)
+    })
+    .unwrap();
+    config::write_atomic(&target, "two").unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
+    for path in taken {
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not yours");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
