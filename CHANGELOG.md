@@ -19,6 +19,23 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   uses for notifications and saved tokens (RUSTSEC-2026-0724). `zbus` is now 5.19.1, which ignores
   such fields.
 
+### Changed
+
+- **A verdict script can be up to 256 KiB long.** A longer one is an error in the configuration.
+- **An answer from GitLab or GitHub is read up to 16 MiB**, and the jobs or bridges of a GitLab
+  pipeline up to 100 pages of 100. More than that is an error of the watch, never a verdict from
+  a part of the list. A job's log is not affected.
+- The tools that package and publish the VS Code extension use minimatch 11.0.25.
+
+### Fixed
+
+- A new `config.toml`, and the files bridgewatch keeps about notifications and past deploys, can be
+  read only by you. A file that exists keeps its mode.
+- The command line prints the names of jobs, triggers and branches without control characters, so a
+  name cannot colour, move or hide the rest of the output. `--json` gives them as they are.
+- An error text from GitLab, GitHub or a proxy in between that repeats the token it was sent is
+  shown and logged without it.
+
 ## [2.4.0] - 2026-12-28
 
 bridgewatch 2.4 lets you follow and steer a pipeline from VS Code: every job by stage, a
