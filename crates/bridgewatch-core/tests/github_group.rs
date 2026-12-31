@@ -2326,7 +2326,10 @@ async fn a_list_of_runs_over_its_total_is_an_error() {
         true,
     );
     let last = runs_page(&[Run::push(4100, "Docs", "2026-09-18T09:00:00Z", "failure")]);
-    transport.on(&more_runs(2), Reply::ok(last + &" ".repeat(MAX_LIST_BYTES)));
+    transport.on(
+        &more_runs(2),
+        Reply::ok(last + " ".repeat(MAX_LIST_BYTES).as_str()),
+    );
     let error = client(transport)
         .list_pipelines(&repo(), &query)
         .await
