@@ -51,7 +51,7 @@ generate them first and pass the overlay config; this needs
 ```
 mkdir -p target/licenses
 cargo about generate --locked --fail --manifest-path src-tauri/Cargo.toml -c about.toml \
-  -o target/licenses/THIRD-PARTY-LICENSES-rust.txt licenses/about.hbs
+  -o target/licenses/THIRD-PARTY-LICENSES-rust.txt about.hbs
 node scripts/third-party-licenses-npm.mjs target/licenses/THIRD-PARTY-LICENSES-npm.txt
 npm run tauri build -- --config src-tauri/tauri.licenses.conf.json
 ```

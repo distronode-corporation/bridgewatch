@@ -61,6 +61,101 @@ Each problem has `severity` (`error` or `warning`), `path` (the key, such as
 `line` and `column`, which are `null` when the problem has no place in the file. The VS
 Code extension reads it to fill the Problems panel.
 
+**`check --json`** prints one snapshot, over several lines:
+
+```json
+{
+  "icon_state": "deployed_with_failure",
+  "watches": [{
+    "id": "main-push",
+    "role": "primary",
+    "icon_state": "deployed_with_failure",
+    "rows": [{
+      "id": 2857464986,
+      "iid": 13072,
+      "sha": "ca41ab285c888b276fb4fc798de9fd39f84ace41",
+      "sha7": "ca41ab2",
+      "ref": "main",
+      "source": "push",
+      "status": "failed",
+      "web_url": "https://gitlab.com/acme-corp/monorepo/-/pipelines/2857464986",
+      "state": "deployed_with_failure",
+      "deploy": "live",
+      "deploy_marker": {
+        "name": "deploy:origins",
+        "id": 16556000001,
+        "pipeline_id": 2857465135,
+        "web_url": "https://gitlab.com/acme-corp/monorepo/-/jobs/16556000001",
+        "started_at": "2026-09-17T14:40:34.699Z"
+      },
+      "deploy_failures": [],
+      "failures": ["verify:android"],
+      "warnings": [],
+      "gates": [],
+      "post_deploy_failures": [],
+      "sibling_failures": ["trigger:android"],
+      "bridges": [],
+      "parent_jobs": [],
+      "updated_at": "2026-09-17T14:52:10.000Z",
+      "created_at": "2026-09-17T14:20:01.000Z",
+      "live": false
+    }],
+    "error": null,
+    "jobs": "all"
+  }],
+  "errors": [],
+  "last_poll": "2026-09-17T18:40:12.331Z",
+  "request_log": []
+}
+```
+
+The example leaves `bridges`, `parent_jobs` and `request_log` empty to stay short.
+
+- **Snapshot.** `icon_state` is the worst state among the primary watches, and the exit
+  code follows it. With `--watch` naming only secondary watches, it is the worst of those.
+  The states are `unknown`, `failed`, `deployed_with_failure`, `deployed`, `running`,
+  `canceled`, `parked_gate` and `succeeded_no_deploy`. `errors` lists what went
+  wrong; a watch's own error is here too, after its id. `request_log` lists the recent API requests, without
+  credentials. `tokens` is there only when a token or sign-in is about to stop working, or
+  has.
+- **Watch.** `role` is `primary` or `secondary`. `icon_state` is `null` for a secondary
+  watch: read its rows. `error` says what went wrong fetching the watch, or is `null`.
+  `jobs` is the display setting (`all` or `failures`); the rows hold every fetched job that no
+  `ignore` rule removes, either way.
+  `name` is there when the config sets one, `provider` (`github`) only for a GitHub watch,
+  and `actions` (`true`) only when the account allows them.
+- **Row**, one per pipeline, newest first. `status` is the provider's word and `state` is
+  bridgewatch's verdict. `deploy` is `absent`, `in_progress`, `live`, `failed`, `dead`,
+  `canceled` or `unknown`, and `deploy_marker` is `null` unless a marker succeeded.
+  `failures`, `warnings`, `gates` and the other lists hold names. `live` is `true` while
+  something is in flight; a manual gate is not. `eta` (`typical_secs`, `elapsed_secs`) is
+  there only when there is an estimate.
+- **Job**, in `parent_jobs` and in a bridge's `jobs`: `id`, `name`, `class`, `status`,
+  `allow_failure`, `stage`, `web_url`, `started_at`, `finished_at`, `duration` (seconds,
+  `null` for a job that never ran) and `failure` (what the provider says
+  went wrong, or `null`: on GitLab its failure reason, such as `script failure`, on GitHub
+  the first failure annotation).
+  `class` is `passed`, `live`, `blocking_failure`, `warning_failure`, `gate`, `not_built`
+  or `unknown`.
+- **Bridge**, in `bridges`: `name`, `status`, `verdict`, `verdict_jobs`, `child_id`,
+  `child_url`, `child_project_id`, `dived`, `jobs`, `bridges` and `web_url`. `verdict` is
+  `passed`, `passed_with_warnings`, `failed`, `dead`, `running`, `awaiting_gate`,
+  `canceled`, `skipped` or `unknown`. When `dived` is `false`, `jobs` is empty because the
+  child's jobs were not read. `bridges` holds the child's own bridges.
+
+**`watch --json`** prints one JSON object per line. A line is either a snapshot with the
+same fields or a notification. A snapshot is printed on the first poll, and then only when
+the icon state, a watch's `error`, or a row's `id`, `state`, `deploy` or `failures` changed.
+A notification is wrapped in `notify`, so a reader can tell the two apart:
+
+```json
+{"notify": {"watch": "main-push", "kind": "deployed", "pipeline_id": 2857464986, "title": "...", "body": "...", "url": null, "key": "..."}}
+```
+
+`kind` is `deployed`, `blocking_failure`, `finished`, `started`, `gate_opened`,
+`recovered` or `token`. `url` is where a click goes, or `null`. A `token` notification is
+about an account: its `watch` is empty and its `pipeline_id` is `0`.
+
 A GitHub job in `check --json` and `watch --json` also carries its `steps`, described in
 [GitHub Actions](github-actions.md#steps); no other field changes, and a job without steps
 has no `steps` key.

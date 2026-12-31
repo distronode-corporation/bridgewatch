@@ -37,10 +37,10 @@ certificate issued to the workflow run's OIDC identity, and what you check is th
 this repository, this workflow file and this tag. With the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify bridgewatch_2.1.0_amd64.deb \
+gh attestation verify bridgewatch_2.4.0_amd64.deb \
   --repo distronode-corporation/bridgewatch \
   --signer-workflow distronode-corporation/bridgewatch/.github/workflows/release.yml \
-  --source-ref refs/tags/v2.1.0 \
+  --source-ref refs/tags/v2.4.0 \
   --deny-self-hosted-runners
 ```
 
@@ -59,9 +59,9 @@ GitHub also records each asset's SHA-256 digest when it is uploaded, so a downlo
 compared with what the workflow uploaded:
 
 ```
-gh api repos/distronode-corporation/bridgewatch/releases/tags/v2.1.0 \
+gh api repos/distronode-corporation/bridgewatch/releases/tags/v2.4.0 \
   --jq '.assets[] | "\(.name) \(.digest)"'
-sha256sum bridgewatch_2.1.0_amd64.deb
+sha256sum bridgewatch_2.4.0_amd64.deb
 ```
 
 ## macOS code signing and notarisation
@@ -69,7 +69,7 @@ sha256sum bridgewatch_2.1.0_amd64.deb
 ```
 codesign --verify --deep --strict /Applications/bridgewatch.app
 spctl --assess --type execute --verbose /Applications/bridgewatch.app
-spctl --assess --type open --context context:primary-signature --verbose bridgewatch_2.1.0_universal.dmg
+spctl --assess --type open --context context:primary-signature --verbose bridgewatch_2.4.0_universal.dmg
 codesign -dv --verbose=2 /Applications/bridgewatch.app 2>&1 | grep -E 'Authority|TeamIdentifier'
 codesign --verify --strict --verbose=2 bridgewatch            # the CLI from its tarball
 codesign -dv --verbose=2 bridgewatch 2>&1 | grep -E 'Authority|TeamIdentifier'
@@ -87,7 +87,7 @@ macOS checks it against Apple's own roots, so there is no key to obtain from thi
 ```
 mkdir bridgewatch-audit && cd bridgewatch-audit
 npm init -y
-npm install --ignore-scripts bridgewatch@2.1.0     # the version you want to check
+npm install --ignore-scripts bridgewatch@2.4.0     # the version you want to check
 npm audit signatures
 ```
 
