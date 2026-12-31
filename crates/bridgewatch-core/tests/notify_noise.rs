@@ -652,3 +652,70 @@ fn a_full_ledger_of_on_screen_keys_runs_over_the_cap_rather_than_trim_one() {
     assert!(ledger.seen.len() > LEDGER_MAX_KEYS);
     assert!(ledger.contains("7|old|0"), "no on-screen key was trimmed");
 }
+
+// ---------------------------------------------------------------------------
+// A pipeline that was not read whole
+// ---------------------------------------------------------------------------
+
+/// `row`, from a tick that could not read all of it.
+fn unread(row: PipelineView) -> PipelineView {
+    let mut row = serde_json::to_value(row).expect("view encodes");
+    row["incomplete"] = true.into();
+    serde_json::from_value(row).expect("view decodes")
+}
+
+/// ⛔ A marker succeeded, and a list is missing: another marker may be in it. The
+/// deploy is not said until the tick that reads all of it, and then once.
+#[test]
+fn a_deploy_is_said_once_its_pipeline_is_read_whole() {
+    let w = watch();
+    let mut ledger = baselined(&w);
+    for state in ["unknown", "running"] {
+        let rows = vec![unread(row(10, state, "live", state == "running", &[]))];
+        let out = notifications_for(&w, &view(&w, rows), &mut ledger);
+        assert!(out.is_empty(), "{state}: {:?}", kinds(&out));
+    }
+    let whole = || view(&w, vec![row(10, "deployed", "live", false, &[])]);
+    assert_eq!(
+        kinds(&notifications_for(&w, &whole(), &mut ledger)),
+        ["deployed"]
+    );
+    assert!(notifications_for(&w, &whole(), &mut ledger).is_empty());
+}
+
+/// A failure that was seen is one whatever the missing list holds.
+#[test]
+fn a_failure_is_said_although_the_pipeline_was_not_read_whole() {
+    let w = watch();
+    let mut ledger = baselined(&w);
+    let rows = vec![unread(row(10, "failed", "absent", false, &["build"]))];
+    let out = notifications_for(&w, &view(&w, rows), &mut ledger);
+    assert_eq!(kinds(&out), ["blocking_failure"]);
+}
+
+/// ⛔ A pipeline that ended before the launch is not news on the second tick
+/// either, however it ended, when the first one could not read all of it.
+#[test]
+fn a_pipeline_half_read_at_the_launch_is_not_announced_when_it_is_read() {
+    let w = watch();
+    for (state, deploy, failures) in [
+        ("deployed", "live", vec![]),
+        ("deployed_with_failure", "live", vec!["lint"]),
+        ("succeeded_no_deploy", "absent", vec![]),
+        ("canceled", "canceled", vec![]),
+        ("failed", "failed", vec!["build"]),
+    ] {
+        let mut ledger = NotifyLedger::default();
+        let older = || row(9, "failed", "absent", false, &["build"]);
+        let first = vec![unread(row(10, "unknown", "absent", false, &[])), older()];
+        assert!(notifications_for(&w, &view(&w, first), &mut ledger).is_empty());
+        let second = vec![row(10, state, deploy, false, &failures), older()];
+        let out = notifications_for(&w, &view(&w, second), &mut ledger);
+        assert!(out.is_empty(), "{state}: {:?}", kinds(&out));
+
+        // The next push is news.
+        let third = vec![row(11, "failed", "absent", false, &["build"])];
+        let out = notifications_for(&w, &view(&w, third), &mut ledger);
+        assert_eq!(kinds(&out), ["blocking_failure"], "{state}");
+    }
+}

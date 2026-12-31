@@ -9,8 +9,9 @@
 //! keeps the tray red for as long as the pipeline stays the newest one, and a
 //! red icon that is always red stops saying anything. Acknowledging it draws
 //! the tray one level lower for that watch: `failed` as
-//! `deployed_with_failure`, and `deployed_with_failure` as `deployed`. The
-//! popover still says what the pipeline did; only the tray is quieter.
+//! `deployed_with_failure`, and `deployed_with_failure` as `deployed` (or as
+//! `unknown`, when the pipeline could not be read whole). The popover still
+//! says what the pipeline did; only the tray is quieter.
 //!
 //! ⛔ An acknowledgement is for ONE failure: the watch's newest pipeline, in
 //! the state it was in. It is forgotten as soon as that stops being true,
@@ -125,9 +126,17 @@ impl Acknowledgements {
             .filter(|w| w.role.is_primary())
             .filter_map(|w| {
                 let state = w.icon_state?;
-                Some(match self.by_watch.contains_key(&w.id) {
-                    true => demoted(state).unwrap_or(state),
-                    false => state,
+                if !self.by_watch.contains_key(&w.id) {
+                    return Some(state);
+                }
+                let quieter = demoted(state).unwrap_or(state);
+                // ⛔ A failure somebody knows about is no reason to draw green
+                // over a list that nobody could read.
+                let newest = w.rows.iter().max_by_key(|r| r.id);
+                let incomplete = newest.is_some_and(|r| r.incomplete);
+                Some(match incomplete && !quieter.holds_when_incomplete() {
+                    true => IconState::Unknown,
+                    false => quieter,
                 })
             })
             .min_by_key(IconState::severity)
@@ -200,6 +209,22 @@ mod tests {
         let mut acks = Acknowledgements::default();
         assert!(acks.acknowledge(&s, "web"));
         assert_eq!(acks.apply(&mut s).drawn, IconState::Deployed);
+    }
+
+    #[test]
+    fn an_acknowledged_failure_over_an_unread_list_is_drawn_unknown_and_not_green() {
+        for (state, drawn) in [
+            (IconState::Failed, IconState::DeployedWithFailure),
+            (IconState::DeployedWithFailure, IconState::Unknown),
+        ] {
+            let mut acks = Acknowledgements::default();
+            let mut s = snapshot(vec![watch("web", Role::Primary, 10, Some(state))]);
+            s.watches[0].rows[0].incomplete = true;
+            assert_eq!(acks.apply(&mut s).drawn, state);
+            assert!(acks.acknowledge(&s, "web"));
+            assert_eq!(acks.apply(&mut s).drawn, drawn);
+            assert!(acks.is_acknowledged("web"), "kept until it is read whole");
+        }
     }
 
     #[test]

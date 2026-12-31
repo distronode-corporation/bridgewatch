@@ -307,13 +307,16 @@ impl Ended {
 }
 
 /// An answer no retry will change: the token is refused or has to be signed
-/// in again, or the project is not there. A 429, a 5xx or a dropped
-/// connection is not one, and keeps the poller's backoff.
+/// in again, the project is not there, or a list is longer than is read. A
+/// 429, a 5xx or a dropped connection is not one, and keeps the poller's
+/// backoff.
 fn refusal(plan: &Plan, error: &ClientError, text: Option<&str>) -> Option<String> {
     let status = match error {
         ClientError::Auth { status, .. } => format!(" (HTTP {status})"),
         ClientError::NotFound { .. } => " (HTTP 404)".to_string(),
-        ClientError::SignInAgain { .. } | ClientError::Token { .. } => String::new(),
+        ClientError::SignInAgain { .. }
+        | ClientError::Token { .. }
+        | ClientError::Incomplete { .. } => String::new(),
         _ => return None,
     };
     let text = text.map_or_else(|| error.to_string(), str::to_string);
@@ -424,6 +427,20 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
     (out, Some(reason), code)
 }
 
+/// Why nothing will say how this pipeline ended, when it has: one of its lists
+/// can never be read.
+///
+/// ⛔ Its row stays `unknown` then, which is not settled, and the wait would go
+/// on for ever over a child in a project the token cannot see. While anything
+/// still runs it does go on: a failure to come is a verdict all the same.
+fn unreadable(plan: &Plan, tick: &Tick, row: &PipelineView) -> Option<String> {
+    let errors = tick.row_errors.get(&plan.watch)?.get(&row.id)?;
+    match row.live {
+        true => None,
+        false => errors.iter().find_map(|e| refusal(plan, e, None)),
+    }
+}
+
 /// Whether this tick may be followed by a direct lookup for `watch`: its list
 /// request was sent this tick and worked.
 ///
@@ -504,6 +521,9 @@ where
             }
             if settled(r) {
                 return Ended::Verdict(Box::new(r.clone()));
+            }
+            if let Some(why) = unreadable(plan, &tick, r) {
+                return Ended::Refused(why);
             }
         } else if none_yet && last.is_none() && started.elapsed() >= plan.grace {
             return Ended::NoPipeline;
@@ -871,6 +891,72 @@ show = { settled = 1 }
 
         let ended = wait(&mut poller, &plan()).await;
         assert!(matches!(ended, Ended::Verdict(_)), "{ended:?}");
+        assert_eq!(requests_to(&script, TICK), 2);
+    }
+
+    /// Pipeline 10 of [`A`], ended green, with a trigger job whose child
+    /// pipeline 12 is in another project, and 10's one job in `status`.
+    fn with_child_elsewhere(script: &ScriptTransport, status: &str) {
+        always(script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        let job = format!(r#"[{{"id":1,"name":"build","status":"{status}"}}]"#);
+        script.reply("pipelines/10/jobs", 200, &job);
+        always(script, "pipelines/10/jobs", 200, "[]");
+        always(
+            script,
+            "pipelines/10/bridges",
+            200,
+            r#"[{"id":11,"name":"trigger:other","status":"success",
+                 "downstream_pipeline":{"id":12,"project_id":2,"status":"success"}}]"#,
+        );
+    }
+
+    /// ⛔ A child the token can never read leaves its pipeline `unknown`, and
+    /// asking again changes nothing: the wait ends once the pipeline has, and
+    /// says which request was refused. While a job still runs it goes on.
+    #[tokio::test]
+    async fn a_child_that_can_never_be_read_ends_the_wait_once_the_pipeline_has() {
+        for (status, polls) in [("success", 1), ("running", 2)] {
+            let script = Arc::new(ScriptTransport::new());
+            with_child_elsewhere(&script, status);
+            always(&script, "projects/2/pipelines/12/jobs", 404, "{}");
+            let mut poller = poller_full(
+                &script,
+                "rate_limit_backoff = { max_secs = 1 }",
+                "poll = { live_secs = 1, idle_secs = 1 }",
+            );
+            let ended = wait(&mut poller, &plan()).await;
+            let Ended::Refused(why) = &ended else {
+                panic!("{status}: {ended:?}");
+            };
+            assert!(why.contains("/projects/2/pipelines/12/jobs"), "{why}");
+            assert!(why.ends_with("(HTTP 404)"), "{why}");
+            assert_eq!(ended.code(), crate::exit::UNKNOWN);
+            assert_eq!(requests_to(&script, TICK), polls, "{status}");
+        }
+    }
+
+    /// A child that cannot be read for now is waited for: no verdict from the
+    /// rest, and the verdict of the whole once it answers.
+    #[tokio::test]
+    async fn a_child_that_cannot_be_read_yet_is_waited_for() {
+        let script = Arc::new(ScriptTransport::new());
+        with_child_elsewhere(&script, "success");
+        script.reply("projects/2/pipelines/12/jobs", 503, "");
+        always(
+            &script,
+            "projects/2/pipelines/12/jobs",
+            200,
+            r#"[{"id":2,"name":"test","status":"failed"}]"#,
+        );
+        let mut poller = poller_full(
+            &script,
+            "rate_limit_backoff = { max_secs = 1 }",
+            "poll = { live_secs = 1, idle_secs = 1 }",
+        );
+        let ended = wait(&mut poller, &plan()).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.failures, ["test"]);
+        assert_eq!(ended.code(), crate::exit::FAILED);
         assert_eq!(requests_to(&script, TICK), 2);
     }
 

@@ -11,7 +11,7 @@
 | `canceled` | <img src="../src-tauri/icons/tray/color/canceled@1x.png" width="22" height="22" alt=""> grey slash | The parent was canceled, or every marker was. A skipped pipeline ran nothing and is not listed. |
 | `parked_gate` | <img src="../src-tauri/icons/tray/color/parked_gate@1x.png" width="22" height="22" alt=""> amber hourglass | No marker, nothing running, nothing broken, and a manual job or bridge is waiting for a person. |
 | `succeeded_no_deploy` | <img src="../src-tauri/icons/tray/color/succeeded_no_deploy@1x.png" width="22" height="22" alt=""> green outline check | Everything settled green and no marker ran. Normal for a lane that does not deploy. |
-| `unknown` | <img src="../src-tauri/icons/tray/color/unknown@1x.png" width="22" height="22" alt=""> grey question mark | No data yet, the pipeline's job lists could not be read, a marker is in a status this build does not know, or a verdict script failed. |
+| `unknown` | <img src="../src-tauri/icons/tray/color/unknown@1x.png" width="22" height="22" alt=""> grey question mark | No data yet, the pipeline's job lists could not be read, or not all of them and what was read shows no failure, a marker is in a status this build does not know, or a verdict script failed. |
 
 The icon reflects the newest pipeline of each primary watch. With more than one primary
 watch the worst state wins (in the order `failed`, `deployed_with_failure`, `running`,
@@ -41,7 +41,15 @@ what is waiting is still listed in `gates`.
 
 The state is the first rule that matches:
 
-1. **`unknown`** if the pipeline's job lists could not be read and nothing was cached.
+1. **`unknown`** if the pipeline's job lists could not be read and nothing was cached. When
+   only a part could not be read (a child pipeline that answers with an error or has more
+   jobs than bridgewatch reads, or a new look at a pipeline that failed), the rules below
+   see the part that was: `failed`, `deployed_with_failure` and `running` stand, and
+   anything else is `unknown`, because the missing list may hold the job that failed. The
+   watch shows the error, no `deployed` notification is sent, and the row has
+   `"incomplete": true` in the JSON. A child that can never be read, one in a project your
+   token cannot see for example, keeps its pipeline there: give the token access, or leave
+   the trigger job out with `dive.exclude`.
 2. **`failed`** if no marker succeeded and the markers' own pipeline has a blocking
    failure (a marker that failed counts even when it was allowed to fail), or no marker
    job exists and a bridge is dead (a trigger job that never created its child pipeline,

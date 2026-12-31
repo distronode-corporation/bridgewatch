@@ -139,6 +139,8 @@ This is the whole contract; the GUI renders exactly this and computes nothing.
       // Only on a row still on its way to a deploy, once the watch has 3 samples,
       // and while elapsed <= 2 x typical; absent (not null) otherwise:
       // "eta": { "typical_secs": 660, "elapsed_secs": 390 },
+      // Only on a row that could not be read whole this tick; absent otherwise:
+      // "incomplete": true,
       "parent_jobs": [{ "id": 1, "name": "secret_detection", "class": "passed",
                         "status": "success", "allow_failure": true,
                         "stage": "security", "web_url": "...",

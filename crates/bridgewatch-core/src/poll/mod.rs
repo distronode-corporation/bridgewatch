@@ -31,6 +31,9 @@ use crate::verdict::{
     DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
 };
 
+/// What could not be read of a watch's pipelines on one tick, by pipeline id.
+pub type RowErrors = BTreeMap<u64, Vec<ClientError>>;
+
 /// The result of one tick.
 #[derive(Debug, Clone)]
 pub struct Tick {
@@ -45,6 +48,11 @@ pub struct Tick {
     /// display; this is for a caller that has to tell a refused token or a
     /// missing project (which no retry will fix) from a timeout or a 503.
     pub list_errors: BTreeMap<String, ClientError>,
+    /// Why each row that is [`PipelineView::incomplete`] is so, by watch id and
+    /// pipeline id: every request about it that failed this tick, as it was
+    /// raised. For the same caller as [`Self::list_errors`]: a child in a
+    /// project the token cannot see stays unread however often it is asked for.
+    pub row_errors: BTreeMap<String, RowErrors>,
     /// The watches whose list request was actually SENT this tick. Not one
     /// sitting out a backoff, and not one whose account is unknown. Whether
     /// it worked is [`Self::list_errors`].
@@ -551,6 +559,7 @@ impl Poller {
         let mut notifications = Vec::new();
         let mut errors = Vec::new();
         let mut list_errors = BTreeMap::new();
+        let mut row_errors = BTreeMap::new();
         let mut polled_ids = BTreeSet::new();
 
         // What each watch does this tick, decided before anything is sent.
@@ -719,7 +728,7 @@ impl Poller {
                 }
                 Turn::Poll => {
                     // A Poll turn is only given to a watch whose account has a client.
-                    let (mut view, list_error, sent) =
+                    let (mut view, list_error, sent, unread) =
                         polled.next().expect("one answer per polled watch");
                     // Only when the list request went out: a `mine` watch
                     // whose owner could not be read sent nothing.
@@ -728,6 +737,9 @@ impl Poller {
                     }
                     if let Some(e) = list_error {
                         list_errors.insert(state.watch.id.clone(), e);
+                    }
+                    if !unread.is_empty() {
+                        row_errors.insert(state.watch.id.clone(), unread);
                     }
                     // ⛔ Here, in configuration order, and never inside
                     // `poll_watch`: the history is shared by every watch, and
@@ -826,6 +838,7 @@ impl Poller {
             notifications,
             next_interval,
             list_errors,
+            row_errors,
             polled: polled_ids,
         }
     }
@@ -1067,7 +1080,7 @@ async fn poll_watch(
     script: Option<&VerdictScript>,
     owner: Option<Result<String, ClientError>>,
     titles: bool,
-) -> (WatchView, Option<ClientError>, bool) {
+) -> (WatchView, Option<ClientError>, bool, RowErrors) {
     let project = state.watch.project.clone();
     let query = list_query(&state.watch, &state.rules);
     // `owner` is `Some` for a `mine` watch only: who to hold the list to,
@@ -1115,7 +1128,7 @@ async fn poll_watch(
                     actions: state.actions,
                 },
             };
-            return (view, Some(e), sent);
+            return (view, Some(e), sent, RowErrors::new());
         }
     };
     state.policy.on_success();
@@ -1123,6 +1136,10 @@ async fn poll_watch(
     let selected = select_rows(&rows, &state.watch, &state.rules);
     let plan = planner::plan(&selected, &state.cache);
     let mut error: Option<String> = None;
+    // The pipelines whose detail this tick did not get whole: a child's list
+    // failed, or the refresh of what is cached did. Every one of them is
+    // planned again next tick, so this is asked afresh each time.
+    let mut unread = RowErrors::new();
 
     // ⛔ Fetched side by side, then applied one at a time in the plan's order,
     // which is the order the sequential loop used. Nothing below may move into
@@ -1162,10 +1179,14 @@ async fn poll_watch(
                 let incomplete = !fetched.errors.is_empty() || fetched.annotations_owed;
                 state.last_bridges.insert(row.id, fetched.bridges);
                 state.cache.insert_partial(row, fetched.detail, incomplete);
+                if !fetched.errors.is_empty() {
+                    unread.insert(row.id, fetched.errors);
+                }
             }
             Err(e) => {
                 state.policy.on_error(&e);
                 error.get_or_insert_with(|| e.to_string());
+                unread.insert(row.id, vec![e]);
             }
         }
     }
@@ -1177,6 +1198,9 @@ async fn poll_watch(
     let mut views: Vec<PipelineView> = Vec::new();
     for row in &selected {
         let (detail, detail_source) = match state.cache.get(row.id) {
+            Some(entry) if unread.contains_key(&row.id) => {
+                (entry.detail.clone(), DetailSource::Partial)
+            }
             Some(entry) => (entry.detail.clone(), DetailSource::Fetched),
             // Every uncached row was planned, so one with nothing cached is one
             // whose own `/jobs` or `/bridges` failed this tick. Evaluating it
@@ -1220,6 +1244,7 @@ async fn poll_watch(
         },
         None,
         true,
+        unread,
     )
 }
 
@@ -1733,12 +1758,13 @@ impl crate::client::Transport for RefusedTransport {
 /// pipelines are listed by `updated_at` and filtered here. A single source is
 /// pushed too; several are not, because GitLab's `source` takes one value.
 ///
-/// ⚠️ The page is asked for once and is never paginated, so whatever it holds is
-/// all the watch can see. Where a filter has to run **here** rather than at the
-/// API, the page has to be big enough to survive it: `sources = ["push", "web"]`
-/// on an exact ref cannot be pushed, and a project whose recent pipelines are
-/// mostly hourly schedules would otherwise return a page of rows that all get
-/// discarded and a watch that shows nothing.
+/// ⚠️ The page is asked for once, so whatever it holds is all the watch can see
+/// (a commit group too long for it is the one exception, see
+/// [`crate::client::github::GROUP_PAGES`]). Where a filter has to run **here**
+/// rather than at the API, the page has to be big enough to survive it:
+/// `sources = ["push", "web"]` on an exact ref cannot be pushed, and a project
+/// whose recent pipelines are mostly hourly schedules would otherwise return a
+/// page of rows that all get discarded and a watch that shows nothing.
 pub fn list_query(watch: &Watch, rules: &WatchRules) -> ListQuery {
     let per_page = (watch.show.max_rows as u32 * 4).clamp(10, 100);
     let query = match rules.ref_matcher.exact() {

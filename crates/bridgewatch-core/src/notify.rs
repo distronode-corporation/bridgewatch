@@ -597,11 +597,19 @@ pub fn notifications_for(
         // held, unrecorded, until the row settles: green, and "fixed again"
         // replaces it; red, and it fires then beside the failure. A gate is
         // not live, so a parked row never holds it.
-        let hold_deploy =
-            !baselining && watch.notify.recovered && row.live && ledger.is_failing(&watch.id);
+        //
+        // ⛔ A row that was not read whole holds it too: another marker may be
+        // in the list that is missing, failed or still waiting. The deploy is
+        // said on the tick that reads all of it.
+        let hold_deploy = !baselining
+            && (row.incomplete
+                || (watch.notify.recovered && row.live && ledger.is_failing(&watch.id)));
         let mut events = candidate_events(watch, row);
         if hold_deploy {
             events.retain(|(kind, _)| *kind != NotifyKind::Deployed);
+        }
+        if baselining && row.incomplete && !row.live {
+            events = settled_events();
         }
         if recovering {
             events.insert(0, (NotifyKind::Recovered, Vec::new()));
@@ -702,6 +710,32 @@ fn template_failed(watch: &Watch, key: &str, error: &minijinja::Error) {
     } else {
         tracing::debug!(watch = %watch.id, key, error = %error, "notification template failed");
     }
+}
+
+/// Everything a pipeline that has settled may turn out to say once it is read
+/// whole.
+///
+/// ⛔ For the baseline alone. A pipeline that had ended before the launch is not
+/// news, but one whose lists could not all be read on that first tick does not
+/// say how it ended, and what is recorded for it would leave out the rest: the
+/// next tick announced a deploy of yesterday as new.
+fn settled_events() -> Vec<(NotifyKind, Vec<String>)> {
+    let ends = [
+        IconState::Failed,
+        IconState::DeployedWithFailure,
+        IconState::Deployed,
+        IconState::Canceled,
+        IconState::SucceededNoDeploy,
+    ];
+    [
+        NotifyKind::Deployed,
+        NotifyKind::BlockingFailure,
+        NotifyKind::Recovered,
+    ]
+    .into_iter()
+    .map(|kind| (kind, Vec::new()))
+    .chain(ends.map(|end| (NotifyKind::Finished, vec![end.as_str().to_string()])))
+    .collect()
 }
 
 /// Which events this row would raise, before deduplication.

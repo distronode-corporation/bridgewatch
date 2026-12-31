@@ -94,7 +94,9 @@ Accounts of both providers can sit in one file:
 pipeline's view as `pipeline` and returns an icon-state name, replacing the built-in rules
 for every watch. It can be up to 256 KiB long. Sandboxed: `import` cannot load files, `eval` is disabled, and operations
 and call depth are capped. A script that errors or returns an unknown name yields
-`unknown` and an error line, never a confident wrong colour.
+`unknown` and an error line, never a confident wrong colour. It is asked about pipelines
+that were read whole: one with a job list that could not be read is `unknown` without
+asking it.
 
 **`[ui]`**:
 

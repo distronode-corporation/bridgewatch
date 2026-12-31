@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bridgewatch_core::client::http::HttpResponse;
 use bridgewatch_core::client::{CiClient, ClientError, RequestRing, ScriptTransport};
 use bridgewatch_core::config::Config;
 use bridgewatch_core::poll::{CommitLookup, Poller};
@@ -309,6 +310,183 @@ async fn a_child_whose_bridges_fail_is_an_error_and_is_not_walked_deeper() {
             .count(),
         1
     );
+}
+
+/// A watch with a deploy marker, asked every second whatever failed before.
+const DEPLOYS: &str = r#"
+[accounts.lab]
+token = { env = "TOK" }
+rate_limit_backoff = { max_secs = 1 }
+
+[[watches]]
+id = "web"
+account = "lab"
+project = 1
+ref = "main"
+deploy_markers = ["deploy"]
+poll = { live_secs = 1, idle_secs = 1 }
+"#;
+
+/// The same list row, changed since [`row`]: its pipeline is read again.
+fn moved(id: u64, status: &str) -> String {
+    row(id, status).replace("10:05:00Z", "10:06:00Z")
+}
+
+/// One poll of a pipeline: its list row, its jobs and its bridges.
+fn poll_of(t: &ScriptTransport, row: &str, jobs: &str, bridges: &str) {
+    t.reply("/projects/1/pipelines?", 200, &format!("[{row}]"));
+    t.reply("/pipelines/7/jobs", 200, &format!("[{jobs}]"));
+    t.reply("/pipelines/7/bridges", 200, &format!("[{bridges}]"));
+}
+
+/// The state of the one row, whether the JSON says it is incomplete, and what
+/// was announced.
+fn said(tick: &bridgewatch_core::poll::Tick) -> (&'static str, bool, Vec<&'static str>) {
+    let row = &tick.snapshot.watches[0].rows[0];
+    let json = serde_json::to_value(row).expect("a row encodes");
+    (
+        row.state.as_str(),
+        json["incomplete"] == true,
+        tick.notifications.iter().map(|n| n.kind.as_str()).collect(),
+    )
+}
+
+/// ⛔ Everything that was read is green and the deploy marker succeeded, but a
+/// child's list has more pages than are read, its jobs or the bridges it has
+/// itself. The missing part may hold the job that failed: no green verdict, an
+/// error, and no word of a deploy until a later tick reads all of it.
+#[tokio::test]
+async fn a_child_list_too_long_to_read_is_unknown_and_announces_nothing() {
+    for (depth, list) in [(1, "/pipelines/8/jobs"), (2, "/pipelines/8/bridges")] {
+        let raw = format!("{DEPLOYS}dive = {{ bridges = \"*\", depth = {depth} }}\n");
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(&raw, &t);
+        poll_of(
+            &t,
+            &row(7, "running"),
+            &child_job(70, "deploy", "running"),
+            "",
+        );
+        assert_eq!(said(&poller.tick().await), ("running", false, vec![]));
+
+        let passed = child_job(70, "deploy", "success");
+        let child = bridge("trigger:child", 8);
+        poll_of(&t, &moved(7, "success"), &passed, &child);
+        if depth == 2 {
+            t.reply("/pipelines/8/jobs", 200, "[]");
+        }
+        for next in 2..=101 {
+            t.reply_with(
+                list,
+                HttpResponse {
+                    next_page: Some(next.to_string()),
+                    ..HttpResponse::plain(200, "[]")
+                },
+            );
+        }
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), ("unknown", true, vec![]), "{list}");
+        assert_eq!(tick.snapshot.icon_state.as_str(), "unknown");
+        let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+        assert!(error.contains("more than 100 pages"), "{error}");
+
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        poll_of(&t, &moved(7, "success"), &passed, &child);
+        t.reply(list, 200, "[]");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), ("deployed", false, vec!["deployed"]), "{list}");
+        assert_eq!(tick.snapshot.watches[0].error, None);
+        assert_eq!(t.remaining(), 0);
+    }
+}
+
+/// ⛔ A pipeline that was green is read again because it moved, and that fails:
+/// what is cached is about the pipeline as it was, so it is not green any more.
+#[tokio::test]
+async fn a_refresh_that_fails_does_not_leave_an_earlier_green_standing() {
+    let t = Arc::new(ScriptTransport::new());
+    let mut poller = scripted(ONE, &t);
+    let build = child_job(70, "build", "success");
+    poll_of(&t, &row(7, "success"), &build, "");
+    assert_eq!(
+        said(&poller.tick().await),
+        ("succeeded_no_deploy", false, vec![])
+    );
+
+    t.reply(
+        "/projects/1/pipelines?",
+        200,
+        &format!("[{}]", moved(7, "failed")),
+    );
+    t.reply("/pipelines/7/jobs", 500, "{}");
+    t.reply("/pipelines/7/bridges", 200, "[]");
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("unknown", true, vec![]));
+    let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+    assert!(error.contains("500"), "{error}");
+}
+
+/// A failure that was read is one whatever the missing list holds, and so is a
+/// job that is still running: one child that cannot be read hides neither.
+#[tokio::test]
+async fn what_was_read_of_a_pipeline_with_an_unreadable_child_still_counts() {
+    for (job, state, announced) in [
+        ("failed", "failed", vec!["blocking_failure"]),
+        ("running", "running", vec![]),
+        ("manual", "unknown", vec![]),
+        ("canceled", "unknown", vec![]),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        poll_of(&t, &row(7, "running"), "", "");
+        poller.tick().await;
+
+        let bridges = bridge("trigger:child", 8);
+        poll_of(
+            &t,
+            &moved(7, "success"),
+            &child_job(70, "build", job),
+            &bridges,
+        );
+        t.reply("/pipelines/8/jobs", 404, "{}");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), (state, true, announced), "{job}");
+        assert!(tick.snapshot.watches[0].error.is_some());
+    }
+}
+
+/// ⛔ A verdict script cannot see that a list is missing, so it is not asked
+/// about such a pipeline: `unknown`, whatever it would have said.
+#[tokio::test]
+async fn a_verdict_script_does_not_judge_a_pipeline_that_was_not_read_whole() {
+    let mut config = config(ONE);
+    config.verdict.script_source = Some("\"deployed\"".into());
+    let t = Arc::new(ScriptTransport::new());
+    let ring = RequestRing::new(50);
+    let mut poller =
+        Poller::with_clients(&config, clients(&config, &t, &ring), ring).expect("builds");
+    poll_of(&t, &row(7, "success"), "", "");
+    assert_eq!(said(&poller.tick().await).0, "deployed");
+
+    poll_of(&t, &moved(7, "success"), "", &bridge("trigger:child", 8));
+    t.reply("/pipelines/8/jobs", 500, "{}");
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("unknown", true, vec![]));
+    let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+    assert!(error.contains("500"), "{error}");
+
+    // Nothing cached and nothing read: nothing to ask it about either.
+    let t = Arc::new(ScriptTransport::new());
+    let ring = RequestRing::new(50);
+    let mut poller =
+        Poller::with_clients(&config, clients(&config, &t, &ring), ring).expect("builds");
+    t.reply(
+        "/projects/1/pipelines?",
+        200,
+        &format!("[{}]", row(7, "success")),
+    );
+    t.reply("/pipelines/7/jobs", 500, "{}");
+    assert_eq!(said(&poller.tick().await).0, "unknown");
 }
 
 #[test]

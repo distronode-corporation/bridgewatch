@@ -68,6 +68,17 @@ impl IconState {
         })
     }
 
+    /// Whether this state still stands when part of the pipeline was not read
+    /// ([`super::DetailSource::Partial`]): a failure that was seen is one
+    /// whatever the missing list holds, and so is a job that is running. Every
+    /// other state says that nothing failed, which only the whole pipeline can.
+    pub fn holds_when_incomplete(&self) -> bool {
+        matches!(
+            self,
+            IconState::Failed | IconState::DeployedWithFailure | IconState::Running
+        )
+    }
+
     /// How loudly this state should shout, lowest first.
     ///
     /// Used to pick one tray icon when several primary watches disagree: the

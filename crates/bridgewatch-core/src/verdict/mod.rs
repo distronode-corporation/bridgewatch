@@ -40,6 +40,14 @@ use crate::status::JobClass;
 pub enum DetailSource {
     /// The detail was fetched, or served from a cache of a real fetch.
     Fetched,
+    /// Part of it was not read this tick: a child pipeline's jobs or bridges
+    /// are missing, or all of it is as an earlier tick left it because the
+    /// refresh failed.
+    ///
+    /// ⛔ What is there can still show a failure, or that something is running.
+    /// It can never show that all is well: the list that is missing may hold
+    /// the job that failed. See [`IconState::holds_when_incomplete`].
+    Partial,
     /// The fetch failed and nothing was cached, so only the list row is known.
     Unavailable,
 }
@@ -225,6 +233,12 @@ pub struct PipelineView {
     /// row serialises exactly as it did before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Part of the pipeline could not be read this tick, so this row says what
+    /// is known and not that nothing else is wrong. Omitted when false, so a
+    /// row that was read whole serialises exactly as it did before this field
+    /// existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// One watch's contribution to the popover.
@@ -545,6 +559,9 @@ fn failures_below(bridge: &BridgeView, path: &[u64], marker: &MarkerJob, out: &m
 /// `script`, when present, replaces the icon rules for this watch. A script that
 /// errors yields [`IconState::Unknown`] and the error is returned alongside, so
 /// a broken script degrades to "I do not know" rather than to a wrong colour.
+/// It is asked about a pipeline that was read whole and about no other: it
+/// cannot see that a list is missing, and would judge the rest as if it were
+/// everything.
 pub fn evaluate_pipeline(
     detail: &PipelineDetail,
     source: DetailSource,
@@ -803,7 +820,10 @@ pub fn evaluate_pipeline(
         post_deploy_policy: watch.post_deploy_failure,
     };
 
-    let state = icon::state(&facts);
+    let state = match (icon::state(&facts), source) {
+        (state, DetailSource::Partial) if !state.holds_when_incomplete() => IconState::Unknown,
+        (state, _) => state,
+    };
     // `deploy_failures` is "what else broke in the pipeline carrying the
     // marker", whether that stopped the deploy or merely happened around it.
     let deploy_failures = match &outcome {
@@ -841,17 +861,19 @@ pub fn evaluate_pipeline(
         live: anything_live,
         eta: None,
         title: detail.pipeline.title.clone(),
+        incomplete: source != DetailSource::Fetched,
     };
 
     let mut script_error = None;
     if let Some(script) = script {
-        match script.evaluate(&view) {
-            Ok(state) => view.state = state,
-            Err(e) => {
-                view.state = IconState::Unknown;
-                script_error = Some(e.to_string());
-            }
-        }
+        let verdict = match source {
+            DetailSource::Fetched => script.evaluate(&view),
+            DetailSource::Partial | DetailSource::Unavailable => Ok(IconState::Unknown),
+        };
+        view.state = verdict.unwrap_or_else(|e| {
+            script_error = Some(e.to_string());
+            IconState::Unknown
+        });
     }
 
     (view, script_error)
