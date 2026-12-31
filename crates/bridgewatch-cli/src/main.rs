@@ -22,7 +22,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use bridgewatch_core::actions::{self, JobAction, JobTarget, PipelineAction, PipelineTarget};
 use bridgewatch_core::client::fixture::ScrubMode;
-use bridgewatch_core::client::log::printable;
+use bridgewatch_core::client::log::printable_line;
 use bridgewatch_core::client::{
     CiClient, ClientError, FixtureTransport, LogView, RequestRing, ReqwestTransport, Transport,
     client_for,
@@ -1524,7 +1524,7 @@ async fn check(config_args: &ConfigArgs, args: CheckArgs) -> Outcome {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&tick.snapshot)?);
     } else {
-        print!("{}", printable(&render::snapshot(&tick.snapshot)));
+        print!("{}", render::snapshot(&tick.snapshot));
     }
     poller.save_pending();
     Ok(exit_code(&tick.snapshot))
@@ -1662,7 +1662,7 @@ async fn watch_until<F: Future>(
         let line = if args.json {
             serde_json::to_string(&tick.snapshot)?
         } else {
-            printable(&render::one_line(&tick.snapshot))
+            render::one_line(&tick.snapshot)
         };
         // Only print when something moved: a watch loop that repeats itself
         // every twenty seconds is a log nobody reads.
@@ -1689,7 +1689,7 @@ async fn watch_until<F: Future>(
                     .collect::<Vec<_>>()
                     .join("; ");
                 let line = format!("notify [{}] {} — {}", n.kind.as_str(), n.title, body);
-                println!("{}", printable(&line));
+                println!("{}", printable_line(&line));
             }
         }
 
@@ -1822,6 +1822,7 @@ async fn fixture(config_args: &ConfigArgs, action: FixtureAction) -> Outcome {
         println!("  {f}");
     }
     for (bridge, child) in &recorded.children {
+        let bridge = printable_line(bridge);
         match child {
             Some(id) => println!("  bridge {bridge} -> child {id}"),
             None => println!("  bridge {bridge} -> no child (dead bridge)"),

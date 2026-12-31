@@ -810,7 +810,9 @@ fn render(
         ID_TITLE => &default,
         own => own,
     };
-    let title = env.render_str(title, &context)?;
+    // A title is one line, and the branch or job in it is whatever its author
+    // typed.
+    let title = crate::client::log::printable_line(&env.render_str(title, &context)?);
     let body = env.render_str(&watch.notify.body, &context)?;
 
     Ok(Notification {

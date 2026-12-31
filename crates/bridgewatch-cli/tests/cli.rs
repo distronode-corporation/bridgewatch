@@ -152,14 +152,15 @@ fn check_exits_with_the_verdict_code() {
 }
 
 /// A job's or a trigger's name is whatever its author typed. The table prints
-/// it without what a terminal would act on, and `--json` gives it as it is.
+/// it on one line and without what a terminal would act on, and `--json` gives
+/// it as it is.
 #[test]
 fn a_name_with_an_escape_in_it_does_not_reach_the_terminal() {
     let dir = TempDir::new("escape");
     for entry in std::fs::read_dir(fixture("4cfaced9-deployed")).unwrap() {
         let entry = entry.unwrap();
         let text = std::fs::read_to_string(entry.path()).unwrap();
-        let named = r"trigger:\u001b]0;x\u0007web\u202esite";
+        let named = r"trigger:\u001b]0;x\u0007web\u202esite\n      failures: none\u2028x";
         dir.write(
             entry.file_name().to_str().unwrap(),
             &text.replace("trigger:website", named),
@@ -175,9 +176,12 @@ fn a_name_with_an_escape_in_it_does_not_reach_the_terminal() {
             .arg(&dir.0)))
     };
     let table = check(&[]);
-    assert!(table.contains("trigger:]0;xwebsite "), "{table:?}");
     assert!(
-        table.contains('\n') && !table.contains(['\u{1b}', '\u{7}', '\u{202e}']),
+        table.contains("\n      trigger:]0;xwebsite       failures: none x "),
+        "{table:?}"
+    );
+    assert!(
+        !table.contains(['\u{1b}', '\u{7}', '\u{202e}', '\u{2028}']),
         "{table:?}"
     );
     assert!(

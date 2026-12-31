@@ -100,11 +100,20 @@ fn ansi_escapes_and_control_characters_are_stripped_and_a_tab_is_kept() {
 }
 
 #[test]
-fn printable_text_keeps_its_lines_tabs_and_letters_and_loses_what_a_terminal_acts_on() {
+fn a_printable_line_keeps_its_letters_and_is_one_line_without_what_a_terminal_acts_on() {
     assert_eq!(
-        joblog::printable("Équipe 東京\t\u{1b}[31mred\r\nnext\u{85}\u{202e} 🚀\n"),
-        "Équipe 東京\t[31mred\nnext 🚀\n"
+        joblog::printable_line("Équipe 東京\t\u{1b}[31mred\r\nnext\u{202e}\u{61c} 🚀"),
+        "Équipe 東京 [31mred next 🚀"
     );
+    for apart in [
+        '\n', '\t', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+    ] {
+        assert_eq!(
+            joblog::printable_line(&format!("a{apart}b")),
+            "a b",
+            "{apart:?}"
+        );
+    }
 }
 
 #[test]
