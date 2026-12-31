@@ -130,6 +130,29 @@ async fn pagination_stops_when_the_next_page_does_not_advance() {
     );
 }
 
+/// A list of jobs that never ends is an error, not the jobs read so far.
+#[tokio::test]
+async fn a_list_that_does_not_end_is_refused_after_a_hundred_pages() {
+    let page = |n: u32| {
+        let body = format!(r#"[{{"id":{n},"name":"a","status":"success"}}]"#);
+        (200, body, Some((n + 1).to_string()))
+    };
+    let transport = Canned::new((1..=101).map(page).collect());
+    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+
+    let error = client
+        .pipeline_jobs(&ProjectRef::Id(1), 42)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("/projects/1/pipelines/42/jobs has more than 100 pages of 100"),
+        "{error}"
+    );
+    assert_eq!(transport.paths().len(), 100);
+}
+
 /// Statuses map to the error the poller reacts to.
 #[tokio::test]
 async fn statuses_map_to_the_right_errors() {

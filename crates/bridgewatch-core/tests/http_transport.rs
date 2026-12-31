@@ -10,6 +10,7 @@ use std::io::{BufRead as _, Write as _};
 use std::net::TcpListener;
 use std::time::Duration;
 
+use bridgewatch_core::client::http::MAX_BODY_BYTES;
 use bridgewatch_core::client::{
     ClientError, HttpRequest, InFlight, RequestLog, RequestRing, ReqwestTransport, Transport,
 };
@@ -32,6 +33,61 @@ fn serve(response: &'static str) -> String {
         }
     });
     base
+}
+
+/// [`serve`] for one answer with a body of `len` bytes, sent without a length.
+fn serve_long(len: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+            line.clear();
+        }
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+        // The client hangs up once it has read enough.
+        let _ = stream.write_all(&vec![b' '; len]);
+    });
+    base
+}
+
+#[tokio::test]
+async fn an_answer_that_is_too_long_is_refused_and_a_log_is_not() {
+    let whole = |len, tail| async move {
+        let url = format!("{}/x", serve_long(len));
+        transport().execute(get(url, tail)).await
+    };
+    let fits = whole(MAX_BODY_BYTES, None).await.unwrap();
+    assert_eq!(fits.body.len(), MAX_BODY_BYTES);
+
+    let ClientError::Transport(message) = whole(MAX_BODY_BYTES + 1, None).await.unwrap_err() else {
+        panic!("a transport error");
+    };
+    assert_eq!(message, "the answer is longer than 16 MiB");
+
+    let log = whole(MAX_BODY_BYTES + 1, Some(4)).await.unwrap();
+    assert_eq!((log.body.as_str(), log.truncated), ("    ", true));
+}
+
+/// A proxy in between, say, that answers an error with the request it got.
+#[tokio::test]
+async fn a_refusal_that_repeats_the_credential_is_kept_without_it() {
+    let base = serve(
+        "HTTP/1.1 403 Forbidden\r\ncontent-length: 59\r\nconnection: close\r\n\r\n\
+         {\"message\":\"no: private-token: glpat-loopback, Bearer b-1\"}",
+    );
+    let mut request = get(format!("{base}/x"), None);
+    request
+        .headers
+        .push(("Authorization".into(), "Bearer b-1".into()));
+    request.headers.push(("accept".into(), "no".into()));
+    let response = transport().execute(request).await.unwrap();
+    assert_eq!(
+        response.body,
+        r#"{"message":"no: private-token: <redacted>, Bearer <redacted>"}"#
+    );
 }
 
 fn get(url: String, tail_bytes: Option<usize>) -> HttpRequest {

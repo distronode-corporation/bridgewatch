@@ -31,6 +31,9 @@ use crate::config::{Account, ProjectRef, Provider};
 use crate::model::{Bridge, Job, Pipeline, Project, TokenInfo, User};
 use crate::token::Secret;
 
+/// How many pages of 100 a pipeline's jobs or bridges may have.
+const MAX_PAGES: u32 = 100;
+
 /// How to list pipelines.
 ///
 /// `source` is only sent when exactly one is configured: GitLab's `source`
@@ -566,6 +569,8 @@ impl GitLabClient {
             out.extend(items);
             fetched += 1;
             match next {
+                // GitLab returns the next page number; trust it, but never loop
+                // forever if an instance echoes the current page back.
                 Some(n) if n > page && fetched >= max_pages => return Ok((out, true)),
                 Some(n) if n > page => page = n,
                 _ => return Ok((out, false)),
@@ -573,19 +578,16 @@ impl GitLabClient {
         }
     }
 
+    /// Every page of `base`. A list that has not ended after [`MAX_PAGES`] is
+    /// an error: a pipeline judged by some of its jobs could read as passed.
     async fn get_paginated<T: DeserializeOwned>(&self, base: &str) -> Result<Vec<T>, ClientError> {
-        let mut out: Vec<T> = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let path = format!("{base}?per_page=100&page={page}");
-            let (items, next) = self.get_json_paged::<Vec<T>>(&path).await?;
-            out.extend(items);
-            match next {
-                // GitLab returns the next page number; trust it, but never loop
-                // forever if an instance echoes the current page back.
-                Some(n) if n > page => page = n,
-                _ => break,
-            }
+        let (out, more) = self
+            .get_paginated_capped(&format!("{base}?"), MAX_PAGES)
+            .await?;
+        if more {
+            return Err(ClientError::Transport(format!(
+                "{base} has more than {MAX_PAGES} pages of 100"
+            )));
         }
         Ok(out)
     }

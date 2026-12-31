@@ -75,7 +75,8 @@ pub struct HttpRequest {
     /// so the transport never buffers more than about twice this: it reads
     /// the body in chunks and drops the front as it goes, and says in
     /// [`HttpResponse::truncated`] whether anything was dropped. `None` for
-    /// every JSON request, whose body is read whole as it always was.
+    /// every JSON request, whose body is read whole, up to
+    /// [`MAX_BODY_BYTES`].
     pub tail_bytes: Option<usize>,
 }
 
@@ -779,13 +780,7 @@ impl Transport for ReqwestTransport {
         let location = header("location").filter(|s| !s.is_empty());
 
         let (body, truncated) = match request.tail_bytes {
-            None => (
-                response
-                    .text()
-                    .await
-                    .map_err(|e| ClientError::Transport(describe(&e)))?,
-                false,
-            ),
+            None => (whole_body(response).await?, false),
             Some(keep) => {
                 let starts_late = status == 206
                     && header("content-range")
@@ -809,6 +804,13 @@ impl Transport for ReqwestTransport {
             }
         };
 
+        // A refusal can repeat what it was sent, and its words reach the logs
+        // and the screen.
+        let body = match status {
+            400.. => without_credential(body, &request.headers),
+            _ => body,
+        };
+
         Ok(HttpResponse {
             status,
             body,
@@ -824,6 +826,41 @@ impl Transport for ReqwestTransport {
             truncated,
         })
     }
+}
+
+/// The most bytes one answer may have, decompressed. A page of 100 jobs is a
+/// few hundred KiB. A job's log is not bound by it (see
+/// [`HttpRequest::tail_bytes`]).
+pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// A whole body, refused as soon as it is longer than [`MAX_BODY_BYTES`].
+async fn whole_body(mut response: reqwest::Response) -> Result<String, ClientError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| ClientError::Transport(describe(&e)))?
+    {
+        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(ClientError::Transport(format!(
+                "the answer is longer than {} MiB",
+                MAX_BODY_BYTES / (1024 * 1024)
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `body` with the credential these request headers carried taken out.
+fn without_credential(body: String, headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("private-token")
+        })
+        .filter_map(|(_, value)| value.rsplit(' ').next().filter(|token| !token.is_empty()))
+        .fold(body, |body, token| body.replace(token, "<redacted>"))
 }
 
 /// The last `keep` bytes of a stream, held in at most about twice that.
