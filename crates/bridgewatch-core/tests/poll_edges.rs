@@ -587,6 +587,36 @@ async fn a_refresh_that_fails_does_not_leave_an_earlier_green_standing() {
     assert!(error.contains("500"), "{error}");
 }
 
+/// ⛔ The list says that a pipeline has ended, and its jobs cannot be read again:
+/// the one that ran on the last good read does not run any more, and a row that
+/// says so never ends. A failure that was seen stands, and so does a running job
+/// while the list says that the pipeline still runs.
+#[tokio::test]
+async fn a_pipeline_that_has_ended_is_not_running_because_its_jobs_cannot_be_read() {
+    let running = child_job(70, "build", "running");
+    let red = format!("{running},{}", child_job(71, "lint", "failed"));
+    for (jobs, listed, state, live) in [
+        (&running, "success", "unknown", false),
+        (&red, "failed", "failed", false),
+        (&running, "running", "running", true),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        poll_of(&t, &row(7, "running"), jobs, "");
+        assert!(poller.tick().await.snapshot.watches[0].rows[0].live);
+
+        let list = format!("[{}]", moved(7, listed));
+        t.reply("/projects/1/pipelines?", 200, &list);
+        t.reply("/pipelines/7/jobs", 403, "{}");
+        t.reply("/pipelines/7/bridges", 200, "[]");
+        let tick = poller.tick().await;
+        let row = &tick.snapshot.watches[0].rows[0];
+        let said = (row.state.as_str(), row.live, row.status.as_str());
+        assert_eq!(said, (state, live, listed));
+        assert!(row.incomplete);
+    }
+}
+
 /// A failure that was read is one whatever the missing list holds, and so is a
 /// job that is still running: one child that cannot be read hides neither.
 #[tokio::test]
@@ -668,7 +698,11 @@ async fn a_status_this_build_does_not_know_announces_no_deploy() {
     );
     assert_eq!(said(&poller.tick().await), ("running", false, vec![]));
     poll_of(&t, &moved(7, "success"), &odd, "");
-    assert_eq!(said(&poller.tick().await), ("unknown", true, vec![]));
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("unknown", true, vec![]));
+    let why = tick.snapshot.watches[0].error.as_deref();
+    let why = why.expect("the watch says why");
+    assert!(why.starts_with("pipeline 7: a status bridgewatch does not know: scan (brand_new)."));
 
     let mut config = config(DEPLOYS);
     config.verdict.script_source = Some("\"canceled\"".into());

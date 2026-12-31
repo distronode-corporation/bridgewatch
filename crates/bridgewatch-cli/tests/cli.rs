@@ -2181,6 +2181,37 @@ fn a_watch_that_cannot_be_listed_is_not_exit_0_because_another_one_is_green() {
     }
 }
 
+/// A status bridgewatch does not know is exit 4, and says which word it was, of
+/// which job, and how to leave that job out. With that setting it is green.
+#[test]
+fn a_status_that_is_not_known_is_printed_as_it_was_sent_with_what_to_do() {
+    let (base, _) = routed(vec![
+        (
+            "/pipelines/9/jobs",
+            vec![ok(
+                r#"[{"id":1,"name":"build","status":"success"},{"id":2,"name":"scan","status":"neutral"}]"#,
+            )],
+        ),
+        ("/pipelines/9/", vec![ok("[]")]),
+        (
+            "/pipelines",
+            vec![ok(&format!(
+                r#"[{{"id":9,"status":"success","ref":"main","sha":"{DEPLOYED_SHA}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}]"#
+            ))],
+        ),
+    ]);
+    let dir = TempDir::new("neutral");
+    for (extra, code) in [("", 4), ("[watches.jobs]\nscan = \"ignore\"\n", 0)] {
+        let config = loopback_config(&dir, &base, extra);
+        let out = against(&config, &dir).arg("check").output().expect("runs");
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        let word = said.contains("unknown status: scan (neutral)");
+        let hint = said.contains("\"ignore\" under [watches.jobs]");
+        assert_eq!((word, hint), (code == 4, code == 4), "{said}");
+    }
+}
+
 #[test]
 fn log_prints_the_tail_and_says_when_it_is_long_empty_or_unreadable() {
     let (base, _) = routed(vec![(

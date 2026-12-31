@@ -1004,7 +1004,8 @@ fn next_page(path: &str, link: Option<&str>) -> Result<Option<String>, ClientErr
 /// once and then backwards forever.
 /// ⚠️ A comma is the separator BETWEEN links and is also legal inside a URL's
 /// query and inside a quoted parameter, so a link ends at the first comma that
-/// is in neither.
+/// is in neither. The same goes for the semicolon between two parameters:
+/// `title="a; rel=prev"` says nothing about the relation.
 fn next_link(header: &str) -> Result<Option<String>, &'static str> {
     let mut next: Option<&str> = None;
     let mut rest = header;
@@ -1013,24 +1014,30 @@ fn next_link(header: &str) -> Result<Option<String>, &'static str> {
         if rest.is_empty() {
             return Ok(next.map(str::to_string));
         }
-        let (url, after) = rest
+        let (url, mut after) = rest
             .strip_prefix('<')
             .and_then(|link| link.split_once('>'))
             .ok_or("is not a list of links")?;
-        let mut quoted = false;
-        let end = after.find(|c: char| {
-            quoted ^= c == '"';
-            c == ',' && !quoted
-        });
-        let (parameters, others) = after.split_at(end.unwrap_or(after.len()));
-        rest = others;
+        let mut relation = None;
+        loop {
+            let (parameter, others) = parameter(after).ok_or("has a quote that does not end")?;
+            if let Some((name, value)) = parameter.split_once('=')
+                && name.trim().eq_ignore_ascii_case("rel")
+                && relation.replace(value.trim().trim_matches('"')).is_some()
+            {
+                return Err("has a link with more than one relation");
+            }
+            match others.strip_prefix(';') {
+                Some(more) => after = more,
+                None => {
+                    rest = others;
+                    break;
+                }
+            }
+        }
         // What of the header is not text arrives as this character.
         let readable = |text: &str| !text.contains(char::REPLACEMENT_CHARACTER);
-        let relation = parameters
-            .split(';')
-            .filter_map(|p| p.split_once('='))
-            .find(|(name, _)| name.trim().eq_ignore_ascii_case("rel"))
-            .map(|(_, value)| value.trim().trim_matches('"'))
+        let relation = relation
             .filter(|relation| readable(relation) && !relation.trim().is_empty())
             .ok_or("has a link that does not say what it is")?;
         if !relation
@@ -1045,6 +1052,24 @@ fn next_link(header: &str) -> Result<Option<String>, &'static str> {
         }
         next = Some(url);
     }
+}
+
+/// The first parameter of a link, and what follows it from its separator on: a
+/// semicolon before the next one, or the comma before the next link. A
+/// separator inside a quoted string is text, and so is a quote after a
+/// backslash there. `None` when a quoted string does not end.
+fn parameter(text: &str) -> Option<(&str, &str)> {
+    let (mut quoted, mut escaped) = (false, false);
+    let end = text.find(|c: char| {
+        match c {
+            _ if std::mem::take(&mut escaped) => {}
+            '\\' => escaped = quoted,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        !quoted && matches!(c, ';' | ',')
+    });
+    (!quoted).then(|| text.split_at(end.unwrap_or(text.len())))
 }
 
 /// What follows `scheme://authority` in a URL: its path, query and fragment.

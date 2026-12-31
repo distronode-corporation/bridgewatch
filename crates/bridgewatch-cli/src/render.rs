@@ -115,6 +115,7 @@ fn row_block(p: &PipelineView) -> String {
         ("warnings", &p.warnings),
         ("gates", &p.gates),
         ("after deploy", &p.post_deploy_failures),
+        ("unknown status", &p.unknown_statuses),
     ] {
         if !names.is_empty() {
             push_line(&mut out, format!("      {what}: {}", names.join(", ")));

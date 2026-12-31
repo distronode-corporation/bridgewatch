@@ -2031,7 +2031,8 @@ describe("pure helpers", () => {
     const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
     expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
     expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");
-    expect(describeWait({ ...base, state: "unknown", pipeline: p }).severity).toBe("warning");
+    expect(describeWait({ ...base, state: "unknown", pipeline: p })).toEqual({ severity: "warning", text: "ca41ab2 on w: no verdict" });
+    expect(describeWait({ ...base, state: "unknown", pipeline: p, reason: "a status that is not known: scan (neutral)" }).text).toBe("ca41ab2 on w: no verdict: a status that is not known: scan (neutral)");
     expect(describeWait({ ...base, name: "Website", state: "deployed", pipeline: p }).text).toBe("ca41ab2 on Website: deployed");
     expect(describeWait({ ...base, state: "failed", pipeline: p })).toEqual({ severity: "error", text: "ca41ab2 on w: failed" });
     const noLine = waitResult({ ...base, state: "failed", pipeline: row({ parent_jobs: [job({ class: "blocking_failure" })] }) });

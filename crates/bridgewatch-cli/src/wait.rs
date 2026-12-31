@@ -236,7 +236,8 @@ fn report(
         "state": row.map(|r| r.state.as_str()),
         "exit": code,
         "timed_out": timed_out,
-        // Why there is no verdict: skipped, no pipeline, a refused request.
+        // Why there is no verdict: skipped, no pipeline, a refused request, a
+        // status that is not known.
         "reason": reason,
         "pipeline": row,
     });
@@ -408,11 +409,15 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
     let code = ended.code();
     let (row, reason) = match ended {
         Ended::Verdict(row) => {
+            // An `unknown` that no retry changes says which status it is about.
+            let why = row
+                .unknown_status()
+                .filter(|_| row.state == IconState::Unknown);
             let out = match json {
-                true => report(plan, Some(row), code, false, None),
+                true => report(plan, Some(row), code, false, why.as_deref()),
                 false => printable_line(&line(plan.label(), row)),
             };
-            return (Some(out), None, code);
+            return (Some(out), why, code);
         }
         Ended::Interrupted(_) => return (None, None, code),
         Ended::Skipped => (None, format!("pipeline for {} was skipped", plan.sha7())),
@@ -492,6 +497,9 @@ where
     };
     tokio::pin!(expired);
     let mut last: Option<PipelineView> = None;
+    // Since when the commit has had no pipeline: from the start, and again from
+    // the first look that no longer finds the one there was.
+    let mut absent_since = Some(started);
     let mut said = String::new();
     let mut wake = bridgewatch_core::poll::WakeWatch::new();
 
@@ -530,6 +538,7 @@ where
         }
 
         if let Some(r) = &row {
+            absent_since = None;
             // A watch whose every match was skipped still shows the newest one,
             // as `canceled`; for a wait it is the same answer as the lookup's.
             if r.status == "skipped" {
@@ -541,8 +550,13 @@ where
             if let Some(why) = unreadable(plan, &tick, r) {
                 return Ended::Refused(why);
             }
-        } else if none_yet && last.is_none() && started.elapsed() >= plan.grace {
-            return Ended::NoPipeline;
+        } else if none_yet {
+            // ⛔ One that was seen and then deleted never comes back, and only its
+            // first absence was measured: such a wait had no end.
+            let since = absent_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() >= plan.grace {
+                return Ended::NoPipeline;
+            }
         }
 
         // Progress goes to stderr, once per change, so stdout carries only
@@ -1094,6 +1108,81 @@ show = { settled = 1 }
         let row = verdict_of(&ended).expect("the wait ends in a verdict");
         assert_eq!(row.state.as_str(), "unknown");
         assert_eq!(ended.code(), crate::exit::UNKNOWN);
+        for json in [false, true] {
+            let (out, err, _) = finish(&plan, &ended, json);
+            let why = err.expect("it says why");
+            assert!(why.contains("build (brand_new)"), "{why}");
+            assert!(why.contains("\"ignore\" under [watches.jobs]"), "{why}");
+            assert_eq!(
+                out.expect("a verdict").contains("\"reason\":\"a status"),
+                json
+            );
+        }
+    }
+
+    /// ⛔ The pipeline ran when its jobs were last read, has ended since, and its
+    /// jobs can never be read again: `unknown` and the reason, not a wait for the
+    /// end of a job that was running then. A failure that was seen is the verdict.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_that_ended_does_not_run_on_in_what_was_read_before() {
+        let running = r#"{"id":1,"name":"build","status":"running"}"#;
+        let red = format!(r#"[{running},{{"id":2,"name":"lint","status":"failed"}}]"#);
+        for (jobs, code) in [
+            (format!("[{running}]"), crate::exit::UNKNOWN),
+            (red, crate::exit::FAILED),
+        ] {
+            let script = Arc::new(ScriptTransport::new());
+            script.reply(TICK, 200, &list(&[pipeline(10, A, "running")]));
+            always(&script, TICK, 200, &list(&[pipeline(10, A, "failed")]));
+            script.reply("pipelines/10/jobs", 200, &jobs);
+            let too_long = list(&vec![pipeline(10, A, "success"); 10_001]);
+            script.reply("pipelines/10/jobs", 200, &too_long);
+            always(&script, "pipelines/10/bridges", 200, "[]");
+            let plan = Plan {
+                timeout: None,
+                ..plan()
+            };
+            let ended = wait(&mut poller(&script), &plan).await;
+            assert_eq!(ended.code(), code, "{ended:?}");
+            if code == crate::exit::UNKNOWN {
+                let why = matches!(&ended, Ended::Refused(why) if why.contains("10000 entries"));
+                assert!(why, "{ended:?}");
+            }
+            assert_eq!(requests_to(&script, TICK), 2);
+        }
+    }
+
+    /// ⛔ The pipeline was there and has been deleted. The wait has no timeout,
+    /// and ends once the commit has had none for as long as at the start.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_that_is_deleted_ends_the_wait_after_the_grace() {
+        let script = Arc::new(ScriptTransport::new());
+        let running = r#"[{"id":1,"name":"build","status":"running"}]"#;
+        for _ in 0..30 {
+            script.reply(TICK, 200, &list(&[pipeline(10, A, "running")]));
+            script.reply("pipelines/10/jobs", 200, running);
+            script.reply("pipelines/10/bridges", 200, "[]");
+        }
+        always(&script, TICK, 200, "[]");
+        always(&script, LOOKUP, 200, "[]");
+        let plan = Plan {
+            timeout: None,
+            grace: Duration::from_secs(120),
+            ..plan()
+        };
+        let started = tokio::time::Instant::now();
+        let mut poller = poller(&script);
+        let ended = wait(&mut poller, &plan).await;
+        assert!(matches!(ended, Ended::NoPipeline), "{ended:?}");
+        assert_eq!(ended.code(), crate::exit::UNKNOWN);
+        assert!(
+            started.elapsed() > 2 * plan.grace,
+            "it ran for longer than the grace"
+        );
+        assert!(
+            requests_to(&script, LOOKUP) >= 2,
+            "a fresh grace, not one look"
+        );
     }
 
     /// A child that cannot be read for now is waited for: no verdict from the

@@ -46,9 +46,10 @@ The state is the first rule that matches:
    only a part could not be read (a child pipeline that answers with an error or has more
    jobs than bridgewatch reads, or a new look at a pipeline that failed), the rules below
    see the part that was: `failed`, `deployed_with_failure` and `running` stand, and
-   anything else is `unknown`, because the missing list may hold the job that failed. The
-   watch shows the error, no `deployed` notification is sent, and the row has
-   `"incomplete": true` in the JSON. A child that can never be read, one in a project your
+   anything else is `unknown`, because the missing list may hold the job that failed. Once
+   the list of pipelines says that the pipeline has ended, a job that was seen running
+   before does not count as running any more. The watch shows the error, no `deployed`
+   notification is sent, and the row has `"incomplete": true` in the JSON. A child that can never be read, one in a project your
    token cannot see for example, keeps its pipeline there: give the token access, or leave
    the trigger job out with `dive.exclude`. The same goes for a watch whose pipelines could
    not be listed: a newer one may be on the list, so of the pipelines it still shows only
@@ -64,8 +65,10 @@ The state is the first rule that matches:
 3. **`unknown`** if a marker is in a status this build does not recognise. When a job, a
    bridge or the pipeline itself is in one, the rules below still say `failed`,
    `deployed_with_failure` or `running`, and anything else is `unknown`: that status may be
-   one that says that something failed. The row has `"incomplete": true` too. `"<job>" =
-   "ignore"` under `[watches.jobs]` leaves such a job out.
+   one that says that something failed. The row has `"incomplete": true` too, and names what
+   it is with the word GitLab or GitHub sent, `scan (neutral)` for example (in the JSON under
+   `unknown_statuses`). `"<job>" = "ignore"` under `[watches.jobs]` leaves such a job out,
+   and with it the same word on the pipeline the job is in, but no other word.
 4. If a marker succeeded and no marker can still move: **`failed`** when a sibling failure or post-deploy failure
    applies with policy `fail`; **`deployed_with_failure`** when one applies with policy
    `downgrade`; otherwise **`deployed`**. A sibling failure is a failed or dead bridge
@@ -97,3 +100,11 @@ different rules. `bridgewatch check --json` prints each pipeline's facts (`deplo
 `deploy_failures` for the marker's own lane, the bridges and their jobs), which is the
 fastest way to see why a pipeline got the state it did. `gates` names manual trigger jobs
 as well as manual jobs.
+
+## Known limits
+
+- On GitHub, a watch with two deploy markers can read `deployed` while the run is still
+  going: when the first one has succeeded and GitHub does not list the job of the second one
+  yet. `wait` waits for the end of the run.
+- A job that is run again in a child pipeline that had finished is not noticed when its
+  trigger job has no `strategy: depend` and the parent pipeline does not change.

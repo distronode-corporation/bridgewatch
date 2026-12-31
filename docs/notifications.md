@@ -12,10 +12,11 @@ Notifications are for news, so bridgewatch says each thing once:
   again" (or "succeeded_no_deploy, fixed again") instead of its usual deploy or finish
   notification. On a failing watch, a deploy is announced when its pipeline finishes: as
   "fixed again" if it passed, or as "deployed" with a "blocking failure" if it didn't.
-  Cancelled and parked pipelines neither break nor fix a watch. While a newer pipeline is
-  still running (a new push, or a failed one being retried), an older green pipeline
-  never counts as the fix, but a failure that settles meanwhile still counts. While a newer
-  one cannot be read, nothing counts until it is.
+  Cancelled and parked pipelines neither break nor fix a watch. A green pipeline that is
+  older than the failed one never counts as the fix: not while a newer one is still running
+  (a new push, or the failed one being retried), and not after the failed one was deleted.
+  A failure that settles while a newer pipeline runs still counts. When a newer one has
+  ended and cannot be read, nothing counts until it is.
 - **A burst becomes one.** More than 3 notifications from one poll (a laptop waking up, a
   push fanning out across watches) are shown as one, "bridgewatch: 5 updates", quoting
   the first three. The CLI's `watch` still prints every one.
@@ -63,6 +64,11 @@ on `<name>.lock` beside the file and keeps what other processes wrote to it. On 
 system that cannot lock files (some network mounts) it saves without the lock, and two
 saves in the same few milliseconds can lose a record, which can be said again after a
 restart.
+
+A failure that is not fixed yet is remembered with its pipeline and with what the watch
+shows (its project, branch and the other settings that pick its pipelines). Only that
+pipeline or a newer one can fix it, and a watch that you point at another branch starts
+afresh there.
 
 The ledger keeps about 2000 records and drops those of the oldest pipelines first, but none
 of a pipeline that a primary watch of any process last had on screen.

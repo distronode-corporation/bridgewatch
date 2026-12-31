@@ -1834,6 +1834,22 @@ async fn a_link_header_that_cannot_be_read_is_an_error_not_the_end_of_the_list()
         ),
         (to(2), "has a link that does not say what it is"),
         (
+            format!("{}; title=\"example; rel=next; example\"", to(2)),
+            "has a link that does not say what it is",
+        ),
+        (
+            format!("{}; rel=\"prev, {}; rel=next", to(1), to(2)),
+            "has a quote that does not end",
+        ),
+        (
+            format!("{}; title=\"a\\\"; rel=next", to(2)),
+            "has a quote that does not end",
+        ),
+        (
+            format!("{}; rel=\"prev\"; rel=\"next\"", to(2)),
+            "has a link with more than one relation",
+        ),
+        (
             format!("{}; rel=\"\"", to(2)),
             "has a link that does not say what it is",
         ),
@@ -1874,7 +1890,8 @@ async fn a_link_header_that_cannot_be_read_is_an_error_not_the_end_of_the_list()
 
 /// The next page is found wherever the header names it: after another link,
 /// which is also how a second `Link` header arrives, among several relations,
-/// in any case, without quotes, and past a comma inside a link.
+/// in any case, without quotes, and past a comma inside a link or whatever a
+/// quoted parameter holds.
 #[tokio::test]
 async fn the_next_page_is_found_wherever_the_link_header_names_it() {
     let page = jobs_body(&[job_body(
@@ -1890,6 +1907,20 @@ async fn the_next_page_is_found_wherever_the_link_header_names_it() {
     for (link, more) in [
         (first(&format!("{}; rel=\"next\"", to(2))), true),
         (first(&format!("{}; title=\"a, b\"; REL=Next", to(2))), true),
+        (
+            first(&format!(
+                "{}; title=\"example; rel=prev; example\"; rel=\"next\"",
+                to(2)
+            )),
+            true,
+        ),
+        (
+            first(&format!(
+                "{}; title=\"a\\\"; rel=prev, b\"; rel=\"next\"",
+                to(2)
+            )),
+            true,
+        ),
         (first(&format!("{}; rel=\"next last\"", to(2))), true),
         (
             first(&format!("{0}; rel=next, {0}; rel=\"next\"", to(2))),

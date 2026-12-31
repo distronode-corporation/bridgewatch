@@ -161,6 +161,10 @@ pub struct BridgeView {
     /// ([`MarkerJob::precedes`]). Not part of the view model.
     #[serde(skip)]
     order: (Option<String>, u64),
+    /// The status behind the verdict `unknown`, for
+    /// [`PipelineView::unknown_statuses`]. Not part of the view model.
+    #[serde(skip)]
+    unknown_status: Option<String>,
 }
 
 /// One pipeline, as the GUI draws it and as a Rhai verdict script receives it.
@@ -239,6 +243,29 @@ pub struct PipelineView {
     /// read whole serialises exactly as it did before this field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
+    /// What is in a status this build does not know, each with that status as the
+    /// provider sent it: `lint (neutral)`. Omitted when there is nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_statuses: Vec<String>,
+}
+
+impl PipelineView {
+    /// For a person: which status is not known, and what can be done about it.
+    pub fn unknown_status(&self) -> Option<String> {
+        const SHOWN: usize = 3;
+        let mut names = self.unknown_statuses.clone();
+        let more = names.len().saturating_sub(SHOWN);
+        names.truncate(SHOWN);
+        if more > 0 {
+            names.push(format!("and {more} more"));
+        }
+        (!names.is_empty()).then(|| {
+            format!(
+                "a status bridgewatch does not know: {}. \"ignore\" under [watches.jobs] leaves a job out",
+                names.join(", ")
+            )
+        })
+    }
 }
 
 /// One watch's contribution to the popover.
@@ -477,6 +504,10 @@ fn resolve_bridges(
             bridges: deeper.into_iter().map(|(_, v)| v).collect(),
             web_url: b.web_url.clone(),
             order: (b.started_at.clone(), b.id),
+            unknown_status: match &verdict {
+                BridgeVerdict::Unknown { status } => Some(status.clone()),
+                _ => None,
+            },
         };
         out.push((verdict, view));
     }
@@ -823,7 +854,7 @@ pub fn evaluate_pipeline(
     // Whether something that `ignore` takes out of the verdict has a status like
     // this: then that is why the pipeline has it, and it says no more about the
     // rest than the user asked to hear.
-    let ignored = |like: fn(&Status) -> bool| {
+    let ignored = |like: &dyn Fn(&Status) -> bool| {
         let job = |j: &Job| job::classify(j, rules) == JobClass::Ignored && like(&j.status);
         let bridge = |b: &Bridge| {
             let child = b.downstream_pipeline.as_ref();
@@ -844,18 +875,33 @@ pub fn evaluate_pipeline(
     // read green.
     let anything_live = parent_classified.iter().any(|(c, _)| c.is_live())
         || all_bridges.iter().any(|b| b.verdict == "running")
-        || (detail.pipeline.status.is_live() && !awaiting_gate && !ignored(Status::is_live));
+        || (detail.pipeline.status.is_live() && !awaiting_gate && !ignored(&Status::is_live));
 
     // ⛔ A status this build does not know may be one that says "failed". With
     // one of those anywhere, nothing says that nothing failed.
-    let is_unknown = |status: &Status| matches!(status, Status::Unknown(_));
-    let unrecognised = parent_classified
+    let mut unknown_statuses: Vec<String> = parent_classified
         .iter()
-        .any(|(c, _)| *c == JobClass::Unknown)
-        || all_bridges
-            .iter()
-            .any(|b| b.verdict == "unknown" || b.jobs.iter().any(|j| j.class == JobClass::Unknown))
-        || (is_unknown(&detail.pipeline.status) && !ignored(is_unknown));
+        .filter(|(c, _)| *c == JobClass::Unknown)
+        .map(|(_, j)| format!("{} ({})", j.name, j.status))
+        .collect();
+    for b in &all_bridges {
+        let jobs = b.jobs.iter().filter(|j| j.class == JobClass::Unknown);
+        unknown_statuses.extend(jobs.map(|j| format!("{} ({})", j.name, j.status)));
+        let child = b.unknown_status.iter();
+        unknown_statuses.extend(child.map(|status| format!("{} ({status})", b.name)));
+    }
+    // ⛔ The pipeline's own is explained by the SAME word on something that
+    // `ignore` takes out, here or in a child (a GitHub commit has its runs'
+    // status). Another word there says nothing about it.
+    let own = &detail.pipeline.status;
+    let same = |status: &Status| status == own;
+    let mut below = detail.child_jobs.values().flatten();
+    if matches!(own, Status::Unknown(_))
+        && !ignored(&same)
+        && !below.any(|j| same(&j.status) && job::classify(j, rules) == JobClass::Ignored)
+    {
+        unknown_statuses.push(format!("the pipeline ({own})"));
+    }
 
     let facts = PipelineFacts {
         deploy: &outcome,
@@ -877,7 +923,8 @@ pub fn evaluate_pipeline(
 
     // A script is asked about such a status like about any other: it sees the raw
     // word, and what it answers is what the user wants it to mean.
-    let whole = source == DetailSource::Fetched && (!unrecognised || script.is_some());
+    let whole =
+        source == DetailSource::Fetched && (unknown_statuses.is_empty() || script.is_some());
     let state = match icon::state(&facts) {
         state if !whole && !state.holds_when_incomplete() => IconState::Unknown,
         state => state,
@@ -920,6 +967,7 @@ pub fn evaluate_pipeline(
         eta: None,
         title: detail.pipeline.title.clone(),
         incomplete: !whole,
+        unknown_statuses,
     };
 
     let mut script_error = None;

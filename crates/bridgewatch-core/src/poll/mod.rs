@@ -28,7 +28,7 @@ use crate::notify::{
 use crate::state;
 use crate::status::{JobClass, Status};
 use crate::verdict::{
-    DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
+    DetailSource, IconState, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
 };
 
 /// What could not be read of a watch's pipelines on one tick, by pipeline id.
@@ -1144,6 +1144,9 @@ async fn poll_watch(
     // failed, or the refresh of what is cached did. Every one of them is
     // planned again next tick, so this is asked afresh each time.
     let mut unread = RowErrors::new();
+    // Those of them that the list says have ended, and of which nothing newer
+    // than the last good read is there.
+    let mut ended: HashSet<u64> = HashSet::new();
 
     // ⛔ Fetched side by side, then applied one at a time in the plan's order,
     // which is the order the sequential loop used. Nothing below may move into
@@ -1191,6 +1194,9 @@ async fn poll_watch(
                 state.policy.on_error(&e);
                 error.get_or_insert_with(|| e.to_string());
                 unread.insert(row.id, vec![e]);
+                if !row.status.is_live() {
+                    ended.insert(row.id);
+                }
             }
         }
     }
@@ -1203,7 +1209,10 @@ async fn poll_watch(
     for row in &selected {
         let (detail, detail_source) = match state.cache.get(row.id) {
             Some(entry) if unread.contains_key(&row.id) => {
-                (entry.detail.clone(), DetailSource::Partial)
+                let mut detail = entry.detail.clone();
+                // The list was read: how the pipeline itself is doing is not old.
+                detail.pipeline = row.clone();
+                (detail, DetailSource::Partial)
             }
             Some(entry) => (entry.detail.clone(), DetailSource::Fetched),
             // Every uncached row was planned, so one with nothing cached is one
@@ -1211,12 +1220,30 @@ async fn poll_watch(
             // through the rules is B1: an empty job list reads as "nothing failed".
             None => (PipelineDetail::bare(row.clone()), DetailSource::Unavailable),
         };
-        let (view, script_error) =
+        let (mut view, script_error) =
             evaluate_pipeline(&detail, detail_source, &state.watch, &state.rules, script);
         if let Some(e) = script_error {
             error.get_or_insert(e);
         }
+        // ⛔ A job that ran on the last good read of a pipeline that has ended
+        // since does not run any more. Shown as running, a pipeline whose jobs can
+        // never be read again ran for ever, and a `wait` without a timeout with
+        // it. A failure that was seen stands.
+        if ended.contains(&row.id) {
+            view.live = false;
+            if view.state == IconState::Running {
+                view.state = IconState::Unknown;
+            }
+        }
         views.push(view);
+    }
+    // The newest row is the watch's state: a status that is not known is said
+    // where an error is, with the word as the provider sent it.
+    if let Some(newest) = views.iter().max_by_key(|v| v.id)
+        && newest.state == IconState::Unknown
+        && let Some(why) = newest.unknown_status()
+    {
+        error.get_or_insert_with(|| format!("pipeline {}: {why}", newest.id));
     }
     if titles {
         fill_titles(client, &project, state, &mut views).await;

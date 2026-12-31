@@ -237,7 +237,8 @@ export function describeWait(r: WaitResult): { severity: "info" | "warning" | "e
   const words = LOOKS[r.state].words;
   const first = r.state === "failed" || r.state === "deployed_with_failure" ? firstFailure(r.pipeline) : undefined;
   const failing = first === undefined ? "" : `. First failure: ${first.job.name}${first.job.failure === null ? "" : `: ${first.job.failure}`}`;
-  const text = `${sha7} on ${watch}: ${words}${failing}`;
+  const why = r.state === "unknown" && r.reason !== null ? `: ${r.reason}` : "";
+  const text = `${sha7} on ${watch}: ${words}${why}${failing}`;
   if (r.state === "failed") return { severity: "error", text };
   if (r.state === "deployed_with_failure" || r.state === "canceled" || r.state === "unknown") return { severity: "warning", text };
   return { severity: "info", text };

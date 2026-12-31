@@ -10,7 +10,7 @@ mod support;
 use bridgewatch_core::config::Watch;
 use bridgewatch_core::notify::{BATCH_OVER, Notification, NotifyKind, NotifyLedger, batch};
 use bridgewatch_core::verdict::{PipelineView, WatchView};
-use support::notifications_for;
+use support::{is_failing, notifications_for};
 
 fn watch() -> Watch {
     support::config_with(&[]).watches.remove(0)
@@ -175,7 +175,7 @@ fn a_failing_watch_that_passes_says_fixed_again_once() {
         &view(&w, vec![row(30, "failed", "absent", false, &["lint"])]),
         &mut ledger,
     );
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 
     let rows = vec![
         row(31, "deployed", "live", false, &[]),
@@ -185,7 +185,7 @@ fn a_failing_watch_that_passes_says_fixed_again_once() {
     assert_eq!(kinds(&out), ["recovered"], "{out:#?}");
     assert_eq!(out[0].pipeline_id, 31);
     assert_eq!(out[0].title, "main-push 4cfaced: deployed, fixed again");
-    assert!(!ledger.is_failing(&w.id));
+    assert!(!is_failing(&ledger, &w));
 
     let again = notifications_for(&w, &view(&w, rows), &mut ledger);
     assert!(
@@ -272,19 +272,19 @@ fn a_fixed_again_that_failed_to_render_is_said_once_it_renders() {
     let mut ledger = baselined(&w);
     let red = row(60, "failed", "absent", false, &["lint"]);
     notifications_for(&w, &view(&w, vec![red.clone()]), &mut ledger);
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 
     let rows = vec![row(61, "deployed", "live", false, &[]), red];
     let good = w.notify.title.clone();
     w.notify.title = "{{ watch.id | no_such_filter }}".into();
     let broken = notifications_for(&w, &view(&w, rows.clone()), &mut ledger);
     assert!(broken.is_empty(), "nothing renders: {:?}", kinds(&broken));
-    assert!(ledger.is_failing(&w.id), "still owed a fixed again");
+    assert!(is_failing(&ledger, &w), "still owed a fixed again");
 
     w.notify.title = good;
     let fixed = notifications_for(&w, &view(&w, rows.clone()), &mut ledger);
     assert_eq!(kinds(&fixed), ["recovered"], "{fixed:#?}");
-    assert!(!ledger.is_failing(&w.id));
+    assert!(!is_failing(&ledger, &w));
 
     let after = notifications_for(&w, &view(&w, rows), &mut ledger);
     assert!(after.is_empty(), "{:?}", kinds(&after));
@@ -327,7 +327,7 @@ fn the_baseline_learns_a_failing_watch_silently() {
         &mut ledger,
     );
     assert!(first.is_empty());
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 
     let out = notifications_for(
         &w,
@@ -370,7 +370,7 @@ fn a_cancelled_or_running_push_neither_breaks_nor_fixes() {
         &mut ledger,
     );
     assert!(!kinds(&out).contains(&"recovered"), "{:?}", kinds(&out));
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 }
 
 /// ⛔ A failing pipeline retried in place runs again under its own id. The
@@ -390,7 +390,7 @@ fn a_retried_failing_pipeline_is_not_fixed_by_the_green_one_before_it() {
         ),
         &mut ledger,
     );
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 
     let retrying = vec![row(71, "running", "in_progress", true, &[]), green.clone()];
     for tick in 1..=2 {
@@ -400,7 +400,7 @@ fn a_retried_failing_pipeline_is_not_fixed_by_the_green_one_before_it() {
             "tick {tick}: {:?}",
             kinds(&out)
         );
-        assert!(ledger.is_failing(&w.id), "tick {tick}: still failing");
+        assert!(is_failing(&ledger, &w), "tick {tick}: still failing");
     }
 
     let passed = vec![row(71, "deployed", "live", false, &[]), green];
@@ -422,13 +422,13 @@ fn a_new_push_running_over_a_red_watch_is_silent_until_it_settles() {
         &view(&w, vec![row(81, "failed", "absent", false, &["lint"])]),
         &mut ledger,
     );
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 
     let green = row(80, "deployed", "live", false, &[]);
     let running = vec![row(82, "running", "in_progress", true, &[]), green.clone()];
     let out = notifications_for(&w, &view(&w, running), &mut ledger);
     assert!(!kinds(&out).contains(&"recovered"), "{:?}", kinds(&out));
-    assert!(ledger.is_failing(&w.id));
+    assert!(is_failing(&ledger, &w));
 
     let settled = vec![row(82, "deployed", "live", false, &[]), green];
     let out = notifications_for(&w, &view(&w, settled), &mut ledger);
@@ -447,7 +447,7 @@ fn a_failure_that_settles_under_a_running_push_is_still_a_failure() {
         &view(&w, vec![row(90, "deployed", "live", false, &[])]),
         &mut ledger,
     );
-    assert!(!ledger.is_failing(&w.id));
+    assert!(!is_failing(&ledger, &w));
 
     let both_running = vec![
         row(92, "running", "in_progress", true, &[]),
@@ -455,14 +455,14 @@ fn a_failure_that_settles_under_a_running_push_is_still_a_failure() {
         row(90, "deployed", "live", false, &[]),
     ];
     notifications_for(&w, &view(&w, both_running), &mut ledger);
-    assert!(!ledger.is_failing(&w.id));
+    assert!(!is_failing(&ledger, &w));
 
     let red_under_running = vec![
         row(92, "running", "in_progress", true, &[]),
         row(91, "failed", "absent", false, &["lint"]),
     ];
     notifications_for(&w, &view(&w, red_under_running), &mut ledger);
-    assert!(ledger.is_failing(&w.id), "91 failed, whatever 92 is doing");
+    assert!(is_failing(&ledger, &w), "91 failed, whatever 92 is doing");
 
     let fixed = vec![
         row(92, "deployed", "live", false, &[]),
@@ -472,6 +472,26 @@ fn a_failure_that_settles_under_a_running_push_is_still_a_failure() {
     assert_eq!(kinds(&out), ["recovered"], "{out:#?}");
     assert_eq!(out[0].pipeline_id, 92);
     assert!(notifications_for(&w, &view(&w, fixed), &mut ledger).is_empty());
+}
+
+/// ⛔ The same when the newer push could not be read whole: it still runs, so it
+/// has not fixed the failure, and what is not known of it hides none.
+#[test]
+fn a_running_push_that_was_not_read_whole_does_not_hide_the_failure_under_it() {
+    let w = watch();
+    let mut ledger = baselined(&w);
+    let red = row(91, "failed", "absent", false, &["lint"]);
+    let mut running = row(92, "running", "in_progress", true, &[]);
+    running.incomplete = true;
+    notifications_for(&w, &view(&w, vec![running, red.clone()]), &mut ledger);
+    assert!(is_failing(&ledger, &w));
+
+    let fixed = view(&w, vec![row(92, "deployed", "live", false, &[]), red]);
+    let out = notifications_for(&w, &fixed, &mut ledger);
+    assert_eq!(kinds(&out), ["recovered"], "{out:#?}");
+    assert_eq!(out[0].pipeline_id, 92);
+    assert!(!is_failing(&ledger, &w));
+    assert!(notifications_for(&w, &fixed, &mut ledger).is_empty());
 }
 
 /// ⛔ The failed pipeline, or a newer one, cannot be read on a tick. The green
@@ -496,19 +516,19 @@ fn a_pipeline_that_cannot_be_read_is_not_passed_over_for_the_green_one_before_it
     ] {
         let mut ledger = baselined(&w);
         notifications_for(&w, &view(&w, vec![red.clone(), green.clone()]), &mut ledger);
-        assert!(ledger.is_failing(&w.id));
+        assert!(is_failing(&ledger, &w));
 
         let case = format!("{} {}", rows[0].id, rows[0].state);
         let out = notifications_for(&w, &view(&w, rows), &mut ledger);
         assert!(out.is_empty(), "{case}: {:?}", kinds(&out));
-        assert!(ledger.is_failing(&w.id), "{case}");
+        assert!(is_failing(&ledger, &w), "{case}");
 
         let back = view(&w, vec![red.clone(), green.clone()]);
         assert!(
             notifications_for(&w, &back, &mut ledger).is_empty(),
             "{case}"
         );
-        assert!(ledger.is_failing(&w.id), "{case}");
+        assert!(is_failing(&ledger, &w), "{case}");
 
         let fixed = view(
             &w,
@@ -542,7 +562,7 @@ fn a_fix_that_cannot_be_read_for_a_tick_is_not_announced_twice() {
     unread.mark_unread();
     unread.error = Some("transport error".into());
     assert!(notifications_for(&w, &unread, &mut ledger).is_empty());
-    assert!(!ledger.is_failing(&w.id));
+    assert!(!is_failing(&ledger, &w));
     assert!(notifications_for(&w, &fixed, &mut ledger).is_empty());
 }
 
@@ -588,12 +608,97 @@ fn the_failing_set_round_trips_through_the_ledger_file() {
     ledger.save(&path).unwrap();
     let back = NotifyLedger::load(&path);
     let _ = std::fs::remove_file(&path);
-    assert!(back.is_failing(&w.id));
+    assert!(is_failing(&back, &w));
 
     // And a ledger written before the field existed reads as nothing failing.
     let old: NotifyLedger =
         serde_json::from_str(r#"{"seen":[],"baselined":["main-push"]}"#).unwrap();
-    assert!(!old.is_failing("main-push"));
+    assert!(!is_failing(&old, &w));
+}
+
+/// A ledger that an older version wrote says that the watch is failing and not
+/// on what. It is read, and the fix is still said, once.
+#[test]
+fn an_older_versions_failing_watch_is_still_owed_its_fixed_again() {
+    let w = watch();
+    let old =
+        r#"{"seen":["80|blocking_failure|"],"baselined":["main-push"],"failing":["main-push"]}"#;
+    let red = row(80, "failed", "absent", false, &["lint"]);
+    let green = row(81, "deployed", "live", false, &[]);
+    for before in [None, Some(red)] {
+        let mut ledger: NotifyLedger = serde_json::from_str(old).unwrap();
+        assert!(is_failing(&ledger, &w));
+        if let Some(red) = before {
+            assert!(notifications_for(&w, &view(&w, vec![red]), &mut ledger).is_empty());
+            assert!(is_failing(&ledger, &w));
+        }
+        let fixed = view(&w, vec![green.clone()]);
+        assert_eq!(
+            kinds(&notifications_for(&w, &fixed, &mut ledger)),
+            ["recovered"]
+        );
+        assert!(!is_failing(&ledger, &w) && ledger.failing.is_empty());
+        assert!(notifications_for(&w, &fixed, &mut ledger).is_empty());
+    }
+}
+
+/// ⛔ The pipeline that failed is deleted, or drops off the page that is read, or
+/// is run again and stopped. The green one before it is then the newest that
+/// passed, and has fixed nothing. The next one that passes has.
+#[test]
+fn an_older_green_pipeline_is_not_the_fix_of_a_failed_one_that_is_gone() {
+    let w = watch();
+    let green = row(9, "deployed", "live", false, &[]);
+    let red = row(10, "failed", "absent", false, &["lint"]);
+    for left in [
+        vec![green.clone()],
+        vec![row(10, "canceled", "absent", false, &[]), green.clone()],
+        // The one before it had failed too, and passes when it is run again.
+        vec![row(8, "deployed", "live", false, &[])],
+    ] {
+        let mut ledger = baselined(&w);
+        notifications_for(&w, &view(&w, vec![red.clone(), green.clone()]), &mut ledger);
+        let case = format!("{} of {}", left[0].id, left.len());
+        for _ in 0..2 {
+            let out = notifications_for(&w, &view(&w, left.clone()), &mut ledger);
+            assert!(!kinds(&out).contains(&"recovered"), "{case}");
+            assert!(is_failing(&ledger, &w), "{case}");
+        }
+        let fixed = view(
+            &w,
+            [vec![row(12, "deployed", "live", false, &[])], left].concat(),
+        );
+        let out = notifications_for(&w, &fixed, &mut ledger);
+        assert_eq!(kinds(&out), ["recovered"], "{case}");
+        assert_eq!(out[0].pipeline_id, 12);
+        assert!(!is_failing(&ledger, &w), "{case}");
+    }
+}
+
+/// ⛔ A watch that is failing is pointed at another branch and keeps its id. The
+/// green pipeline there fixed nothing: not a word of "fixed again", and each
+/// branch is owed its own.
+#[test]
+fn a_watch_that_is_pointed_at_another_branch_does_not_hear_that_the_old_one_is_fixed() {
+    let main = watch();
+    let mut next = main.clone();
+    next.ref_pattern = "next".into();
+    let mut ledger = baselined(&main);
+    let red = |id| row(id, "failed", "absent", false, &["lint"]);
+    let green = |id| row(id, "deployed", "live", false, &[]);
+    notifications_for(&main, &view(&main, vec![red(10)]), &mut ledger);
+    assert!(is_failing(&ledger, &main) && !is_failing(&ledger, &next));
+
+    let out = notifications_for(&next, &view(&next, vec![green(11)]), &mut ledger);
+    assert_eq!(kinds(&out), ["deployed"]);
+    notifications_for(&next, &view(&next, vec![red(12)]), &mut ledger);
+    let out = notifications_for(&next, &view(&next, vec![green(13)]), &mut ledger);
+    assert_eq!(kinds(&out), ["recovered"]);
+    assert!(is_failing(&ledger, &main) && !is_failing(&ledger, &next));
+
+    let out = notifications_for(&main, &view(&main, vec![green(14)]), &mut ledger);
+    assert_eq!(kinds(&out), ["recovered"]);
+    assert!(!is_failing(&ledger, &main));
 }
 
 // ---------------------------------------------------------------------------

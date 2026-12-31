@@ -33,6 +33,9 @@ struct Case {
     /// Edits applied to the example configuration before this case runs.
     #[serde(default)]
     overrides: Vec<Edit>,
+    /// What the snapshot says went wrong, or is not known.
+    #[serde(default)]
+    errors: Vec<String>,
     /// The tray icon state the whole snapshot should produce.
     icon_state: String,
     /// Per-watch expectations, keyed by watch id. A watch not named here is not
@@ -103,12 +106,7 @@ async fn every_fixture_matches_its_expectation() {
             let label = format!("{name}[{}]", case.name);
             let snapshot = snapshot_for(&dir, &case.overrides).await;
 
-            assert!(
-                snapshot.errors.is_empty(),
-                "{label}: unexpected errors {:?} ({})",
-                snapshot.errors,
-                expected.note
-            );
+            assert_eq!(snapshot.errors, case.errors, "{label} ({})", expected.note);
             assert_eq!(
                 snapshot.icon_state.as_str(),
                 case.icon_state,
@@ -1425,6 +1423,107 @@ fn a_status_this_build_does_not_know_is_never_green() {
         assert_eq!(view.state.as_str(), state, "{detail}");
         assert_eq!(view.incomplete, extra.is_empty(), "{detail}");
     }
+}
+
+/// ⛔ What `ignore` takes out explains the same word on the pipeline or on the
+/// child it is in, and never another one: that may say that something failed. A
+/// child's own word counts whatever its jobs say. The row names each of them.
+#[test]
+fn an_unknown_status_is_explained_by_an_ignored_job_with_the_same_one_only() {
+    let green = || job_json(10, "build", "success", None);
+    let odd = |status: &str| job_json(12, "odd", status, None);
+    let trigger = |status: &str| bridge_json(100, "ci", status, Some((2, status)));
+    let undepending = || bridge_json(100, "ci", "success", Some((2, "rejected")));
+    let ignore = r#"jobs = { "odd" = "ignore" }"#;
+    let good = "succeeded_no_deploy";
+    for (own, jobs, bridges, child, extra, state, names) in [
+        (
+            "rejected",
+            vec![green(), odd("neutral")],
+            vec![],
+            vec![],
+            ignore,
+            "unknown",
+            vec!["the pipeline (rejected)"],
+        ),
+        (
+            "success",
+            vec![green()],
+            vec![undepending()],
+            vec![green()],
+            "",
+            "unknown",
+            vec!["ci (rejected)"],
+        ),
+        (
+            "success",
+            vec![green()],
+            vec![undepending()],
+            vec![green(), odd("neutral")],
+            ignore,
+            "unknown",
+            vec!["ci (rejected)"],
+        ),
+        // A commit on GitHub: the run and the commit have the job's word.
+        (
+            "neutral",
+            vec![],
+            vec![trigger("neutral")],
+            vec![green(), odd("neutral")],
+            "",
+            "unknown",
+            vec!["odd (neutral)", "ci (neutral)", "the pipeline (neutral)"],
+        ),
+        (
+            "success",
+            vec![],
+            vec![bridge_json(100, "ci", "success", Some((2, "neutral")))],
+            vec![green(), odd("neutral")],
+            ignore,
+            good,
+            vec![],
+        ),
+        (
+            "neutral",
+            vec![],
+            vec![trigger("neutral")],
+            vec![green(), odd("neutral")],
+            ignore,
+            good,
+            vec![],
+        ),
+    ] {
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": own, "sha": "abc" },
+            "jobs": jobs, "bridges": bridges, "child_jobs": { "2": child }
+        });
+        let view = view_with(detail.clone(), extra);
+        assert_eq!(view.state.as_str(), state, "{detail}");
+        assert_eq!(view.incomplete, !names.is_empty(), "{detail}");
+        assert_eq!(view.unknown_statuses, names, "{detail}");
+    }
+}
+
+/// What a person reads of it: the word as it was sent, what to do, and no more
+/// than three names of a fan-out.
+#[test]
+fn an_unknown_status_is_said_in_the_providers_own_word() {
+    let said = |count: u64| {
+        let jobs: Vec<_> = (0..count)
+            .map(|n| job_json(10 + n, &format!("scan {n}"), "neutral", None))
+            .collect();
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+            "jobs": jobs, "bridges": [], "child_jobs": {}
+        });
+        view_with(detail, "").unknown_status()
+    };
+    assert_eq!(said(0), None);
+    let hint = r#". "ignore" under [watches.jobs] leaves a job out"#;
+    let start = "a status bridgewatch does not know: ";
+    assert_eq!(said(1), Some(format!("{start}scan 0 (neutral){hint}")));
+    let many = "scan 0 (neutral), scan 1 (neutral), scan 2 (neutral), and 2 more";
+    assert_eq!(said(5), Some(format!("{start}{many}{hint}")));
 }
 
 const POLICIES: [(&str, &str); 3] = [

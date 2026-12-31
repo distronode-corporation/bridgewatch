@@ -260,11 +260,29 @@ fn raw_verdict(
         // grandchild this dive did not reach.
         return BridgeVerdict::Failed { jobs: Vec::new() };
     }
-    if bridge.status.is_success() {
+    // A status this build does not know, on the child or on the trigger job (on
+    // GitHub the two are one run), is explained by one of the child's jobs that
+    // `ignore` takes out and that has the same one.
+    let explained = |status: &Status| {
+        matches!(status, Status::Unknown(_))
+            && jobs
+                .iter()
+                .any(|j| j.status == *status && classify(j, rules) == JobClass::Ignored)
+    };
+    if bridge.status.is_success() || explained(&bridge.status) {
         // The same again one level down: the child has settled green over a
         // grandchild that has not.
         if nested_live {
             return BridgeVerdict::Running;
+        }
+        // ⛔ Every job passed and the child ended in a status that is not known. It
+        // may be one that says "failed", and it was gone once the jobs were read.
+        if let Status::Unknown(status) = &downstream.status
+            && !explained(&downstream.status)
+        {
+            return BridgeVerdict::Unknown {
+                status: status.clone(),
+            };
         }
         if !warnings.is_empty() {
             return BridgeVerdict::PassedWithWarnings { jobs: warnings };

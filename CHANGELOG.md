@@ -39,15 +39,21 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   newer pipeline may be on the list, and it may have failed. The rows stay, and a failure or a
   running pipeline that was seen still shows; everything else reads `unknown` until the list is
   read again. With several watches, one that is green no longer hides one that cannot be read.
-- **"Fixed again" waits for a pipeline that was read.** When a newer pipeline cannot be read, the
-  green one before it does not end a failure any more.
+- **"Fixed again" is about the pipeline that failed.** Only that pipeline, or a newer one that was
+  read and passed, ends a failure. Before, an older green one did when the failed one was deleted,
+  dropped off the list or could not be read, and so did a green one of another branch after the
+  watch was pointed there.
 - **A next page that cannot be made out is an error**, not the end of the list, and on GitHub it is
   found in every `Link` header of an answer. `wait` ends with 4 when an answer is longer than
   bridgewatch reads. Before, it asked again without end.
 - **A status bridgewatch does not know is never shown as passed or deployed.** A job, a trigger
   job or a pipeline in such a status (GitHub's `neutral`, for one) makes the row `unknown`, unless
-  something else in it failed or runs, and `wait` ends with 4. Give the job `"ignore"` under
-  `[watches.jobs]` to leave it out.
+  something else in it failed or runs, and `wait` ends with 4. The watch, `check` and `wait` say
+  which job it is and the word GitLab or GitHub sent. Give the job `"ignore"` under
+  `[watches.jobs]` to leave it out. In the JSON the row has `unknown_statuses`.
+- **`wait` ends when there is nothing left to wait for.** With exit 4 when the pipeline it saw is
+  deleted and no other one appears for as long as `--no-pipeline-grace`, and when a pipeline has
+  ended and its jobs can no longer be read. Before, it could go on without end.
 - **A pipeline that still runs is `running`** when every job on its list has finished, as a GitHub
   run can be before its next job is listed. Before, it could be green for that moment, and `wait`
   could end with 0.
@@ -57,6 +63,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **A verdict script can be up to 256 KiB long.** A longer one, which was accepted before, is now
   an error in the configuration, and the watches do not start until it is shorter.
 - The tools that package and publish the VS Code extension use minimatch 11.0.25.
+- For anyone building on `bridgewatch-core`: `NotifyLedger::is_failing` takes the watch's
+  `notify::screen_key`, and `PipelineView` gains `incomplete` and `unknown_statuses`.
 
 ### Fixed
 

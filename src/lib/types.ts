@@ -130,6 +130,8 @@ export interface PipelineView {
    * know. Absent when all of it was read.
    */
   incomplete?: boolean;
+  /** What is in a status the core does not know, with that status: `lint (neutral)`. */
+  unknown_statuses?: string[];
 }
 
 /** `bridgewatch_core::eta::Eta`. Both in whole seconds. */
