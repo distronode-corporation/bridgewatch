@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use bridgewatch_core::client::ClientError;
+use bridgewatch_core::client::log::printable;
 use bridgewatch_core::config::Config;
 use bridgewatch_core::poll::{CommitLookup, Poller, Tick};
 use bridgewatch_core::verdict::{IconState, PipelineView, Snapshot};
@@ -364,7 +365,7 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
         println!("{out}");
     }
     if let Some(err) = err {
-        eprintln!("{err}");
+        eprintln!("{}", printable(&err));
     }
     poller.save_pending();
     Ok(code)
@@ -390,7 +391,7 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
         Ended::Verdict(row) => {
             let out = match json {
                 true => report(plan, Some(row), code, false, None),
-                false => line(plan.label(), row),
+                false => printable(&line(plan.label(), row)),
             };
             return (Some(out), None, code);
         }
@@ -521,7 +522,7 @@ where
             ),
         };
         if now != said {
-            eprintln!("{now}");
+            eprintln!("{}", printable(&now));
             said = now;
         }
         if row.is_some() {

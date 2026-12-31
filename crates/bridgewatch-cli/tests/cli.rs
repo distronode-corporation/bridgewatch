@@ -151,6 +151,41 @@ fn check_exits_with_the_verdict_code() {
     }
 }
 
+/// A job's or a trigger's name is whatever its author typed. The table prints
+/// it without what a terminal would act on, and `--json` gives it as it is.
+#[test]
+fn a_name_with_an_escape_in_it_does_not_reach_the_terminal() {
+    let dir = TempDir::new("escape");
+    for entry in std::fs::read_dir(fixture("4cfaced9-deployed")).unwrap() {
+        let entry = entry.unwrap();
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        let named = r"trigger:\u001b]0;x\u0007web\u202esite";
+        dir.write(
+            entry.file_name().to_str().unwrap(),
+            &text.replace("trigger:website", named),
+        );
+    }
+    let check = |json: &[&str]| {
+        stdout(&run(bin()
+            .arg("--config")
+            .arg(example_config())
+            .arg("check")
+            .args(json)
+            .arg("--fixture")
+            .arg(&dir.0)))
+    };
+    let table = check(&[]);
+    assert!(table.contains("trigger:]0;xwebsite "), "{table:?}");
+    assert!(
+        table.contains('\n') && !table.contains(['\u{1b}', '\u{7}', '\u{202e}']),
+        "{table:?}"
+    );
+    assert!(
+        check(&["--json"]).contains(r"trigger:\u001b]0;x\u0007web"),
+        "the JSON keeps the name"
+    );
+}
+
 /// ⛔ `unknown` is its own code, distinct from every verdict AND every error.
 /// A script has to be able to tell "could not see" from "saw green" and from
 /// "the command line was wrong".

@@ -100,6 +100,14 @@ fn ansi_escapes_and_control_characters_are_stripped_and_a_tab_is_kept() {
 }
 
 #[test]
+fn printable_text_keeps_its_lines_tabs_and_letters_and_loses_what_a_terminal_acts_on() {
+    assert_eq!(
+        joblog::printable("Équipe 東京\t\u{1b}[31mred\r\nnext\u{85}\u{202e} 🚀\n"),
+        "Équipe 東京\t[31mred\nnext 🚀\n"
+    );
+}
+
+#[test]
 fn gitlab_section_markers_go_and_the_section_title_stays() {
     let body = "\u{1b}[0Ksection_start:1790000000:step_script[collapsed=true]\r\u{1b}[0K\u{1b}[36;1mExecuting \"step_script\"\u{1b}[0;m\n\
                 $ make test\n\

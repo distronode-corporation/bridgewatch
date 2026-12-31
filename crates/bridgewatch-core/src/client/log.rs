@@ -582,6 +582,15 @@ fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// `text` for a terminal: without the characters that move its cursor, change
+/// its colours or turn the reading direction. Names of jobs, branches and
+/// stages are whatever their authors typed. Tabs and line ends stay.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !(c.is_control() || is_bidi_control(c)))
+        .collect()
+}
+
 /// A line, cut to [`MAX_LINE_CHARS`] characters, its runs with it.
 fn cap(line: Built) -> Built {
     match line.text.char_indices().nth(MAX_LINE_CHARS) {
