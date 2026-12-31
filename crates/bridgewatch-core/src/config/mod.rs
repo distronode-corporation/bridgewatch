@@ -217,7 +217,8 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
 /// ⚠ A symlinked file (a dotfiles repository, typically) is resolved first and
 /// the REAL file is replaced; renaming over the link itself would swap it for a
 /// regular file and quietly detach the user's repository. The existing file's
-/// permissions are carried over, so a `0600` file stays `0600`.
+/// permissions are carried over, so a `0600` file stays `0600`. A new file is
+/// `0600` too: what is watched, and how it went, is nobody else's business.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     write_atomic_with(path, text, |temp, text| std::fs::write(temp, text))
 }
@@ -243,6 +244,13 @@ pub fn write_atomic_with(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "bridgewatch".into());
     let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    // One left by a process of the same id that was killed.
+    let _ = std::fs::remove_file(&temp);
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    new.open(&temp)?;
 
     let result = (|| {
         write(&temp, text)?;

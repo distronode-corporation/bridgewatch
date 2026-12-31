@@ -1767,6 +1767,35 @@ deploy_markers = ["deploy:origins"]
 // write_atomic
 // ---------------------------------------------------------------------------
 
+/// A file that is new is the user's alone, before a byte of it is written.
+#[cfg(unix)]
+#[test]
+fn an_atomic_first_write_is_private_from_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &std::path::Path| {
+        std::fs::metadata(path).map(|meta| meta.permissions().mode() & 0o777)
+    };
+    let dir = std::env::temp_dir().join(format!("bw-atomic-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // What a process of the same id that was killed leaves behind.
+    let left = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+    std::fs::write(&left, "half of an older text, and longer").unwrap();
+    let target = dir.join("config.toml");
+
+    config::write_atomic_with(&target, "new", |temp, text| {
+        assert_eq!(mode(temp)?, 0o600, "before the text is in it");
+        std::fs::write(temp, text)
+    })
+    .unwrap();
+
+    assert_eq!(mode(&target).unwrap(), 0o600);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    assert!(!left.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The one atomic write (config.toml, the notification ledger, the ETA
 /// history): a symlinked file stays a symlink and the real file is replaced,
 /// its mode survives, nothing temporary is left, and a missing directory is
