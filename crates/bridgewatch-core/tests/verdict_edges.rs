@@ -436,6 +436,7 @@ mod icons {
 }
 
 mod scripts {
+    use bridgewatch_core::verdict::script::MAX_SOURCE_BYTES;
     use bridgewatch_core::verdict::{PipelineView, ScriptError, VerdictScript};
 
     fn view() -> PipelineView {
@@ -463,6 +464,28 @@ mod scripts {
             other => panic!("expected an Io error, got {other:?}"),
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_longer_than_256_kib_is_refused_inline_and_from_a_file() {
+        let mut fits = String::from(r#""running""#);
+        fits += &" ".repeat(MAX_SOURCE_BYTES - fits.len());
+        let script = VerdictScript::from_source(&fits).expect("the longest one compiles");
+        assert_eq!(script.evaluate(&view()).unwrap().as_str(), "running");
+
+        let file =
+            std::env::temp_dir().join(format!("bw-verdict-long-{}.rhai", std::process::id()));
+        std::fs::write(&file, format!("{fits} ")).unwrap();
+        for refused in [
+            VerdictScript::from_source(&format!("{fits} ")),
+            VerdictScript::from_path(&file),
+        ] {
+            assert_eq!(
+                refused.expect_err("too long").to_string(),
+                "verdict script is longer than 256 KiB"
+            );
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

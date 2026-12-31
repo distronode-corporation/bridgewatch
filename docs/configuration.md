@@ -92,7 +92,7 @@ Accounts of both providers can sit in one file:
 **`[verdict]`**: `script`, a path to a [Rhai](https://rhai.rs) script (`~` expanded), or
 `script_source`, an inline script that takes precedence. The script receives each
 pipeline's view as `pipeline` and returns an icon-state name, replacing the built-in rules
-for every watch. Sandboxed: `import` cannot load files, `eval` is disabled, and operations
+for every watch. It can be up to 256 KiB long. Sandboxed: `import` cannot load files, `eval` is disabled, and operations
 and call depth are capped. A script that errors or returns an unknown name yields
 `unknown` and an error line, never a confident wrong colour.
 
