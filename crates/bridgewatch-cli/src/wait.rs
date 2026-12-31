@@ -715,10 +715,16 @@ show = { settled = 1 }
         always(script, &format!("pipelines/{id}/bridges"), 200, "[]");
     }
 
+    /// ⛔ A wait that never ends fails its own test and does not hang the run,
+    /// also when its plan has no timeout: two hours are longer than the timeout
+    /// of every plan here, and pass at once on a paused clock.
     async fn wait(poller: &mut Poller, plan: &Plan) -> Ended {
         let never = std::future::pending::<()>();
         tokio::pin!(never);
-        wait_for(poller, plan, never).await
+        let ended = wait_for(poller, plan, never);
+        tokio::time::timeout(Duration::from_secs(2 * 3600), ended)
+            .await
+            .expect("the wait ends by itself")
     }
 
     /// The verdict a wait ended in, if it ended in one.
@@ -1084,10 +1090,7 @@ show = { settled = 1 }
             timeout: None,
             ..plan()
         };
-        let waited = tokio::time::timeout(Duration::from_secs(3600), async {
-            wait(&mut poller(&script), &plan).await
-        });
-        let ended = waited.await.expect("the wait ends by itself");
+        let ended = wait(&mut poller(&script), &plan).await;
         let row = verdict_of(&ended).expect("the wait ends in a verdict");
         assert_eq!(row.state.as_str(), "unknown");
         assert_eq!(ended.code(), crate::exit::UNKNOWN);
