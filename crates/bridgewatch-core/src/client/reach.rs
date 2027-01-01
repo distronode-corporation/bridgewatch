@@ -9,9 +9,10 @@
 //! ([`super::log::follow`]): its address comes from the server. This is what
 //! that address is held to, before anything is sent to it.
 //!
-//! ⛔ A name is checked where it is looked up (`Checked`), not before: the
+//! ⛔ The log's name is checked where it is looked up (`Checked`), not before: the
 //! addresses that were checked are the ones the connection is made to. A second
-//! lookup in between could give others.
+//! lookup in between could give others. Where the account's server is, is a lookup
+//! of its own, made when the log is asked for.
 //!
 //! ⚠️ With a proxy in between, the proxy looks the name up and connects, so a name
 //! cannot be checked here. An address written as one still is.

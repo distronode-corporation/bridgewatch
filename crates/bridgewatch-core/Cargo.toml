@@ -79,5 +79,6 @@ flate2 = "1.1.10"
 # anything globally.
 tracing-subscriber = "0.3.23"
 # `test-util` for the wake watch's tests (poll/wake.rs), which run its checks on a
-# paused clock instead of waiting real seconds.
-tokio = { workspace = true, features = ["test-util"] }
+# paused clock instead of waiting real seconds. `net` to look a name up
+# (tests/http_transport.rs).
+tokio = { workspace = true, features = ["net", "test-util"] }

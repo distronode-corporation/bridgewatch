@@ -74,76 +74,123 @@ fn held(url: String, reach: Reach) -> HttpRequest {
     }
 }
 
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// Set in the process that [`in_a_child`] starts.
+const CHILD: &str = "BW_PROXY_CHILD";
+
+/// Runs the test `name` of this file once more, in a process of its own that finds `told`
+/// in [`CHILD`]. The HTTP client reads from the environment which proxy to use, and of
+/// that only `proxies` is set there, whatever is set here.
+fn in_a_child(name: &str, told: &str, proxies: &[(&str, &str)]) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for variable in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+        child.env_remove(variable);
+        child.env_remove(variable.to_lowercase());
+    }
+    let out = child
+        .env_remove("REQUEST_METHOD")
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, told)
+        .envs(proxies.iter().copied())
+        .output()
+        .expect("the test binary runs");
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(out.status.success(), "{proxies:?}: {said}");
+    assert!(said.contains("1 passed"), "{proxies:?}: {said}");
+}
+
+/// Runs `test`, which is what the test `name` does, where no proxy is set. With one, the
+/// proxy is asked for a name on this computer, and the test is about what happens without.
+fn without_a_proxy(name: &str, test: impl Future<Output = ()>) {
+    match std::env::var_os(CHILD) {
+        Some(_) => block_on(test),
+        None => in_a_child(name, "", &[]),
+    }
+}
+
 /// ⛔ What a log's address may not be is never connected to, written as an address
 /// or as a name that is looked up, and it is refused for good. Where the server is
 /// on this computer too, as in a test setup, its log is read.
-#[tokio::test]
-async fn a_log_kept_on_this_computer_is_asked_for_only_when_the_server_is_there() {
-    let (port, lines) = serve_lines();
-    let own = |server: &str| Reach::NotHere {
-        server: server.into(),
-    };
-    for host in [
-        "127.0.0.1",
-        "127.1",
-        "0x7f000001",
-        "0177.0.0.1",
-        "[::ffff:127.0.0.1]",
-        "localhost",
-    ] {
-        for reach in [Reach::Public, own("10.0.0.5")] {
-            let request = held(format!("http://{host}:{port}/log"), reach.clone());
-            let error = transport().execute(request).await.unwrap_err();
-            let ClientError::Unsupported { message } = error else {
-                panic!("{host}, {reach:?}: {error:?}");
-            };
-            assert!(message.starts_with("the log is kept at "), "{message}");
+#[test]
+fn a_log_kept_on_this_computer_is_asked_for_only_when_the_server_is_there() {
+    const NAME: &str = "a_log_kept_on_this_computer_is_asked_for_only_when_the_server_is_there";
+    without_a_proxy(NAME, async {
+        let (port, lines) = serve_lines();
+        let own = |server: &str| Reach::NotHere {
+            server: server.into(),
+        };
+        for host in [
+            "127.0.0.1",
+            "127.1",
+            "0x7f000001",
+            "0177.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "localhost",
+        ] {
+            for reach in [Reach::Public, own("10.0.0.5")] {
+                let request = held(format!("http://{host}:{port}/log"), reach.clone());
+                let error = transport().execute(request).await.unwrap_err();
+                let ClientError::Unsupported { message } = error else {
+                    panic!("{host}, {reach:?}: {error:?}");
+                };
+                assert!(message.starts_with("the log is kept at "), "{message}");
+            }
         }
-    }
-    assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
+        assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
 
-    for host in ["127.0.0.1", "localhost"] {
-        for server in ["127.0.0.1", "localhost"] {
-            let request = held(format!("http://{host}:{port}/log"), own(server));
-            let response = transport().execute(request).await.unwrap();
-            assert_eq!(response.body, "log", "{host}, {server}");
+        for host in ["127.0.0.1", "localhost"] {
+            for server in ["127.0.0.1", "localhost"] {
+                let request = held(format!("http://{host}:{port}/log"), own(server));
+                let response = transport().execute(request).await.unwrap();
+                assert_eq!(response.body, "log", "{host}, {server}");
+            }
         }
-    }
-    assert_eq!(lines.lock().unwrap().len(), 4);
+        assert_eq!(lines.lock().unwrap().len(), 4);
 
-    let error = transport()
-        .execute(held("no address".into(), Reach::Public))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, ClientError::Unsupported { .. }),
-        "{error:?}"
-    );
+        let error = transport()
+            .execute(held("no address".into(), Reach::Public))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::Unsupported { .. }),
+            "{error:?}"
+        );
+    });
 }
 
 /// ⛔ The same with the name in another spelling: in capitals, or with the dot at the
 /// end that says it is complete. Not every system has an address for the one with the
 /// dot, and then it is not found, which connects to nothing either.
-#[tokio::test]
-async fn a_log_on_this_computer_is_refused_however_its_name_is_spelled() {
-    use std::net::ToSocketAddrs as _;
-    let (port, lines) = serve_lines();
-    for host in ["LOCALHOST", "localhost.", "LocalHost."] {
-        let known = (host, port).to_socket_addrs().is_ok();
-        let own = Reach::NotHere {
-            server: "10.0.0.5".into(),
-        };
-        for reach in [Reach::Public, own] {
-            let request = held(format!("http://{host}:{port}/log"), reach.clone());
-            match transport().execute(request).await.unwrap_err() {
-                ClientError::Unsupported { message } => {
-                    assert!(message.starts_with("the log is kept at "), "{message}");
+#[test]
+fn a_log_on_this_computer_is_refused_however_its_name_is_spelled() {
+    const NAME: &str = "a_log_on_this_computer_is_refused_however_its_name_is_spelled";
+    without_a_proxy(NAME, async {
+        let (port, lines) = serve_lines();
+        for host in ["LOCALHOST", "localhost.", "LocalHost."] {
+            let known = tokio::net::lookup_host((host, port)).await.is_ok();
+            let own = Reach::NotHere {
+                server: "10.0.0.5".into(),
+            };
+            for reach in [Reach::Public, own] {
+                let request = held(format!("http://{host}:{port}/log"), reach.clone());
+                match transport().execute(request).await.unwrap_err() {
+                    ClientError::Unsupported { message } => {
+                        assert!(message.starts_with("the log is kept at "), "{message}");
+                    }
+                    error => assert!(!known, "{host}, {reach:?}: {error:?}"),
                 }
-                error => assert!(!known, "{host}, {reach:?}: {error:?}"),
             }
         }
-    }
-    assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
+        assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
+    });
 }
 
 /// The server's own name is looked up too where that decides, within the time a request
@@ -178,15 +225,10 @@ fn a_server_whose_name_is_not_looked_up_in_time_ends_the_request() {
 #[test]
 fn a_log_behind_a_proxy_goes_through_it() {
     const NAME: &str = "a_log_behind_a_proxy_goes_through_it";
-    if let Ok(port) = std::env::var("BW_PROXY_CHILD") {
+    if let Ok(port) = std::env::var(CHILD) {
         let send = |host: &str| {
             let request = held(format!("https://{host}/log"), Reach::Public);
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(transport().execute(request))
-                .unwrap_err()
+            block_on(transport().execute(request)).unwrap_err()
         };
         // The proxy answers 403 to it: see what it was asked below.
         let error = send("logs.example");
@@ -199,26 +241,11 @@ fn a_log_behind_a_proxy_goes_through_it() {
         return;
     }
 
-    const VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
-    for variable in VARIABLES {
+    for variable in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         let (port, lines) = serve_lines();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        for other in VARIABLES
-            .iter()
-            .chain(&["NO_PROXY", "no_proxy", "REQUEST_METHOD"])
-        {
-            child.env_remove(other);
-        }
-        let out = child
-            .args(["--exact", NAME, "--nocapture"])
-            .env(variable, format!("http://localhost:{port}"))
-            .env("NO_PROXY", "localhost")
-            .env("BW_PROXY_CHILD", port.to_string())
-            .output()
-            .expect("the test binary runs");
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{variable}: {said}");
-        assert!(said.contains("1 passed"), "{variable}: {said}");
+        let proxy = format!("http://localhost:{port}");
+        let proxies = [(variable, proxy.as_str()), ("NO_PROXY", "localhost")];
+        in_a_child(NAME, &port.to_string(), &proxies);
         let asked = lines.lock().unwrap().clone();
         assert_eq!(asked, ["CONNECT logs.example:443 HTTP/1.1"], "{variable}");
     }

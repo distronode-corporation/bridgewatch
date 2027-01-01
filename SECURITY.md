@@ -100,8 +100,9 @@ counters are in [SECURITY-MODEL.md](SECURITY-MODEL.md).
   bridgewatch runs on (`127.0.0.0/8` or `::1`, and `0.0.0.0/8` or `::`, which lead there
   too) and not at a link-local address (`169.254.0.0/16` or `fe80::/10`), unless the server
   in `base_url` is there too. When a name has a link-local address beside others, that one
-  is left out and the others are used. A name is looked up once, and the addresses that were
-  checked are the ones bridgewatch connects to. With a proxy, the proxy looks the name up and
+  is left out and the others are used. The addresses of the log's name that were checked are
+  the ones bridgewatch connects to. Where the server is, is what its name in `base_url` leads
+  to when the log is asked for. With a proxy, the proxy looks the log's name up and
   connects, so bridgewatch checks only an address that is written as one.
 - A plain `http://` `base_url` is accepted (for local and internal instances) but
   validation warns about it unless the host is loopback, because the token would cross
