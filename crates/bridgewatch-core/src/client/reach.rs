@@ -79,11 +79,20 @@ impl Reach {
         }
     }
 
-    /// Whether `found`, the addresses of `host`, may be connected to. One that may
+    /// What of `found`, the addresses of `host`, may be connected to. One that may
     /// not is enough to refuse: which of them is used is not known here.
-    pub(super) async fn check(&self, host: &str, found: &[IpAddr]) -> Result<(), Refused> {
-        let refuse = |ip: &IpAddr, why| {
-            let ip = ip.to_string();
+    ///
+    /// On a server of one's own a link-local address beside others is left out
+    /// instead. A name of the local network (mDNS) often has one, and it says nothing
+    /// against the others. `found` is taken and not lent, so that only what comes back
+    /// can be connected to.
+    pub(super) async fn check(
+        &self,
+        host: &str,
+        found: Vec<SocketAddr>,
+    ) -> Result<Vec<SocketAddr>, Refused> {
+        let refuse = |address: &SocketAddr, why| {
+            let ip = address.ip().to_string();
             let at = if ip == host {
                 ip
             } else {
@@ -92,29 +101,29 @@ impl Reach {
             Err(Refused { at, why })
         };
         match self {
-            Self::Anywhere => Ok(()),
-            Self::Public => match found.iter().find(|ip| place(**ip) != Place::Public) {
-                Some(ip) => refuse(ip, "which is not a public address"),
-                None => Ok(()),
+            Self::Anywhere => Ok(found),
+            Self::Public => match found.iter().find(|a| place(a.ip()) != Place::Public) {
+                Some(address) => refuse(address, "which is not a public address"),
+                None => Ok(found),
             },
             Self::NotHere { server } => {
-                let near = |ip: &&IpAddr| matches!(place(**ip), Place::Here | Place::LinkLocal);
-                if !found.iter().any(|ip| near(&ip)) {
-                    return Ok(());
+                const WHY: &str = "on this computer or its own link, and the server is not";
+                let near = |a: &SocketAddr| matches!(place(a.ip()), Place::Here | Place::LinkLocal);
+                if !found.iter().any(near) {
+                    return Ok(found);
                 }
                 // Asked only now, and no answer is no reason to allow it.
                 let server = addresses_of(server).await.unwrap_or_default();
                 let servers: Vec<Place> = server.iter().map(|a| place(a.ip())).collect();
-                match found
-                    .iter()
-                    .filter(near)
-                    .find(|ip| !servers.contains(&place(**ip)))
-                {
-                    Some(ip) => refuse(
-                        ip,
-                        "on this computer or its own link, and the server is not",
-                    ),
-                    None => Ok(()),
+                let apart = |a: &SocketAddr, at| place(a.ip()) == at && !servers.contains(&at);
+                if let Some(address) = found.iter().find(|a| apart(a, Place::Here)) {
+                    return refuse(address, WHY);
+                }
+                let (out, left): (Vec<_>, Vec<_>) =
+                    found.into_iter().partition(|a| apart(a, Place::LinkLocal));
+                match out.first() {
+                    Some(address) if left.is_empty() => refuse(address, WHY),
+                    _ => Ok(left),
                 }
             }
         }
@@ -151,9 +160,8 @@ impl reqwest::dns::Resolve for Checked {
         };
         Box::pin(async move {
             let found = addresses_of(&name).await?;
-            let ips: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
-            reach.check(&name, &ips).await?;
-            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+            let fit = reach.check(&name, found).await?;
+            Ok(Box::new(fit.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
@@ -236,6 +244,11 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().expect(text)
+    }
+
+    fn addresses(text: &str) -> Vec<SocketAddr> {
+        let found = text.split_whitespace();
+        found.map(|a| SocketAddr::new(ip(a), 0)).collect()
     }
 
     /// The first and the last address of each range, and its neighbours.
@@ -384,18 +397,67 @@ mod tests {
             // A server whose own address is not known is not there.
             (own(""), "127.0.0.1", Some(("127.0.0.1", HERE))),
         ] {
-            let addresses: Vec<IpAddr> = found.split_whitespace().map(ip).collect();
-            let said = reach.check("logs.example", &addresses).await;
-            let said = said.err().map(|r| (r.at, r.why));
-            let want = refused.map(|(ip, why)| (format!("logs.example ({ip})"), why));
+            let said = reach.check("logs.example", addresses(found)).await;
+            let said = said.map_err(|r| (r.at, r.why));
+            let want = match refused {
+                Some((ip, why)) => Err((format!("logs.example ({ip})"), why)),
+                None => Ok(addresses(found)),
+            };
             assert_eq!(said, want, "{reach:?}, {found}");
         }
         // An address that is its own name is not said twice.
-        let said = Reach::Public.check("10.0.0.1", &[ip("10.0.0.1")]).await;
+        let said = Reach::Public.check("10.0.0.1", addresses("10.0.0.1")).await;
         assert_eq!(
             said.unwrap_err().to_string(),
             "the log is kept at 10.0.0.1, which is not a public address, so bridgewatch did not \
              ask for it; open the log on the job's page"
         );
+    }
+
+    /// A log store in the local network, `nas.local`, has a link-local address beside its
+    /// others. ⛔ Only the others come back. With this computer among them, with nothing
+    /// but link-local ones, or where the address has to be public, all are refused.
+    #[tokio::test]
+    async fn a_link_local_address_beside_others_is_left_out_on_a_server_of_ones_own() {
+        let own = |server: &str| Reach::NotHere {
+            server: server.into(),
+        };
+        for (reach, found, want) in [
+            (
+                own("10.0.0.5"),
+                "fe80::1 192.168.1.9 fd00::1",
+                Ok("192.168.1.9 fd00::1"),
+            ),
+            (own("10.0.0.5"), "169.254.169.254 10.0.0.1", Ok("10.0.0.1")),
+            (
+                own("10.0.0.5"),
+                "10.0.0.1 ::ffff:169.254.169.254",
+                Ok("10.0.0.1"),
+            ),
+            (own(""), "fe80::1 10.0.0.1", Ok("10.0.0.1")),
+            // The server is at such an address too, so its log may be.
+            (own("fe80::5"), "fe80::1 10.0.0.1", Ok("fe80::1 10.0.0.1")),
+            (own("127.0.0.1"), "fe80::1 127.0.0.1", Ok("127.0.0.1")),
+            (own("10.0.0.5"), "fe80::1 169.254.169.254", Err("fe80::1")),
+            (
+                own("10.0.0.5"),
+                "fe80::1 10.0.0.1 127.0.0.1",
+                Err("127.0.0.1"),
+            ),
+            (own("fe80::5"), "fe80::1 ::1", Err("::1")),
+            (Reach::Public, "1.1.1.1 fe80::1", Err("fe80::1")),
+            (
+                Reach::Public,
+                "1.1.1.1 169.254.169.254",
+                Err("169.254.169.254"),
+            ),
+        ] {
+            let said = reach.check("nas.local", addresses(found)).await;
+            let said = said.map_err(|refused| refused.at);
+            let want = want
+                .map(addresses)
+                .map_err(|ip| format!("nas.local ({ip})"));
+            assert_eq!(said, want, "{reach:?}, {found}");
+        }
     }
 }

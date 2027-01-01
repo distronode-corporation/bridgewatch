@@ -118,8 +118,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   loopback address of this computer or at a link-local one, unless the server is there too. Otherwise
   the log is not read, and the message says where it is kept. Proxies are used as before. The proxy
   looks the name up then, so bridgewatch checks only an address that is written as one. Some VPN and
-  proxy apps answer every name with an address of their own, which is not a public one:
-  [docs/app.md](docs/app.md) says what to do then.
+  proxy apps and some company networks answer a name with an address of their own, which is not a
+  public one: [docs/app.md](docs/app.md) says what to do then.
 - The tools that package and publish the VS Code extension use minimatch 11.0.25.
 - For anyone building on `bridgewatch-core`: `NotifyLedger::is_failing` takes the watch's
   `notify::screen_key` instead of its id, `verdict::bridge::verdict` takes the child's own bridges

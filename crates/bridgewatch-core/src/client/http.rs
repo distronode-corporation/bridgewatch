@@ -766,10 +766,9 @@ impl ReqwestTransport {
         };
         // The HTTP client looks up no address that is written as one.
         if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-            let found = [ip];
-            let check = request.reach.check(host, &found);
+            let check = request.reach.check(host, vec![(ip, 0).into()]);
             match tokio::time::timeout(self.timeout, check).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(_)) => {}
                 Ok(Err(refused)) => return Err(refusal(&refused)),
                 Err(late) => return Err(ClientError::Transport(late.to_string())),
             }

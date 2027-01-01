@@ -87,6 +87,7 @@ async fn a_log_kept_on_this_computer_is_asked_for_only_when_the_server_is_there(
         "127.0.0.1",
         "127.1",
         "0x7f000001",
+        "0177.0.0.1",
         "[::ffff:127.0.0.1]",
         "localhost",
     ] {
