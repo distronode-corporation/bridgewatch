@@ -1096,6 +1096,93 @@ async fn no_other_child_is_asked_for_its_trigger_jobs() {
     }
 }
 
+/// ⛔ A child is run again between two polls and ends as it did before: the same id, the
+/// same status, and another job that failed. With `strategy: depend` its trigger job and
+/// the parent ran again with it, so the row is read again, and the child has to be too:
+/// a job that is ignored was why it failed the first time and is not any more. Only the
+/// time of the child's last change says so.
+#[tokio::test]
+async fn a_child_that_ends_the_same_way_again_is_read_again() {
+    let t = Arc::new(ScriptTransport::new());
+    let raw = format!("{DEPLOYS}jobs = {{ \"lint\" = \"ignore\" }}\n");
+    let mut poller = scripted(&raw, &t);
+    t.reply("/projects/1/pipelines?", 200, "[]");
+    poller.tick().await;
+
+    let changed = |at: &str| {
+        let status = r#""ref":"main","#;
+        failed_child("failed").replace(status, &format!(r#"{status}"updated_at":"{at}","#))
+    };
+    let jobs = |lint: &str, build: &str| {
+        let lint = child_job(80, "lint", lint);
+        format!("[{lint},{}]", child_job(81, "build", build))
+    };
+    poll_of(&t, &row(7, "failed"), "", &changed("2026-11-01T10:05:00Z"));
+    t.reply("/pipelines/8/jobs", 200, &jobs("failed", "success"));
+    t.reply("/pipelines/8/bridges", 200, "[]");
+    let green = ("succeeded_no_deploy", false, vec!["finished"]);
+    assert_eq!(said(&poller.tick().await), green);
+
+    poll_of(
+        &t,
+        &moved(7, "failed"),
+        "",
+        &changed("2026-11-01T10:06:00Z"),
+    );
+    t.reply("/pipelines/8/jobs", 200, &jobs("success", "failed"));
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("failed", false, vec!["blocking_failure"]));
+    assert_eq!(tick.snapshot.watches[0].rows[0].failures, ["build"]);
+    assert_eq!(t.remaining(), 0);
+
+    // The row is read again and the child has not changed: it is not asked for.
+    poll_of(&t, &row(7, "failed"), "", &changed("2026-11-01T10:06:00Z"));
+    assert_eq!(said(&poller.tick().await), ("failed", false, vec![]));
+    assert_eq!(t.remaining(), 0);
+}
+
+/// ⛔ The child of a trigger job that is ignored is never asked for, at no level: nothing
+/// in it counts, a deploy in it included, and one that the token cannot see made the
+/// whole row unknown.
+#[tokio::test]
+async fn the_child_of_an_ignored_trigger_job_is_not_asked_for() {
+    for (trigger, child) in [
+        ("success", "success"),
+        ("success", "running"),
+        ("failed", "failed"),
+        ("success", "failed"),
+    ] {
+        for deeper in [false, true] {
+            let case = format!("trigger {trigger}, child {child}, deeper {deeper}");
+            let t = Arc::new(ScriptTransport::new());
+            let raw = format!(
+                "{DEPLOYS}jobs = {{ \"trigger:other\" = \"ignore\" }}\ndive = {{ depth = 2 }}\n"
+            );
+            let other = undepending("trigger:other", 9, child);
+            let other = other.replacen("\"success\"", &format!("\"{trigger}\""), 1);
+            // The parent says what its own trigger job says.
+            let own = if deeper { "success" } else { trigger };
+            if deeper {
+                poll_of(&t, &row(7, own), "", &bridge("trigger:child", 8));
+                t.reply("/pipelines/8/jobs", 200, "[]");
+                t.reply("/pipelines/8/bridges", 200, &format!("[{other}]"));
+            } else {
+                poll_of(&t, &row(7, own), "", &other);
+            }
+            t.reply("/pipelines/9/jobs", 403, "{}");
+            let tick = scripted(&raw, &t).tick().await;
+            let watch = &tick.snapshot.watches[0];
+            assert_eq!(
+                said(&tick),
+                ("succeeded_no_deploy", false, vec![]),
+                "{case}"
+            );
+            assert_eq!(watch.error, None, "{case}");
+            assert_eq!(t.remaining(), 1, "{case}: only the refusal is left");
+        }
+    }
+}
+
 /// ⛔ A row that is green because the user ignores what failed is read again, and
 /// that fails for one tick. It is not known then. A request that failed is no alarm,
 /// and the next good tick is no fix.

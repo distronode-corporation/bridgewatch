@@ -1443,7 +1443,7 @@ async fn fetch_detail(
                     .collect();
 
             for bridge in &level_bridges {
-                if !state.rules.should_dive(&bridge.name, &bridge.status) {
+                if !planner::reads(bridge, &state.rules) {
                     continue;
                 }
                 let Some(down) = &bridge.downstream_pipeline else {

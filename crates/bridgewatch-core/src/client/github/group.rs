@@ -394,6 +394,7 @@ fn bridge_for(run: wire::WorkflowRun, status: Status) -> Bridge {
             sha: Some(run.head_sha),
             ref_name: run.head_branch,
             status,
+            updated_at: run.updated_at,
             web_url: run.html_url,
         }),
     }

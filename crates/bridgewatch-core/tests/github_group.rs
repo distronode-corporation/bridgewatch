@@ -2377,6 +2377,65 @@ async fn a_rate_limited_annotation_is_owed_and_asked_for_again() {
     assert_eq!(transport.count("/annotations"), 2, "asked again next tick");
 }
 
+/// ⛔ A run of a commit is run again between two polls and fails again, for another job.
+/// Its id and its conclusion are what they were, and `lint`, which is ignored, was why
+/// the first time. Nothing but the time of its last change says that there are other jobs
+/// to read, and nobody saw it run.
+#[tokio::test]
+async fn a_run_that_ends_the_same_way_again_is_read_again() {
+    let (from, to) = ("2026-09-18T09:00:10Z", "2026-09-18T09:02:00Z");
+    let created = "2026-09-18T09:00:00Z";
+    let changed = |at: &str| {
+        let other = Run::push(4102, "Docs", created, "success");
+        let page = runs_page(&[Run::push(4101, "CI", created, "failure"), other]);
+        let time = format!("\"updated_at\":\"{created}\"");
+        page.replacen(&time, &format!("\"updated_at\":\"{at}\""), 1)
+    };
+    let jobs = |id, lint, build| {
+        jobs_page(&[
+            job(id, "lint", lint, from, to),
+            job(id + 1, "build", build, from, to),
+        ])
+    };
+    let transport = Routed::new();
+    let page = jobs_page(&[job(9400, "spell", "success", from, to)]);
+    transport.on(&jobs_path(4102), Reply::ok(page));
+    for (at, jobs) in [
+        ("2026-09-18T09:02:00Z", jobs(9301, "failure", "success")),
+        ("2026-09-18T09:07:00Z", jobs(9303, "success", "failure")),
+    ] {
+        transport
+            .on(&list_path("push"), Reply::ok(changed(at)))
+            .on(&jobs_path(4101), Reply::ok(jobs));
+    }
+    transport.on(
+        &list_path("push"),
+        Reply::ok(changed("2026-09-18T09:07:00Z")),
+    );
+    let config = group_config("[watches.jobs]\n\"lint\" = \"ignore\"");
+    let mut poller = poller_for(&config, transport.clone());
+    for (state, failures) in [
+        ("succeeded_no_deploy", vec![]),
+        ("failed", vec!["build"]),
+        ("failed", vec!["build"]),
+    ] {
+        let tick = poller.tick().await;
+        let row = &tick.snapshot.watches[0].rows[0];
+        assert_eq!(row.state.as_str(), state);
+        assert_eq!(row.failures, failures);
+    }
+    assert_eq!(
+        transport.count(&jobs_path(4101)),
+        2,
+        "once for each attempt"
+    );
+    assert_eq!(
+        transport.count(&jobs_path(4102)),
+        1,
+        "the other run never moved"
+    );
+}
+
 /// ⛔ A job that failed is run again. GitHub keeps the run and its id, counts one more
 /// attempt and lists the jobs of that one, so nothing has failed any more, for a run
 /// that is a row and for one of a commit group. The alarm was raised while the first

@@ -55,6 +55,7 @@ fn trigger(name: &str, status: &str, child: Option<&str>) -> Bridge {
             sha: None,
             ref_name: None,
             status: Status::from(s.to_string()),
+            updated_at: None,
             web_url: None,
         }),
     }

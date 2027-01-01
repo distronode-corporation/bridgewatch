@@ -636,6 +636,7 @@ fn a_tolerated_trigger_job_is_a_warning_not_a_failure() {
             sha: None,
             ref_name: None,
             status: Status::Failed,
+            updated_at: None,
             web_url: None,
         }),
     };
