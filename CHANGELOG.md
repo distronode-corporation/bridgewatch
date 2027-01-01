@@ -23,8 +23,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 - **`bridgewatch-core`'s Rust API**, for anyone building on the library (it is not published to
   crates.io): `ClientError` gains `Incomplete`, `DetailSource` gains `Partial` and `Stale`, `Tick`
-  gains `row_errors`, `PipelineView` gains `incomplete` and `unknown_statuses`, and
-  `DownstreamPipeline` gains `updated_at`. `verdict::bridge::verdict` also takes the trigger jobs of
+  gains `row_errors`, `PipelineView` gains `incomplete` and `unknown_statuses`,
+  `DownstreamPipeline` gains `updated_at`, and `JobScope` gains `gated`. `verdict::bridge::verdict` also takes the trigger jobs of
   the child, `NotifyLedger::is_failing` takes the watch's `notify::screen_key`, and
   `client::github::next_link` is no longer public. The app and the command line are unaffected, and
   the JSON the CLI prints only gains keys.
@@ -98,8 +98,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **A job that is left `created` does not run.** GitLab leaves a job like that when it needs a
   manual job that nobody started. In a pipeline that has ended, or that waits for a person, it kept
   the row `running` and `wait` went on without end. Now the row is what the rest of the pipeline
-  says. When that job is the deploy, the row is `parked_gate` if there is a manual job beside it and
-  `canceled` if not, and `wait` ends with 3 for both.
+  says. When that job is the deploy, the row is `parked_gate` if a manual job or trigger job is in the
+  same pipeline and `canceled` if not, and `wait` ends with 3 for both.
 - **The child pipeline of a trigger job you `"ignore"` is not read any more.** Nothing in it counted
   before either. One that your token cannot read no longer puts an error on the watch.
 - **A pipeline that still runs is `running`** when every job on its list has finished, as a GitHub

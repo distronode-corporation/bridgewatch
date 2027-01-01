@@ -127,10 +127,12 @@ The state is the first rule that matches:
    child that your settings never let bridgewatch read holds no deploy back.
 6. **`canceled`** if the parent was canceled (or skipped, when a watch has nothing
    newer to show), a child was under a trigger job that is green, or every marker was. A
-   marker that is left `created` with no manual job beside it counts as skipped.
+   marker that is left `created` while nothing in its pipeline waits for a person counts as
+   skipped.
 7. **`parked_gate`** if there is no marker, nothing is live, nothing blocking failed,
    and something is waiting on a manual gate. A marker that is itself a manual job counts
-   as "no marker" here, and so does one that is left `created` behind a manual job.
+   as "no marker" here. One that is left `created` behind a manual job or trigger job does
+   too, and it parks the row also when it is in a child that has passed.
 8. **`succeeded_no_deploy`** if there is no marker, nothing is live and nothing blocking
    failed.
 

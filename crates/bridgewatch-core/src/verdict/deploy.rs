@@ -122,8 +122,23 @@ pub struct JobScope<'a> {
     pub pipeline_id: u64,
     /// Whether that pipeline is itself still live.
     pub pipeline_live: bool,
+    /// Whether something in that pipeline waits for a person: a manual job or trigger
+    /// job, or the pipeline says so itself.
+    pub gated: bool,
     /// The jobs.
     pub jobs: &'a [Job],
+}
+
+impl JobScope<'_> {
+    /// Whether a deploy marker in here was left behind a manual job ([`is_left`]).
+    pub(super) fn waits_to_deploy(&self, rules: &WatchRules) -> bool {
+        let left = |job: &Job| {
+            rules.is_deploy_marker(&job.name)
+                && classify(job, rules) != JobClass::Ignored
+                && is_left(job, self.pipeline_live)
+        };
+        self.gated && self.jobs.iter().any(left)
+    }
 }
 
 /// Whether a job was left behind: it is still `created` and its pipeline has ended, or
@@ -160,10 +175,9 @@ pub fn outcome(
     // Gather every marker job, remembering its scope.
     let mut found: Vec<(MarkerJob, JobClass, usize)> = Vec::new();
     for (scope_index, scope) in scopes.iter().enumerate() {
-        // What a marker that was left behind waits for: a person, if there is a
-        // manual job beside it, and nothing otherwise.
-        let gated = scope.jobs.iter().any(|j| classify(j, rules).is_gate());
-        let left = match gated {
+        // What a marker that was left behind waits for: a person, if something in its
+        // pipeline does, and nothing otherwise.
+        let left = match scope.gated {
             true => JobClass::Gate,
             false => JobClass::NotBuilt,
         };

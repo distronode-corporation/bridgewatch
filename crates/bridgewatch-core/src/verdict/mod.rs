@@ -25,7 +25,7 @@ pub use script::{ScriptError, VerdictScript};
 
 use crate::client::RequestLog;
 use crate::config::{JobsMode, Provider, Role, Watch, WatchRules};
-use crate::model::{Bridge, Job, PipelineDetail};
+use crate::model::{Bridge, DownstreamPipeline, Job, PipelineDetail};
 use crate::status::{JobClass, Status};
 
 /// Whether a pipeline's `/jobs` and `/bridges` were actually read.
@@ -564,12 +564,12 @@ fn resolve_bridges(
 
 /// Every pipeline the dive actually read jobs for, with whether it is still
 /// live, walking the bridge tree to whatever depth was fetched.
-fn dived_pipelines(
-    bridges: &[Bridge],
-    detail: &PipelineDetail,
+fn dived_pipelines<'a>(
+    bridges: &'a [Bridge],
+    detail: &'a PipelineDetail,
     rules: &WatchRules,
     seen: &mut std::collections::HashSet<u64>,
-    out: &mut Vec<(u64, bool)>,
+    out: &mut Vec<(&'a DownstreamPipeline, bool)>,
 ) {
     for b in bridges {
         if bridge::own_class(b, rules) == JobClass::Ignored {
@@ -582,7 +582,7 @@ fn dived_pipelines(
             continue;
         }
         if detail.child_jobs.contains_key(&down.id) {
-            out.push((down.id, down.status.is_live() || b.status.is_live()));
+            out.push((down, down.status.is_live() || b.status.is_live()));
         }
         if let Some(nested) = detail.child_bridges.get(&down.id) {
             dived_pipelines(nested, detail, rules, seen, out);
@@ -700,17 +700,29 @@ pub fn evaluate_pipeline(
     let mut seen_scopes = std::collections::HashSet::new();
     dived_pipelines(&detail.bridges, detail, rules, &mut seen_scopes, &mut dived);
 
+    let gated = |status: &Status, jobs: &[Job], bridges: &[Bridge]| {
+        jobs.iter().any(|j| job::classify(j, rules).is_gate())
+            || bridges
+                .iter()
+                .any(|b| bridge::own_class(b, rules).is_gate())
+            || status.is_gate() && !bridge::explained(status, jobs, bridges, rules)
+    };
+    let parent = &detail.pipeline;
     let mut scopes = vec![deploy::JobScope {
-        pipeline_id: detail.pipeline.id,
-        pipeline_live: detail.pipeline.status.is_live(),
+        pipeline_id: parent.id,
+        pipeline_live: parent.status.is_live(),
+        gated: gated(&parent.status, &detail.jobs, &detail.bridges),
         jobs: &detail.jobs,
     }];
-    for (id, live) in &dived {
+    for (child, live) in &dived {
         // `dived_pipelines` lists only the children whose jobs are held.
+        let jobs = &detail.child_jobs[&child.id];
+        let bridges = detail.child_bridges.get(&child.id).map(Vec::as_slice);
         scopes.push(deploy::JobScope {
-            pipeline_id: *id,
+            pipeline_id: child.id,
             pipeline_live: *live,
-            jobs: &detail.child_jobs[id],
+            gated: gated(&child.status, jobs, bridges.unwrap_or_default()),
+            jobs,
         });
     }
 
@@ -953,6 +965,9 @@ pub fn evaluate_pipeline(
     }
 
     let unread = all_bridges.iter().any(|b| b.unread);
+    // A child that has passed does not park the row with an optional manual job that
+    // nobody started. Unless the deploy waits for it: that one has not happened.
+    let deploy_waits = scopes.iter().any(|s| s.waits_to_deploy(rules));
 
     let facts = PipelineFacts {
         deploy: &outcome,
@@ -965,7 +980,7 @@ pub fn evaluate_pipeline(
         marker_scope_failure: !marker_scope_failures.is_empty(),
         detail_unavailable: source == DetailSource::Unavailable,
         anything_live,
-        awaiting_gate,
+        awaiting_gate: awaiting_gate || deploy_waits,
         // ⛔ And a child that was cancelled or skipped under a trigger job that did
         // not wait for it: that one is green, and so is the parent.
         parent_not_built: own.is_not_built()
