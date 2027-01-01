@@ -1085,6 +1085,7 @@ fn a_marker_left_created_in_a_settled_pipeline_does_not_hold_back_a_passed_one()
             JobScope {
                 pipeline_id: 3,
                 pipeline_live: origins_live,
+                gated: false,
                 jobs: &origins,
             },
         ]
