@@ -78,7 +78,9 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   for a person, under a trigger job that is green makes the row `canceled` or `parked_gate`. One
   that still runs keeps the row `running` also when its trigger job was canceled, or failed and may.
   A pipeline that waits for a person is `parked_gate` also when every job on its list has passed.
-  Before, such rows could be green.
+  Before, such rows could be green. Beside a deploy this changes one thing: a child that has not
+  been read yet keeps the row `running` for as long as it or its trigger job runs, because there may
+  be another deploy in it. Before, some of these rows were `deployed` already.
 - **`wait` ends when there is nothing left to wait for.** With exit 4 when the pipeline it saw is
   deleted and no other one appears for as long as `--no-pipeline-grace`, and when a pipeline has
   ended and its jobs can no longer be read. Before, it could go on without end.

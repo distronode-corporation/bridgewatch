@@ -1092,25 +1092,33 @@ show = { settled = 1 }
     }
 
     /// A child that never ends keeps its row live, whatever its trigger job says: one
-    /// that failed and may, or that was cancelled. The wait ends by its time limit.
+    /// that failed and may, or that was cancelled. So does one that cannot be read,
+    /// beside a deploy that is out. The wait ends by its time limit.
     #[tokio::test(start_paused = true)]
     async fn a_child_that_never_ends_is_waited_for_until_the_time_limit() {
-        for (trigger, own) in [("failed", "success"), ("canceled", "canceled")] {
+        for (trigger, own, answer) in [
+            ("failed", "success", 200),
+            ("canceled", "canceled", 200),
+            ("success", "success", 503),
+        ] {
             let script = Arc::new(ScriptTransport::new());
             always(&script, TICK, 200, &list(&[pipeline(10, A, own)]));
-            always(&script, "pipelines/10/jobs", 200, "[]");
+            let deploy = r#"[{"id":2,"name":"deploy","status":"success"}]"#;
+            let jobs = if answer == 200 { "[]" } else { deploy };
+            always(&script, "pipelines/10/jobs", 200, jobs);
             let child = format!(
                 r#"[{{"id":11,"name":"trigger:child","status":"{trigger}","allow_failure":true,
                      "downstream_pipeline":{{"id":12,"project_id":1,"status":"running"}}}}]"#
             );
             always(&script, "pipelines/10/bridges", 200, &child);
             let build = r#"[{"id":1,"name":"build","status":"running"}]"#;
-            always(&script, "pipelines/12/jobs", 200, build);
+            always(&script, "pipelines/12/jobs", answer, build);
             let plan = Plan {
                 timeout: Some(Duration::from_secs(60)),
                 ..plan()
             };
-            let ended = wait(&mut poller(&script), &plan).await;
+            let mut poller = poller_with(&script, r#"deploy_markers = ["deploy"]"#);
+            let ended = wait(&mut poller, &plan).await;
             let Ended::TimedOut(Some(row)) = &ended else {
                 panic!("{trigger}: {ended:?}");
             };

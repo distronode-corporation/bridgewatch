@@ -617,6 +617,45 @@ async fn a_pipeline_that_has_ended_is_not_running_because_its_jobs_cannot_be_rea
     }
 }
 
+/// ⛔ The deploy is out, and a child that still runs cannot be read, at no time. It may
+/// hold another deploy, so the row runs for as long as GitLab says that the child does,
+/// and no longer: then it is not known, for as long as the child cannot be read. The
+/// deploy is announced when it can, and not before.
+#[tokio::test]
+async fn a_child_that_is_never_answered_for_ends_in_unknown_and_not_in_running() {
+    let mut both = Vec::new();
+    for trigger in ["success", "canceled"] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(DEPLOYS, &t);
+        t.reply("/projects/1/pipelines?", 200, "[]");
+        poller.tick().await;
+        both.push((trigger, t, poller));
+    }
+    let deploy = child_job(70, "deploy", "success");
+    for (child, answer, state, live, announced) in [
+        ("running", 404, "running", true, vec![]),
+        ("running", 404, "running", true, vec![]),
+        ("success", 404, "unknown", false, vec![]),
+        ("success", 404, "unknown", false, vec![]),
+        ("success", 200, "deployed", false, vec!["deployed"]),
+    ] {
+        for (trigger, t, poller) in &mut both {
+            let case = format!("trigger {trigger}, child {child}: {answer}");
+            let ci = undepending("trigger:child", 8, child);
+            let ci = ci.replacen("success", trigger, 1);
+            poll_of(t, &row(7, trigger), &deploy, &ci);
+            t.reply("/pipelines/8/jobs", answer, "[]");
+            let tick = poller.tick().await;
+            let want = (state, answer != 200, announced.clone());
+            assert_eq!(said(&tick), want, "{case}");
+            assert_eq!(tick.snapshot.watches[0].rows[0].live, live, "{case}");
+            assert_eq!(t.remaining(), 0, "{case}");
+        }
+        // A request that was refused is asked again after a moment.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    }
+}
+
 /// A failure that was read is one whatever the missing list holds, and so is a
 /// job that is still running: one child that cannot be read hides neither.
 #[tokio::test]

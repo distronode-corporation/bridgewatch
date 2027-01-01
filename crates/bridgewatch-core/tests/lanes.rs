@@ -16,6 +16,11 @@ use serde_json::{Value, json};
 
 /// One GitLab watch with a `deploy` marker and these `[watches.jobs]`.
 fn watch(jobs: &str) -> (Watch, WatchRules) {
+    watch_that_dives(jobs, "")
+}
+
+/// The same with these settings under `dive`.
+fn watch_that_dives(jobs: &str, dive: &str) -> (Watch, WatchRules) {
     let raw = format!(
         r#"
         [accounts.gl]
@@ -26,6 +31,7 @@ fn watch(jobs: &str) -> (Watch, WatchRules) {
         project = 1
         deploy_markers = ["deploy"]
         jobs = {{ {jobs} }}
+        dive = {{ {dive} }}
         "#
     );
     let loaded = parse_str(&raw, std::path::Path::new("t.toml")).expect("parses");
@@ -74,25 +80,49 @@ const STATUSES: [(&str, &[&str]); 7] = [
     ("neutral", &["neutral"]),
 ];
 
-/// What the letters of the table say: the row without a deploy, the row with one in
-/// the parent, and whether it still moves. A deploy stays `deployed` beside a lane
-/// that runs, waits or was cancelled, and never beside one that failed or is not
-/// known. Beside one that runs and whose jobs were not `read` the row still runs: that
-/// one may hold a deploy of its own.
-fn said(letter: char, read: bool) -> (&'static str, &'static str, bool) {
-    match letter {
-        'R' | 'Q' if !read => ("running", "running", true),
-        'G' => ("succeeded_no_deploy", "deployed", false),
-        'W' => ("parked_gate", "deployed", false),
-        'C' => ("canceled", "deployed", false),
-        'R' => ("running", "deployed", true),
+/// What a letter of the table says, for a row without a deploy and for one with a
+/// deploy in the parent.
+struct Said {
+    alone: &'static str,
+    /// The deploy started after everything in the lane.
+    deploy_last: &'static str,
+    /// The deploy started before it.
+    deploy_first: &'static str,
+    /// Whether the row still moves.
+    live: bool,
+}
+
+/// A deploy stays `deployed` beside a lane that runs, waits or was cancelled, and never
+/// beside one that failed or is not known. Beside one that runs and is `yet_to_read`
+/// the row still runs: that one may hold a deploy of its own.
+///
+/// A small letter: the trigger job may fail, so what failed in its child is a warning.
+/// A job that started after the deploy is a post-deploy failure all the same.
+fn said(letter: char, yet_to_read: bool) -> Said {
+    const AMBER: &str = "deployed_with_failure";
+    let (alone, deploy_last, deploy_first, live) = match letter {
+        'R' | 'Q' if yet_to_read => ("running", "running", "running", true),
+        'G' => ("succeeded_no_deploy", "deployed", "deployed", false),
+        'g' => ("succeeded_no_deploy", "deployed", AMBER, false),
+        'W' => ("parked_gate", "deployed", "deployed", false),
+        'w' => ("parked_gate", "deployed", AMBER, false),
+        'C' => ("canceled", "deployed", "deployed", false),
+        'R' => ("running", "deployed", "deployed", true),
+        'r' => ("running", "deployed", AMBER, true),
         // Something runs, and something else has a status that is not known.
-        'Q' => ("running", "unknown", true),
-        '?' => ("unknown", "unknown", false),
-        'F' => ("failed", "deployed_with_failure", false),
+        'Q' => ("running", "unknown", "unknown", true),
+        '?' => ("unknown", "unknown", "unknown", false),
+        'u' => ("unknown", "unknown", AMBER, false),
+        'F' => ("failed", AMBER, AMBER, false),
         // Failed, and it still moves.
-        'f' => ("failed", "deployed_with_failure", true),
+        'f' => ("failed", AMBER, AMBER, true),
         other => panic!("no such letter: {other}"),
+    };
+    Said {
+        alone,
+        deploy_last,
+        deploy_first,
+        live,
     }
 }
 
@@ -104,7 +134,9 @@ type Jobs = (
     &'static str,
 );
 
-const NOT_READ: Jobs = ("its jobs not read", None, "");
+const NOT_READ: Jobs = ("its jobs not read yet", None, "");
+/// The same, and `dive.exclude` names the trigger job, so they never are.
+const NEVER_READ: Jobs = ("its jobs never read", None, "");
 const NONE: Jobs = ("no job", Some(&[]), "");
 const PASSED: Jobs = ("all passed", Some(&[("build", "success")]), "");
 const MAY_FAIL: Jobs = (
@@ -205,7 +237,7 @@ const NO_RULE: &[Rule] = &[Rule::None];
 
 #[rustfmt::skip] // one status of the child, one line
 const TABLE: [Block; 21] = [
-    (NO_RULE, &[NOT_READ, NONE, PASSED, MAY_FAIL, STOPPED], [
+    (NO_RULE, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED], [
         "RRfRRRQ", // live
         "RGFCGW?", // success
         "fFFFFFF", // failed
@@ -295,7 +327,7 @@ const TABLE: [Block; 21] = [
         "??F????", // manual
         "Q?F????", // neutral
     ]),
-    (MAY, &[NOT_READ, NONE, PASSED, MAY_FAIL, STOPPED], [
+    (MAY, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED], [
         "RRRRRRQ", // live
         "RGGCGW?", // success
         "fFGFFFF", // failed
@@ -314,13 +346,13 @@ const TABLE: [Block; 21] = [
         "Q??????", // neutral
     ]),
     (MAY, &[FAILED, FAILED_RUNNING, ONE_OF_TWO], [
-        "ffRffff", // live
-        "fFGFFFF", // success
-        "fFGFFFF", // failed
-        "fFGFFFF", // canceled
-        "fFGFFFF", // skipped
-        "fFWFFFF", // manual
-        "fF?FFFF", // neutral
+        "ffrffff", // live
+        "fFgFFFF", // success
+        "fFgFFFF", // failed
+        "fFgFFFF", // canceled
+        "fFgFFFF", // skipped
+        "fFwFFFF", // manual
+        "fFuFFFF", // neutral
     ]),
     (MAY, &[LEFT_CREATED, LEFT_RUNNING], [
         "RRRRRRQ", // live
@@ -386,7 +418,7 @@ const TABLE: [Block; 21] = [
         "Q??????", // neutral
     ]),
     (&[Rule::Ignore], &[
-        NOT_READ, NONE, PASSED, IGNORED, WARNING, FAILED, MAY_FAIL,
+        NOT_READ, NEVER_READ, NONE, PASSED, IGNORED, WARNING, FAILED, MAY_FAIL,
         FAILED_RUNNING, LEFT_CREATED, LEFT_RUNNING, WAITS, WAITS_IGNORED, NEUTRAL_IGNORED,
         STOPPED, STOPPED_IGNORED, NEUTRAL, IGNORED_NEUTRAL, ONE_OF_TWO,
     ], [
@@ -418,26 +450,31 @@ fn every_lane_by_its_trigger_job_its_child_and_its_jobs() {
             } else {
                 ", "
             };
-            let watch = watch(&format!("{own_rule}{between}{job_rule}"));
+            let never = *what == NEVER_READ.0;
+            let dive = if never { r#"exclude = ["ci"]"# } else { "" };
+            let watch = watch_that_dives(&format!("{own_rule}{between}{job_rule}"), dive);
             for ((_, children), line) in STATUSES.iter().zip(answers) {
                 for ((column, triggers), letter) in STATUSES.iter().zip(line.chars()) {
-                    let (alone, beside, live) = said(letter, jobs.is_some());
+                    let said = said(letter, jobs.is_none() && !never);
                     for (child, trigger) in children
                         .iter()
                         .flat_map(|c| triggers.iter().map(move |t| (c, t)))
                     {
-                        for deployed in [false, true] {
+                        for (deploy, state) in [
+                            (None, said.alone),
+                            (Some("10:30"), said.deploy_last),
+                            (Some("09:30"), said.deploy_first),
+                        ] {
                             let cell = format!(
-                                "{rule:?}, {what}: trigger {trigger}, child {child}, deployed {deployed}"
+                                "{rule:?}, {what}: trigger {trigger}, child {child}, deploy {deploy:?}"
                             );
                             let view = view(
-                                lane(*rule, *jobs, trigger, child, column, deployed),
+                                lane(*rule, *jobs, trigger, child, column, deploy),
                                 DetailSource::Fetched,
                                 &watch,
                             );
-                            let state = if deployed { beside } else { alone };
                             // Whether the row is live, and whether it names a failure.
-                            let want = (state, live, "fF".contains(letter));
+                            let want = (state, said.live, "fF".contains(letter));
                             let failed = !view.failures.is_empty();
                             let got = (view.state.as_str(), view.live, failed);
                             if got != want {
@@ -452,20 +489,21 @@ fn every_lane_by_its_trigger_job_its_child_and_its_jobs() {
     }
     let some = &wrong[..wrong.len().min(40)];
     assert!(wrong.is_empty(), "{} of {cells}: {some:#?}", wrong.len());
-    // 14 by 14 statuses, with and without a deploy, for every list under every rule.
-    assert_eq!(cells, 14 * 14 * 2 * 18 * 4);
+    // 14 by 14 statuses, without a deploy and with one after or before the lane, for
+    // every list under every rule.
+    assert_eq!(cells, 14 * 14 * 3 * 19 * 4);
 }
 
 /// A push with a job that passed, or that and a deploy, beside the trigger job `ci`.
-/// The push has the status GitLab gives it from `ci`. The deploy started last: a job
-/// that failed after one is a matter of `post_deploy_failure`, in any lane.
+/// The push has the status GitLab gives it from `ci`. `deploy` is when the deploy
+/// started, and everything in the child started at 10:00.
 fn lane(
     rule: Rule,
     jobs: Option<&[(&str, &str)]>,
     status: &str,
     child: &str,
     column: &str,
-    deployed: bool,
+    deploy: Option<&str>,
 ) -> Value {
     let own = match column {
         "live" => "running",
@@ -474,9 +512,9 @@ fn lane(
         column => column,
     };
     let mut here = vec![job(10, "build", "success")];
-    if deployed {
-        let mut deploy = job(90, "deploy", "success");
-        deploy["started_at"] = "2026-12-01T10:30:00Z".into();
+    if let Some(time) = deploy {
+        let mut deploy = job(11, "deploy", "success");
+        deploy["started_at"] = format!("2026-12-01T{time}:00Z").into();
         here.push(deploy);
     }
     let mut ci = trigger(100, "ci", status, (2, child));
@@ -681,6 +719,47 @@ fn a_list_that_was_not_read_excuses_no_failure() {
         no_jobs["child_jobs"] = json!({});
         let unread = read(&no_jobs, DetailSource::Fetched);
         assert_eq!(unread, ("failed", 1, false), "{row}");
+    }
+}
+
+/// ⛔ A deploy waits for a child that runs and that bridgewatch will still read, because
+/// there may be another deploy in it. It does not wait for one that the settings never
+/// let it read: that would hold the deploy back until the child ends.
+#[test]
+fn only_a_child_that_will_be_read_holds_a_deploy_back() {
+    for (dive, trigger, state) in [
+        ("", "success", "running"),
+        ("", "canceled", "running"),
+        (r#"only_when = "success""#, "success", "running"),
+        // The trigger job has ended, and not in the status the settings ask for.
+        (r#"only_when = "success""#, "canceled", "deployed"),
+        (r#"only_when = "failed""#, "success", "deployed"),
+        (r#"exclude = ["ci"]"#, "success", "deployed"),
+        (r#"bridges = """#, "success", "deployed"),
+    ] {
+        let detail = lane(Rule::None, None, trigger, "running", trigger, Some("09:30"));
+        let watch = watch_that_dives("", dive);
+        let view = view(detail, DetailSource::Fetched, &watch);
+        let row = format!("{dive:?}, trigger {trigger}");
+        assert_eq!((view.state.as_str(), view.live), (state, true), "{row}");
+    }
+
+    // One level deeper: the child's own trigger job failed and may, and what it started
+    // still runs. Its jobs are out of reach with `dive.depth = 1`, where only the child's
+    // failed trigger jobs are asked for.
+    for (depth, state) in [(1, "deployed"), (2, "running")] {
+        let mut slow = trigger(200, "slow", "failed", (3, "running"));
+        slow["allow_failure"] = true.into();
+        let detail = json!({
+            "pipeline": { "id": 1, "ref": "main", "status": "failed", "sha": "abc" },
+            "jobs": [job(10, "build", "success"), job(11, "deploy", "success")],
+            "bridges": [trigger(100, "ci", "failed", (2, "failed"))],
+            "child_jobs": { "2": [job(20, "lint", "failed")] },
+            "child_bridges": { "2": [slow] }
+        });
+        let watch = watch_that_dives(r#""lint" = "ignore""#, &format!("depth = {depth}"));
+        let view = view(detail, DetailSource::Fetched, &watch);
+        assert_eq!((view.state.as_str(), view.live), (state, true), "{depth}");
     }
 }
 

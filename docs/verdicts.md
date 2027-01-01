@@ -59,7 +59,10 @@ row names it `pipeline failed` in `failures`, and a child by its trigger job.
 
 A trigger job that failed and may (`allow_failure`, or your `warning` for it) makes a warning
 of what failed in its child, and of nothing else: a child that still runs, waits for a person
-or is in a status that is not known is not green.
+or is in a status that is not known is not green. A job in there that started after a deploy
+is a post-deploy failure all the same (rule 4 below). So such a row is green without a deploy
+and `deployed_with_failure` after one: here the trigger job is tolerated, but the failed job
+inside its child is not, and a job that fails after a deploy may be the one that checks it.
 
 With `dive.depth = 1` the trigger jobs of a child are not read, with one exception. When a
 child failed and you take out every job in it that did, one of its own trigger jobs may have
@@ -114,9 +117,11 @@ The state is the first rule that matches:
    pipeline itself is, when it says so and neither a manual gate nor an ignored job is what it
    waits for: every job on the list may have finished while the next one is not listed yet.
    A job waiting on a manual gate is not live. A marker still queued after another one
-   succeeded counts as in flight, and so does a live trigger job that `dive` would walk
-   into whose child has not been read yet (it may not exist yet): a marker in there has
-   not been seen.
+   succeeded counts as in flight, and so does a trigger job that `dive` walks into while it
+   or its child still runs and the child has not been read yet (it may not exist yet): a
+   marker in there has not been seen. When the child cannot be read, the row is `running`
+   for as long as GitLab or GitHub says that the child runs, and `unknown` from then on. A
+   child that your settings never let bridgewatch read holds no deploy back.
 6. **`canceled`** if the parent was canceled (or skipped, when a watch has nothing
    newer to show), a child was under a trigger job that is green, or every marker was.
 7. **`parked_gate`** if there is no marker, nothing is live, nothing blocking failed,

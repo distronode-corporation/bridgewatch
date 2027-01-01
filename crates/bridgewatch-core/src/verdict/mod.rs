@@ -182,6 +182,11 @@ pub struct BridgeView {
     /// [`bridge::Lane::unread`]. Not part of the view model.
     #[serde(skip)]
     unread: bool,
+    /// Whether the settings let bridgewatch read the child: it is within `dive.depth`,
+    /// and a trigger job that has ended did so in the status `dive.only_when` asks for.
+    /// Not part of the view model.
+    #[serde(skip)]
+    within_reach: bool,
 }
 
 impl BridgeView {
@@ -483,10 +488,13 @@ fn child_lists<'a>(
 /// Returns each bridge's verdict alongside its view, because the view keeps only
 /// the verdict's word and the level above needs the structured answer to decide
 /// whether a grandchild broke its parent.
+///
+/// `levels` is how many levels of child pipeline are read from here down.
 fn resolve_bridges(
     bridges: &[Bridge],
     detail: &PipelineDetail,
     rules: &WatchRules,
+    levels: u8,
     seen: &mut std::collections::HashSet<u64>,
 ) -> Vec<(BridgeVerdict, BridgeView)> {
     let mut out = Vec::with_capacity(bridges.len());
@@ -504,7 +512,8 @@ fn resolve_bridges(
         // here would recurse until the stack ran out.
         let deeper = match child_id {
             Some(id) if seen.insert(id) => {
-                resolve_bridges(child_bridges.unwrap_or_default(), detail, rules, seen)
+                let below = child_bridges.unwrap_or_default();
+                resolve_bridges(below, detail, rules, levels.saturating_sub(1), seen)
             }
             _ => Vec::new(),
         };
@@ -545,6 +554,8 @@ fn resolve_bridges(
             unknown_status: lane.unknown.map(str::to_string),
             explained: lane.explained,
             unread: lane.unread,
+            within_reach: levels > 0
+                && (b.status.is_live() || rules.should_dive(&b.name, &b.status)),
         };
         out.push((lane.verdict, view));
     }
@@ -669,7 +680,13 @@ pub fn evaluate_pipeline(
         .collect();
 
     let mut seen = std::collections::HashSet::new();
-    let resolved = resolve_bridges(&detail.bridges, detail, rules, &mut seen);
+    let resolved = resolve_bridges(
+        &detail.bridges,
+        detail,
+        rules,
+        watch.dive.depth.max(1),
+        &mut seen,
+    );
     let bridges: Vec<BridgeView> = resolved.into_iter().map(|(_, v)| v).collect();
 
     let mut all_bridges: Vec<&BridgeView> = Vec::new();
@@ -701,13 +718,17 @@ pub fn evaluate_pipeline(
     // A live bridge whose child has not been read cannot have contributed a
     // marker yet: its child does not exist yet, or fetching it failed. When the
     // dive rules would walk into it, a marker may well be in there, and a
-    // success elsewhere is not "deployed" until it has been looked at. A bridge
+    // success elsewhere is not "deployed" until it has been looked at. That goes
+    // for a trigger job that has ended while its child runs as well: without
+    // `strategy: depend` it ends the moment the child exists. A bridge
     // the rules never walk into is left out, because nothing it holds could
     // ever be read, and waiting on it would hold every deploy back for a lane
     // the user said not to look at.
     let unread_live_carrier = all_bridges
         .iter()
-        .find(|b| b.verdict == "running" && !b.dived && rules.may_carry_markers(&b.name))
+        .find(|b| {
+            b.verdict == "running" && !b.dived && b.within_reach && rules.may_carry_markers(&b.name)
+        })
         .map(|b| b.name.as_str());
     let outcome = deploy::outcome(&scopes, rules, any_dead_bridge, unread_live_carrier);
 
