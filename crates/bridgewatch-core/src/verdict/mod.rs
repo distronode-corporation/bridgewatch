@@ -923,7 +923,15 @@ pub fn evaluate_pipeline(
     // finished and the pipeline has not, so there is more to come. A GitHub run
     // can be between two jobs there, the next of them not listed yet, and it
     // read green.
-    let anything_live = parent_classified.iter().any(|(c, _)| c.is_live())
+    //
+    // ⛔ Nor is a job that is still `created` in a pipeline that has ended or stands at
+    // a manual job: it waits for that one, and when it is optional, GitLab leaves it
+    // like that for good. Counted as running, such a pipeline never ended, and a
+    // `wait` for it neither.
+    let left = |job: &Job| deploy::is_left(job, own.is_live());
+    let anything_live = parent_classified
+        .iter()
+        .any(|(c, j)| c.is_live() && !left(j))
         || all_bridges.iter().any(|b| b.live)
         || (own.is_live() && !awaiting_gate && !explained);
 

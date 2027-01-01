@@ -1091,6 +1091,62 @@ show = { settled = 1 }
         assert_eq!(ended.code(), crate::exit::FAILED);
     }
 
+    /// ⛔ A pipeline has ended and one of its jobs is still `created`: it needs an optional
+    /// manual job that nobody pressed, and GitLab leaves it like that for good. It does
+    /// not run any more, and the wait for it had no end. When that job is the deploy,
+    /// there was none.
+    #[tokio::test(start_paused = true)]
+    async fn a_job_that_is_left_created_does_not_keep_a_wait_going() {
+        let job = |id: u64, name: &str, status: &str| {
+            format!(r#"{{"id":{id},"name":"{name}","status":"{status}","allow_failure":true}}"#)
+        };
+        let marker = r#"deploy_markers = ["deploy"]"#;
+        for (own, beside, settings, state, code) in [
+            (
+                "success",
+                "success",
+                "",
+                "succeeded_no_deploy",
+                crate::exit::OK,
+            ),
+            ("success", "manual", "", "parked_gate", crate::exit::PENDING),
+            (
+                "success",
+                "success",
+                marker,
+                "canceled",
+                crate::exit::PENDING,
+            ),
+            (
+                "success",
+                "manual",
+                marker,
+                "parked_gate",
+                crate::exit::PENDING,
+            ),
+            // It stands at a manual job that is not optional.
+            ("manual", "manual", "", "parked_gate", crate::exit::PENDING),
+            (
+                "manual",
+                "manual",
+                marker,
+                "parked_gate",
+                crate::exit::PENDING,
+            ),
+        ] {
+            let script = Arc::new(ScriptTransport::new());
+            always(&script, TICK, 200, &list(&[pipeline(10, A, own)]));
+            let jobs = [job(1, "approve", beside), job(2, "deploy", "created")];
+            always(&script, "pipelines/10/jobs", 200, &list(&jobs));
+            always(&script, "pipelines/10/bridges", 200, "[]");
+            let ended = wait(&mut poller_with(&script, settings), &plan()).await;
+            let case = format!("{own}, approve {beside}, {settings:?}");
+            let row = verdict_of(&ended).unwrap_or_else(|| panic!("{case}: {ended:?}"));
+            assert_eq!((row.state.as_str(), row.live), (state, false), "{case}");
+            assert_eq!(ended.code(), code, "{case}");
+        }
+    }
+
     /// A child that never ends keeps its row live, whatever its trigger job says: one
     /// that failed and may, or that was cancelled. So does one that cannot be read,
     /// beside a deploy that is out. The wait ends by its time limit.
