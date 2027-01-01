@@ -121,6 +121,17 @@ fn live(status: &str) -> bool {
     matches!(status, "created" | "pending" | "running" | "scheduled")
 }
 
+/// What GitLab cancels, a job as well as a pipeline: all that has not ended, and since
+/// GitLab 18.2 that is what waits for a person too. `CANCELABLE_STATUSES` in its
+/// `app/models/concerns/ci/has_status.rb` says so. Up to 18.1 `manual` was not among them:
+/// [`a_pipeline_that_still_waits_after_it_was_canceled_is_not_noticed`] is what comes of that.
+///
+/// Since 18.6 a pipeline is asked for its own status (`cancelable?` in `ci/pipeline.rb`), so
+/// one that has passed is refused, also when a job in it waits for an approval nobody gave.
+fn cancelable_since_18_2(status: &str) -> bool {
+    live(status) || status == "manual"
+}
+
 impl Pipe {
     fn new(jobs: Vec<Job>, lanes: Vec<Lane>) -> Self {
         Self {
@@ -502,12 +513,22 @@ impl World {
                 match dice.percent(50) && self.kind == Kind::GitLab {
                     true => format!("{} is deleted", self.pipes.remove(n).id),
                     false => {
+                        // One that has ended is refused, and such a child is passed over
+                        // (`app/services/ci/cancel_pipeline_service.rb`).
+                        let ended = |pipe: &Pipe| !cancelable_since_18_2(pipe.status);
+                        if self.kind == Kind::GitLab && ended(&self.pipes[n]) {
+                            return;
+                        }
                         for path in self.pipes[n].paths() {
                             let pipe = self.pipes[n].at(&path);
+                            if ended(pipe) {
+                                continue;
+                            }
                             let jobs = pipe.jobs.iter_mut().map(|j| &mut j.status);
                             let lanes = pipe.lanes.iter_mut().filter(|l| l.child.is_none());
-                            let waiting = jobs.chain(lanes.map(|l| &mut l.status));
-                            waiting.filter(|s| live(s)).for_each(|s| *s = "canceled");
+                            let open = jobs.chain(lanes.map(|l| &mut l.status));
+                            let open = open.filter(|s| cancelable_since_18_2(s));
+                            open.for_each(|s| *s = "canceled");
                         }
                         format!("{} is canceled", self.pipes[n].id)
                     }
@@ -1040,6 +1061,61 @@ async fn a_child_that_runs_again_under_a_settled_parent_is_not_noticed() {
         first,
         json!(["deployed_with_failure", false, "failed", true])
     );
+}
+
+/// ⚠️ Another one of the "Known limits". A pipeline waits for a person and is canceled, and
+/// GitLab up to 18.1 leaves the job that waits as it is. So the pipeline says `manual`, with
+/// the same time as before, and only the job behind that one is canceled. Nothing says that
+/// there is something to read until the next thing happens in the pipeline.
+#[tokio::test]
+async fn a_pipeline_that_still_waits_after_it_was_canceled_is_not_noticed() {
+    let approve = Job {
+        status: "manual",
+        ..job("approve")
+    };
+    let after = Job {
+        status: "created",
+        needs: Some("approve"),
+        ..job("publish")
+    };
+    let mut world = World::new(Kind::GitLab, &mut Dice(1));
+    world.plan = Pipe::new(vec![job("deploy"), approve, after], vec![]);
+    world.push();
+    world.now = 60;
+    world.rerun(0, &[], 0, "success");
+    world.pipes[0].settle(60);
+    let config = load(Kind::GitLab, "deploy_markers = [\"deploy\", \"publish\"]\n");
+    let server = Server(Arc::new(Mutex::new(world)));
+    let row = |tick: &Tick| {
+        let row = serde_json::to_value(&watch(tick).rows[0]).expect("a row");
+        json!([row["state"], row["live"], row["parent_jobs"][2]["status"]])
+    };
+    let mut running = poller(&config, &server);
+    let seen = row(&running.tick().await);
+    assert_eq!(seen, json!(["deployed", false, "created"]));
+
+    {
+        let mut world = server.world();
+        world.now = 120;
+        world.pipes[0].jobs[2].status = "canceled";
+        world.pipes[0].settle(120);
+        let said = (world.pipes[0].status, world.pipes[0].updated);
+        assert_eq!(said, ("manual", 60));
+    }
+    let seen = row(&running.tick().await);
+    let first = row(&poller(&config, &server).tick().await);
+    assert_eq!(seen, json!(["deployed", false, "created"]));
+    assert_eq!(first, json!(["deployed", false, "canceled"]));
+
+    {
+        let mut world = server.world();
+        world.now = 180;
+        world.rerun(0, &[], 1, "pending");
+        world.pipes[0].settle(180);
+    }
+    let seen = row(&running.tick().await);
+    let first = row(&poller(&config, &server).tick().await);
+    assert_eq!((&seen[2], &seen), (&json!("canceled"), &first));
 }
 
 /// The first of the two with `dive.depth = 2`. The pipeline that still runs is read now,

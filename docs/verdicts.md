@@ -155,5 +155,20 @@ as well as manual jobs.
   for. A deploy in it that is still `created` counts as waiting for the person, also when it
   is the delayed job that it waits for. So `deployed` is said when the first deploy is out,
   and the end of the second one is the end of the pipeline (`finished`).
-- A job that is run again in a child pipeline that had finished is not noticed when its
-  trigger job has no `strategy: depend` and the parent pipeline does not change.
+- What happens to a child pipeline that had finished, or that waits for a person, is not
+  noticed when its trigger job has no `strategy: depend` and the parent pipeline does not
+  change: a job in it is run again, an approval is started, or the child is canceled. The row
+  then keeps the state and the details that it had. Any change of the parent pipeline puts
+  that right, and so does a restart of bridgewatch.
+- When a pipeline that waits for a person is canceled, GitLab can go on calling it `manual`,
+  with the time it had, so nothing says that there is something to read. Its row then keeps
+  its old details: the jobs, the child pipelines and the list of approvals that wait. Any
+  change of the pipeline puts that right, and so does a restart of bridgewatch. These do it:
+  - GitLab up to 18.1. The state of the row is right.
+  - GitLab 18.2 and later with `auto_cancel: on_new_commit: interruptible`, when the job that
+    waits is not interruptible and one behind it is. The state of the row is right here too.
+  - GitLab 18.2 to 18.5, when only a child pipeline is canceled that had passed with an
+    approval left over. Here the state of the row is old as well: it still says that the
+    pipeline waits, where a first look says `canceled`.
+
+  This is read in GitLab's source, and was not tried on a server.
