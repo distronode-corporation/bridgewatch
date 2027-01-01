@@ -50,10 +50,11 @@ verdict:
    listed in `gates`.
 
 What you take out with `ignore` or `warning` does not count there, and it explains the
-status of the pipeline it is in. A pipeline that says that it failed, the one of the row or a
-child, is never green on its own. Something on its own list has to be why, a failed job or
-trigger job, and you have to take out every one that failed. Then the pipeline is green, and
-so is the trigger job that failed with it. A job with `allow_failure` never fails its
+status of the pipeline it is in. The child of a trigger job with `ignore` is not read at
+all: nothing in it counts, a deploy included. A pipeline that says that it failed, the one of
+the row or a child, is never green on its own. Something on its own list has to be why, a
+failed job or trigger job, and you have to take out every one that failed. Then the pipeline
+is green, and so is the trigger job that failed with it. A job with `allow_failure` never fails its
 pipeline, so it is not why. When nothing on the list is, the pipeline is `failed` itself: the
 row names it `pipeline failed` in `failures`, and a child by its trigger job.
 
@@ -116,17 +117,20 @@ The state is the first rule that matches:
 5. **`running`** if a marker is in flight, or there is no marker and something is live. The
    pipeline itself is, when it says so and neither a manual gate nor an ignored job is what it
    waits for: every job on the list may have finished while the next one is not listed yet.
-   A job waiting on a manual gate is not live. A marker still queued after another one
+   A job waiting on a manual gate is not live, and neither is one that is still `created` in
+   a pipeline that has ended or waits for a person: it needs a manual job that nobody
+   started, and GitLab leaves it like that. A marker still queued after another one
    succeeded counts as in flight, and so does a trigger job that `dive` walks into while it
    or its child still runs and the child has not been read yet (it may not exist yet): a
    marker in there has not been seen. When the child cannot be read, the row is `running`
    for as long as GitLab or GitHub says that the child runs, and `unknown` from then on. A
    child that your settings never let bridgewatch read holds no deploy back.
 6. **`canceled`** if the parent was canceled (or skipped, when a watch has nothing
-   newer to show), a child was under a trigger job that is green, or every marker was.
+   newer to show), a child was under a trigger job that is green, or every marker was. A
+   marker that is left `created` with no manual job beside it counts as skipped.
 7. **`parked_gate`** if there is no marker, nothing is live, nothing blocking failed,
    and something is waiting on a manual gate. A marker that is itself a manual job counts
-   as "no marker" here.
+   as "no marker" here, and so does one that is left `created` behind a manual job.
 8. **`succeeded_no_deploy`** if there is no marker, nothing is live and nothing blocking
    failed.
 

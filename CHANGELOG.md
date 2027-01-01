@@ -19,6 +19,16 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   uses for notifications and saved tokens (RUSTSEC-2026-0724). `zbus` is now 5.19.1, which ignores
   such fields.
 
+### Breaking
+
+- **`bridgewatch-core`'s Rust API**, for anyone building on the library (it is not published to
+  crates.io): `ClientError` gains `Incomplete`, `DetailSource` gains `Partial` and `Stale`, `Tick`
+  gains `row_errors`, `PipelineView` gains `incomplete` and `unknown_statuses`, and
+  `DownstreamPipeline` gains `updated_at`. `verdict::bridge::verdict` also takes the trigger jobs of
+  the child, `NotifyLedger::is_failing` takes the watch's `notify::screen_key`, and
+  `client::github::next_link` is no longer public. The app and the command line are unaffected, and
+  the JSON the CLI prints only gains keys.
+
 ### Changed
 
 - **A pipeline that could not be read whole is never shown as passed or deployed.** When the jobs
@@ -61,7 +71,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   comes then, once. The row is still live: it keeps being checked, and `wait` waits for its end.
   Only a row whose deploy marker is still on its way stays `running` until that one ends. A failed
   job that is run again does not count while the new attempt runs or after it passed, and
-  when it passed you are told "fixed again", also when its pipeline had not ended in between.
+  when it passed you are told "fixed again", also when its pipeline had not ended in between or
+  its deploy was still on its way.
 - **A row is green when only jobs that you ignore or tolerate have failed.** A trigger job that
   waits for its child pipeline fails with it, and so does a GitHub run with its job. That kept the
   row `failed` even when `"ignore"` or `"warning"` took out every job that had failed there. Now it
@@ -84,6 +95,13 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **`wait` ends when there is nothing left to wait for.** With exit 4 when the pipeline it saw is
   deleted and no other one appears for as long as `--no-pipeline-grace`, and when a pipeline has
   ended and its jobs can no longer be read. Before, it could go on without end.
+- **A job that is left `created` does not run.** GitLab leaves a job like that when it needs a
+  manual job that nobody started. In a pipeline that has ended, or that waits for a person, it kept
+  the row `running` and `wait` went on without end. Now the row is what the rest of the pipeline
+  says. When that job is the deploy, the row is `parked_gate` if there is a manual job beside it and
+  `canceled` if not, and `wait` ends with 3 for both.
+- **The child pipeline of a trigger job you `"ignore"` is not read any more.** Nothing in it counted
+  before either. One that your token cannot read no longer puts an error on the watch.
 - **A pipeline that still runs is `running`** when every job on its list has finished, as a GitHub
   run can be before its next job is listed. Before, it could be green for that moment, and `wait`
   could end with 0.
@@ -100,6 +118,9 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ### Fixed
 
+- A child pipeline or a GitHub run that is run again and ends with the same status before the next
+  poll is read again. Before, the jobs of the attempt before could stay, with `group = "commit"` and
+  under a trigger job with `strategy: depend`, until something else changed.
 - On macOS and Linux, a new `config.toml`, and the files bridgewatch keeps about notifications and
   past deploys, can be read only by you (mode 0600). A file that exists keeps its mode. On Windows
   a new file has the permissions of its folder, as before.

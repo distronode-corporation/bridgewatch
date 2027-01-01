@@ -10,15 +10,16 @@ Notifications are for news, so bridgewatch says each thing once:
 - **"Fixed again"** (`notify.recovered`, on by default): when a watch whose newest
   settled pipeline failed gets a newer one that passes, that push says "deployed, fixed
   again" (or "succeeded_no_deploy, fixed again") instead of its usual deploy or finish
-  notification. So does a pipeline that showed a failure while it still ran, when the failed
-  job is run again and passes. On a failing watch, a deploy is announced when its pipeline
-  finishes: as "fixed again" if it passed, or as "deployed" with a "blocking failure" if it
-  didn't. A deploy beside a failure that its own pipeline shows is announced at once.
+  notification. So does a pipeline that showed a failure while it still ran, or while its
+  deploy was still on its way, when the failed job is run again and passes. On a failing
+  watch, a deploy is announced when its pipeline finishes: as "fixed again" if it passed, or
+  as "deployed" with a "blocking failure" if it didn't. A deploy beside a failure that its own pipeline shows is announced at once.
   Cancelled and parked pipelines neither break nor fix a watch. A green pipeline that is
   older than the failed one never counts as the fix: not while a newer one is still running
   (a new push, or the failed one being retried), and not after the failed one was deleted.
-  A failure that settles while a newer pipeline runs still counts. When a newer one has
-  ended and cannot be read, nothing counts until it is.
+  A failure that settles while a newer pipeline runs still counts, and one of a pipeline
+  that is older than the one that passed last does not: it is reported, but the watch is not
+  failing for it. When a newer one has ended and cannot be read, nothing counts until it is.
 - **A burst becomes one.** More than 3 notifications from one poll (a laptop waking up, a
   push fanning out across watches) are shown as one, "bridgewatch: 5 updates", quoting
   the first three. The CLI's `watch` still prints every one.
