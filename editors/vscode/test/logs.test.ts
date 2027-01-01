@@ -15,7 +15,7 @@ const URL1 = "https://gitlab.example/p/-/jobs/1";
 const tail = (lines: string[], truncated = false, extra: Partial<LogTail> = {}): LogTail => ({ lines, truncated, sections: [], omitted: 0, styles: null, ...extra });
 
 /** What a log is read with: this config, and the account when a test names one. */
-const by = (setting: string, account: string | null = null): LogSource => ({ setting, account });
+const by = (setting: string, account: string | null = null): LogSource => ({ setting, account, origins: null });
 
 /** A LogDocuments with a job that is live while `state.live` says so, and reads a test answers by hand. */
 function rig(seconds = 5) {

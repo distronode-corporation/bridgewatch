@@ -39,8 +39,11 @@ export function followSeconds(value: unknown): number {
 
 export type LogRead = { ok: true; tail: LogTail } | { ok: false; message: string };
 
-/** What a log is read with: `bridgewatch.configPath` as it was, and the watch's account (null: the CLI finds it by the host). */
-export type LogSource = { setting: string; account: string | null };
+/**
+ * What a log is read with: `bridgewatch.configPath` as it was, and the watch's account (null:
+ * the CLI finds it by the host); and the origins its job's page is opened on (null: any).
+ */
+export type LogSource = { setting: string; account: string | null; origins: string[] | null };
 
 function sameSource(a: LogSource, b: LogSource): boolean {
   return a.setting === b.setting && a.account === b.account;
@@ -54,8 +57,8 @@ export type LogDeps = {
    * longer lists it (its pipeline scrolled off the watch's rows), so nobody knows.
    */
   live(url: string): boolean | null;
-  /** Open the job's page in the browser, when it is on a configured account's host. */
-  browse(url: string): Promise<void>;
+  /** Open the job's page in the browser, when it is on one of `origins`. */
+  browse(url: string, origins: string[] | null): Promise<void>;
   /** `bridgewatch.followLogSeconds`, through {@link followSeconds}. */
   seconds(): number;
   timers: Timers;
@@ -319,7 +322,7 @@ export class LogDocuments implements vscode.TextDocumentContentProvider, vscode.
 
   async openInBrowser(uri?: vscode.Uri): Promise<void> {
     const e = this.byUri(uri);
-    if (e !== undefined) await this.deps.browse(e.url);
+    if (e !== undefined) await this.deps.browse(e.url, e.source.origins);
   }
 
   /** Write the text the tab shows to a file the person picks. */

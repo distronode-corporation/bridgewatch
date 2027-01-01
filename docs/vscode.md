@@ -137,8 +137,8 @@ log, with the config of the run that reported the job and the watch's account.
 ![A running pipeline opened with Expand All: each stage and job with its icon and time, the running test:unit job's log followed in an editor tab, and the time left to the usual deploy in the status bar](images/vscode-running.png)
 
 **Open Log** and **Open in Browser** are also in the context menu of the rows they apply
-to. A page is opened only on the host of a configured account, as in the app; a link
-anywhere else is refused with a message.
+to. A page is opened only on the host of its watch's account, also from a notification, a
+log or the answer of **Wait for This Commit**; a link anywhere else is refused with a message.
 
 ### GitHub steps
 

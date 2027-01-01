@@ -23,6 +23,7 @@ use bridgewatch_core::poll::{CommitLookup, Poller, Tick};
 use bridgewatch_core::verdict::{IconState, PipelineView, Snapshot};
 use clap::Args;
 
+use super::render::{Origins, origins};
 use super::{ConfigArgs, Failure, Outcome, build_poller, exit, load, start_logging};
 
 #[derive(Debug, Args)]
@@ -242,6 +243,8 @@ fn report(
         // status that is not known.
         "reason": reason,
         "pipeline": row,
+        // As in a line of `watch --json`, for the links of `pipeline`.
+        "origins": plan.origins,
     });
     // Only on a watch that has one, as in a snapshot.
     if let Some(name) = &plan.name {
@@ -274,6 +277,8 @@ struct Plan {
     name: Option<String>,
     /// The watch's account, named in a refusal.
     account: String,
+    /// Where each account's links may be opened, for the JSON.
+    origins: Origins,
     sha: String,
     timeout: Option<Duration>,
     grace: Duration,
@@ -374,6 +379,7 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
         watch,
         name,
         account,
+        origins: origins(&config),
         sha,
         timeout: args.timeout,
         grace: args.no_pipeline_grace,
@@ -673,6 +679,10 @@ show = { settled = 1 }
             watch: "main-push".into(),
             name: None,
             account: "gitlab".into(),
+            origins: Origins::from([(
+                "gitlab".to_string(),
+                ["https://gitlab.com".to_string()].into(),
+            )]),
             sha: A.into(),
             // An hour, so a wait that never answers fails as `TimedOut`
             // rather than hanging the test run.
@@ -702,6 +712,10 @@ show = { settled = 1 }
             (&"main-push".into(), &"Website".into())
         );
         assert_eq!(report["account"], named.account.as_str());
+        assert_eq!(
+            report["origins"],
+            serde_json::json!({ "gitlab": ["https://gitlab.com"] })
+        );
         assert_eq!(json(&plan()).get("name"), None);
     }
 

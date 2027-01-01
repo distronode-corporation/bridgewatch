@@ -4,7 +4,7 @@
 
 //! Human-readable rendering of a [`Snapshot`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bridgewatch_core::client::log::printable_line;
 use bridgewatch_core::config::Config;
@@ -218,25 +218,35 @@ pub fn fingerprint(s: &Snapshot) -> String {
     parts.join("|")
 }
 
-/// One line of `watch --json`: the snapshot, and the origins its links may be
-/// opened on, which only the configuration knows. The links come from the
-/// provider's API, and the reader opens them in a browser.
+/// The origins each account's links may be opened on, by the account's name.
+pub type Origins = BTreeMap<String, BTreeSet<String>>;
+
+/// One line of `watch --json`: the snapshot, and the [`Origins`] of the
+/// configuration, which the links of a snapshot do not say. The links come from
+/// the provider's API, and the reader opens them in a browser.
 #[derive(serde::Serialize)]
 pub struct WatchLine<'a> {
     #[serde(flatten)]
     pub snapshot: &'a Snapshot,
-    pub origins: &'a [String],
+    pub origins: &'a Origins,
 }
 
-/// Every configured account's link origins, each once.
-pub fn origins(config: &Config) -> Vec<String> {
-    let all: BTreeSet<String> = config
+/// Every configured account's link origins.
+///
+/// ⛔ By account, and never as one list: a link belongs to the account that sent
+/// it, and the page of another account's host is not that account's to name.
+pub fn origins(config: &Config) -> Origins {
+    let of = |account| {
+        link_origins(account)
+            .iter()
+            .filter_map(|o| origin_of(o))
+            .collect()
+    };
+    config
         .accounts
-        .values()
-        .flat_map(link_origins)
-        .filter_map(|o| origin_of(&o))
-        .collect();
-    all.into_iter().collect()
+        .iter()
+        .map(|(name, account)| (name.clone(), of(account)))
+        .collect()
 }
 
 /// The keys of a snapshot that move although nothing happened: when it was
@@ -368,26 +378,26 @@ mod tests {
     }
 
     /// A github account's pages are on the web host, not the API host its
-    /// `base_url` names, and two accounts on one host are one origin.
+    /// `base_url` names, and no account has another one's host.
     #[test]
-    fn the_origins_are_every_accounts_once() {
+    fn the_origins_are_each_accounts_own() {
         let config = bridgewatch_core::config::parse_str(
             "[accounts.a]\nbase_url = \"https://GitLab.com:443/\"\n\
-             [accounts.b]\nbase_url = \"https://gitlab.com\"\n\
-             [accounts.c]\nbase_url = \"http://git.lan:8080/gitlab\"\n\
-             [accounts.d]\nprovider = \"github\"\n",
+             [accounts.b]\nbase_url = \"http://git.lan:8080/gitlab\"\n\
+             [accounts.c]\nprovider = \"github\"\n\
+             [accounts.d]\nprovider = \"github\"\nbase_url = \"https://ghe.example\"\n",
             std::path::Path::new("x.toml"),
         )
         .expect("it parses")
         .config;
         assert_eq!(
-            origins(&config),
-            [
-                "http://git.lan:8080",
-                "https://api.github.com",
-                "https://github.com",
-                "https://gitlab.com"
-            ]
+            serde_json::to_value(origins(&config)).expect("JSON"),
+            serde_json::json!({
+                "a": ["https://gitlab.com"],
+                "b": ["http://git.lan:8080"],
+                "c": ["https://api.github.com", "https://github.com"],
+                "d": ["https://ghe.example"],
+            })
         );
     }
 

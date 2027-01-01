@@ -51,6 +51,7 @@ import {
   firstFailure,
   logTail,
   newestRow,
+  originsOf,
   primaryWatches,
   waitCandidates,
   watchLabel,
@@ -204,12 +205,11 @@ export function isWebUrl(url: string): boolean {
 }
 
 /**
- * Whether a link is on one of the configured accounts' origins (scheme, host and port, as
- * the app checks its links). The links come from the provider's API, so a page elsewhere is
- * somebody else's choice. One carrying credentials is on none; null origins, from an older
- * CLI, allow every host.
+ * Whether a link is on one of these origins (scheme, host and port), its account's own: see
+ * {@link originsOf}. The links come from the provider's API, so a page elsewhere is somebody
+ * else's choice. One carrying credentials is on none; null origins allow every host.
  */
-export function onConfiguredHost(url: URL, origins: string[] | null): boolean {
+export function onOrigins(url: URL, origins: string[] | null): boolean {
   if (origins === null) return true;
   return url.username === "" && url.password === "" && origins.some((o) => URL.canParse(o) && new URL(o).origin === url.origin);
 }
@@ -352,7 +352,7 @@ class Controller {
         const j = this.snapshot === null ? undefined : findJob(this.snapshot, url);
         return j === undefined ? null : j.class === "live";
       },
-      browse: (url) => this.openInBrowser(url),
+      browse: (url, origins) => this.openInBrowser(url, origins),
       seconds: () => followSeconds(vscode.workspace.getConfiguration("bridgewatch").get<unknown>("followLogSeconds", 5)),
       timers: this.timers,
     });
@@ -390,13 +390,13 @@ class Controller {
       vscode.commands.registerCommand("bridgewatch.restart", () => this.restart()),
       vscode.commands.registerCommand("bridgewatch.expandAll", () => this.provider.expandAll(tree)),
       vscode.commands.registerCommand("bridgewatch.showOutput", () => this.output.show()),
-      vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null)),
+      vscode.commands.registerCommand("bridgewatch.openInBrowser", (node?: Node) => this.openInBrowser(node?.url ?? null, originsOf(this.snapshot, node?.account ?? null))),
       vscode.commands.registerCommand("bridgewatch.openLog", (node?: Node) => {
         // A job that never started has no log: say so rather than ask the provider.
         if (node?.job?.ran === false) return vscode.window.showInformationMessage(`${node.job.name} has not run, so it has no log yet.`);
         // A GitHub step opens its job's log, at the step's section when the log has one.
-        if (node?.step !== undefined) return this.openLog(node.jobUrl, node.step.job, { setting: this.snapshotSetting, account: node.account }, node.step.name);
-        return this.openLog(node?.jobUrl ?? null, node?.label ?? null, { setting: this.snapshotSetting, account: node?.account ?? null });
+        if (node?.step !== undefined) return this.openLog(node.jobUrl, node.step.job, this.source(node.account), node.step.name);
+        return this.openLog(node?.jobUrl ?? null, node?.label ?? null, this.source(node?.account ?? null));
       }),
       vscode.commands.registerCommand("bridgewatch.waitForHead", () => this.waitForHead()),
       vscode.commands.registerCommand("bridgewatch.pipelineActions", () => this.pipelineActions()),
@@ -736,7 +736,7 @@ class Controller {
     const pick = await vscode.window.showQuickPick(items, { placeHolder: w === undefined ? "Bridgewatch" : `${watchLabel(w)}: ${LOOKS[w.icon_state ?? row?.state ?? "unknown"].words}` });
     // Each item is offered only when what it needs is there: a failure for the log and the
     // retry, a row with a page for the browser.
-    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode, { setting, account: w?.account ?? null });
+    if (pick !== undefined) await this.runPipelineAction(pick, failed as FailedJob, row as PipelineView, node, rowNode, { setting, account: w?.account ?? null, origins: originsOf(s, w?.account ?? null) });
   }
 
   private runPipelineAction(pick: PipelineAction, failed: FailedJob, row: PipelineView, node: Node | undefined, rowNode: Node | undefined, source: LogSource): Promise<unknown> {
@@ -750,7 +750,7 @@ class Controller {
       case "retryFailed":
         return this.pipelineWrite("retry", rowNode);
       case "open":
-        return this.openInBrowser(row.web_url);
+        return this.openInBrowser(row.web_url, source.origins);
       case "wait":
         return this.waitForHead();
       case "show":
@@ -924,7 +924,8 @@ class Controller {
     // What is news is the CLI's decision; "failures" shows only the failures of it.
     if (mode === "failures") return;
     const page = n.url;
-    const browser: [string, () => unknown][] = page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)]];
+    const { origins } = this.noticeSource(n, context);
+    const browser: [string, () => unknown][] = page === null ? [] : [["Open in Browser", () => this.openInBrowser(page, origins)]];
     if (n.kind === "gate_opened") {
       return offer(vscode.window.showWarningMessage, notifyText(n), [...browser, ["Show Watches", () => vscode.commands.executeCommand("bridgewatch.showWatches")]]);
     }
@@ -933,22 +934,35 @@ class Controller {
 
   private async showFailure(n: Notification, context: Snapshot | null): Promise<void> {
     const f = failureText(n, context);
-    // The run that printed this is still the current one, or the one just stopped: the
-    // next takes its setting only after this one has closed.
-    const source = { setting: this.watchSetting, account: context?.watches.find((w) => w.id === n.watch)?.account ?? null };
+    const source = this.noticeSource(n, context);
     const page = n.url;
     const log = f.jobUrl;
     return offer(vscode.window.showErrorMessage, f.text, [
       ...(log === null ? [] : [["Open Log", () => this.openLog(log, f.jobName, source)] as [string, () => unknown]]),
-      ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
+      ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page, source.origins)] as [string, () => unknown]]),
     ]);
   }
 
-  async openInBrowser(url: string | null): Promise<void> {
+  /** What a job of the snapshot on show is read with, and where its account's pages are. */
+  private source(account: string | null): LogSource {
+    return { setting: this.snapshotSetting, account, origins: originsOf(this.snapshot, account) };
+  }
+
+  /**
+   * The same for a notification, by its watch. The run that printed it is still the current
+   * one, or the one just stopped: the next takes its setting only after this one has closed.
+   */
+  private noticeSource(n: Notification, context: Snapshot | null): LogSource {
+    const account = context?.watches.find((w) => w.id === n.watch)?.account ?? null;
+    return { setting: this.watchSetting, account, origins: originsOf(context, account) };
+  }
+
+  /** Open a page, when it is on one of `origins`: the account's whose API sent the link. */
+  async openInBrowser(url: string | null, origins: string[] | null): Promise<void> {
     if (url === null || !isWebUrl(url) || !URL.canParse(url)) return;
     const page = new URL(url);
-    if (!onConfiguredHost(page, this.snapshot?.origins ?? null)) {
-      void vscode.window.showWarningMessage(`Bridgewatch: not opened: ${page.host} is not the host of any configured account.`);
+    if (!onOrigins(page, origins)) {
+      void vscode.window.showWarningMessage(`Bridgewatch: not opened: ${page.host} is not the host of its watch's account.`);
       return;
     }
     await vscode.env.openExternal(vscode.Uri.parse(url));
@@ -1130,10 +1144,12 @@ class Controller {
     const first = r.pipeline === null ? undefined : firstFailure(r.pipeline);
     const log = first === undefined ? null : first.job.web_url;
     const page = r.pipeline === null ? null : r.pipeline.web_url;
+    // Its own, not the snapshot's: a wait can end before there is one.
+    const source = { setting, account: r.account, origins: originsOf(r, r.account) };
     const show = severity === "error" ? vscode.window.showErrorMessage : severity === "warning" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
     return offer(show, `Bridgewatch: ${text}`, [
-      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name, { setting, account: r.account })] as [string, () => unknown]]),
-      ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page)] as [string, () => unknown]]),
+      ...(log === null ? [] : [["Open Log", () => this.openLog(log, (first as FailedJob).job.name, source)] as [string, () => unknown]]),
+      ...(page === null ? [] : [["Open in Browser", () => this.openInBrowser(page, source.origins)] as [string, () => unknown]]),
     ]);
   }
 }

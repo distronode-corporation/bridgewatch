@@ -142,8 +142,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **Retrying a GitLab pipeline** says that its canceled jobs run again too (#237).
 - `cancel` and `retry --failed` refuse a GitHub run's `/attempts/<n>` page, and `cancel` a
   job from an earlier attempt: GitHub would act on the attempt running now (#237).
-- **VS Code** opens a link only on the host of a configured account, as the app does. The
-  JSON of `watch` gains `origins` for it (#237).
+- **VS Code** opens a link only on the host of its watch's account. The JSON of `watch` and
+  `wait` gains `origins` for it, by account (#237).
 
 ## [2.4.0] - 2026-12-28
 

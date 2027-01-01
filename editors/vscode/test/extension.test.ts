@@ -1403,8 +1403,8 @@ describe("Open Log and Open in Browser", () => {
   });
 
   it("opens only web pages", async () => {
-    await start({ watch: { hang: true } });
-    await until(() => rig.calls().length === 1, 5000, "the watch");
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`], hang: true } });
+    await until(() => roots().length === 1, 5000, "the view");
     const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
     await open(node({ url: "https://gitlab.example/p" }));
     await open(node({ url: "file:///etc/passwd" }));
@@ -1417,21 +1417,53 @@ describe("Open Log and Open in Browser", () => {
     expect(rig.calls()).toEqual([["watch", "--json"]]);
   });
 
-  it("opens a link only on a configured account's own origin, from a row, a notification or a log", async () => {
-    const s = { ...failedSnapshot(), origins: ["https://gitlab.example", "not an origin", "http://git.lan:8080"] };
-    await start({ watch: { stdout: [`${JSON.stringify(s)}\n`], hang: true }, log: { stdout: ['{"lines": [], "truncated": false}'] } });
-    await until(() => roots().length === 1, 5000, "the view");
+  /** Two accounts: `work`, whose watch failed, and `lan`, whose watch has nothing to show. */
+  const ORIGINS = { work: ["https://gitlab.example"], lan: ["not an origin", "http://git.lan:8080"] };
+  const twoAccounts = (): Record<string, unknown> => {
+    const s = failedSnapshot([{ id: "lan-push", role: "primary", account: "lan", icon_state: null, rows: [], error: null }]);
+    (s.watches as Record<string, unknown>[])[0].account = "work";
+    return { ...s, origins: ORIGINS };
+  };
+  const refused = (...hosts: string[]) => hosts.map((h) => `Bridgewatch: not opened: ${h} is not the host of its watch's account.`);
+
+  it("opens a row's link only on the origin of its own watch's account", async () => {
+    await start({ watch: { stdout: [`${JSON.stringify(twoAccounts())}\n`], hang: true }, log: { stdout: ['{"lines": [], "truncated": false}'] } });
+    await until(() => roots().length === 2, 5000, "the view");
     const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
-    await open(node({ url: "https://gitlab.example/p/-/pipelines/42" }));
-    await open(node({ url: "http://git.lan:8080/p" }));
+    await open(node({ url: "https://gitlab.example/p/-/pipelines/42", account: "work" }));
+    await open(node({ url: "http://git.lan:8080/p", account: "lan" }));
     expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/42", "http://git.lan:8080/p"]);
-    for (const url of ["https://example.net/p", "https://gitlab.example.example.net/p", "http://gitlab.example/p", "https://gitlab.example:8443/p", "https://me@gitlab.example/p", "https://:x@gitlab.example/p", "https://"]) await open(node({ url }));
-    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "https://example.net/p/-/jobs/1" }));
+    for (const url of ["https://example.net/p", "https://gitlab.example.example.net/p", "http://gitlab.example/p", "https://gitlab.example:8443/p", "https://me@gitlab.example/p", "https://:x@gitlab.example/p", "https://"]) await open(node({ url, account: "work" }));
+    // The other account's host is as foreign as any, and an account nobody named has none.
+    await open(node({ url: "https://gitlab.example/p", account: "lan" }));
+    await open(node({ url: "http://git.lan:8080/p", account: "work" }));
+    for (const account of ["constructor", null]) await open(node({ url: "https://gitlab.example/p", account }));
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "http://git.lan:8080/p/-/jobs/1", account: "work" }));
     await fake.state.commands.get("bridgewatch.openLogInBrowser")!(fake.state.shown[0].uri);
     expect(fake.state.opened).toHaveLength(2);
     expect(fake.state.messages.map((m) => m.text)).toEqual(
-      ["example.net", "gitlab.example.example.net", "gitlab.example", "gitlab.example:8443", "gitlab.example", "gitlab.example", "example.net"].map((h) => `Bridgewatch: not opened: ${h} is not the host of any configured account.`),
+      refused("example.net", "gitlab.example.example.net", "gitlab.example", "gitlab.example:8443", "gitlab.example", "gitlab.example", "gitlab.example", "git.lan:8080", "gitlab.example", "gitlab.example", "git.lan:8080"),
     );
+  });
+
+  it("holds a notification's link, and a failure's, to the account of the watch it names", async () => {
+    fake.state.config.set("bridgewatch.notifications", "all");
+    fake.state.answers.push(...Array<string>(4).fill("Open in Browser"));
+    const url = "https://gitlab.example/p/-/pipelines/42";
+    const notes = [{}, { watch: "lan-push" }, { kind: "deployed" }, { kind: "deployed", watch: "lan-push" }].map((over) => `${notifyLine({ ...over, url })}\n`);
+    await start({ watch: { stdout: [`${JSON.stringify(twoAccounts())}\n`, ...notes], hang: true } });
+    await until(() => fake.state.messages.length === 6, 5000, "the messages");
+    expect(fake.state.opened).toEqual([url, url]);
+    expect(fake.state.messages.map((m) => m.text).filter((m) => m.includes("not opened"))).toEqual(refused("gitlab.example", "gitlab.example"));
+  });
+
+  it("opens nothing a run sent before its first snapshot", async () => {
+    fake.state.answers.push("Open in Browser");
+    await start({ watch: { stdout: [`${notifyLine()}\n`], hang: true } });
+    await messagesAtLeast(2);
+    await fake.state.commands.get("bridgewatch.openInBrowser")!(node({ url: "https://gitlab.example/p" }));
+    expect(fake.state.opened).toEqual([]);
+    expect(fake.state.messages.slice(1).map((m) => m.text)).toEqual(refused("gitlab.example", "gitlab.example"));
   });
 
   it("says when the log is empty, and names a job with no label", async () => {
@@ -1641,6 +1673,26 @@ describe("Wait for This Commit", () => {
     expect(p).toMatchObject({ title: "Bridgewatch: waiting for ca41ab2", cancellable: true, reports: ["main-push ca41ab2 #9: running (deploy: in_progress)"] });
     expect(fake.state.messages[0]).toEqual({ severity: "info", text: "Bridgewatch: ca41ab2 on main-push: deployed", actions: ["Open in Browser"] });
     expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/10"]);
+  });
+
+  it("holds the links of its answer to the account it names, with no snapshot yet", async () => {
+    const origins = { work: ["https://gitlab.example"], lan: ["http://git.lan:8080"] };
+    const failed = (failedSnapshot().watches as Record<string, unknown>[])[0].rows as Record<string, unknown>[];
+    const answer = (account: string) => ({ stdout: [waitJson({ state: "failed", exit: 1, pipeline: failed[0], account, origins })], exit: 1 });
+    fake.state.answers.push("Open in Browser");
+    await waitFor({ wait: { runs: [answer("work"), answer("lan"), answer("lan")] }, log: { stdout: ['{"lines": ["boom"], "truncated": false}'] } });
+    const page = "https://gitlab.example/p/-/pipelines/10";
+    expect(fake.state.opened).toEqual([page]);
+
+    fake.state.answers.push("Open in Browser");
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+    // A log opened from the answer keeps its account too.
+    fake.state.answers.push("Open Log");
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+    await fake.state.commands.get("bridgewatch.openLogInBrowser")!(fake.state.shown[0].uri);
+    expect(fake.state.opened).toEqual([page]);
+    const refused = "Bridgewatch: not opened: gitlab.example is not the host of its watch's account.";
+    expect(fake.state.messages.map((m) => m.text).filter((m) => m.includes("not opened"))).toEqual([refused, refused]);
   });
 
   it("redacts a token split across two reads before it reaches the progress or the output", async () => {
@@ -2079,7 +2131,7 @@ describe("pure helpers", () => {
   });
 
   it("words every kind of wait answer", () => {
-    const base = { watch: "w", name: null, account: null, sha: SHA, exit: 0, timed_out: false, reason: null };
+    const base = { watch: "w", name: null, account: null, sha: SHA, exit: 0, timed_out: false, reason: null, origins: null };
     const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
     expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
     expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");

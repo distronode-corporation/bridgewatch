@@ -133,6 +133,12 @@ fn wait_json_prints_the_final_verdict() {
     assert_eq!(v["timed_out"], false);
     assert_eq!(v["pipeline"]["id"], 2856963900u64);
     assert_eq!(v["pipeline"]["sha"], sha);
+    // Whose links they are, and where that account's pages are.
+    let account = v["account"].as_str().expect("an account");
+    assert_eq!(
+        v["origins"][account],
+        serde_json::json!(["https://gitlab.com"])
+    );
 }
 
 /// A pipeline still in flight is not a verdict, even one that already reads

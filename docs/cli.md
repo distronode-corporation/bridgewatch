@@ -69,9 +69,10 @@ has no `steps` key.
 
 A watch in the JSON names its `account`, for `--account` when two accounts share a host.
 `watch --json` prints a line when anything in the snapshot but its times changed, so its
-reader sees every job and step move. Each of its snapshots also has `origins`, the scheme,
-host and port of the configured accounts' pages (for GitHub the website and the API), so a
-reader that opens links can keep to them.
+reader sees every job and step move. Each of its snapshots also has `origins`, and so has the
+answer of `wait --json`: by the name of each configured account, the scheme, host and port of
+its pages (for GitHub the website and the API). A reader that opens a watch's links can keep to
+the ones of that watch's `account`.
 
 `--config <path>` (or `-c`) is accepted before or after any subcommand. `watch` does not
 write the GUI's notification ledger; it keeps its own, `notify-cli.json`. Several `watch`
@@ -106,7 +107,7 @@ retried on the usual backoff. `--timeout <dur>` (`90s`, `10m`, `1h30m`, or secon
 up with exit 124, the code `timeout(1)` uses. Both durations are at most 365 days; a longer
 one is a usage error (exit 64). stdout carries only the answer: one line, or
 with `--json` one object, `{"watch", "account", "sha", "state", "exit", "timed_out", "reason",
-"pipeline"}`, where `reason` says why there is no verdict or why it is `unknown` (or is `null`) and `pipeline` is
+"pipeline", "origins"}`, where `reason` says why there is no verdict or why it is `unknown` (or is `null`) and `pipeline` is
 the row as `check --json` prints it (or `null`). A watch with a `name` in the config adds
 `"name"`, and the text form says that name instead of the id. Progress goes to stderr, once
 per change. It only reads from GitLab or GitHub, so a token with read scope is enough, it
