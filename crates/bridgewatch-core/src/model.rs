@@ -274,12 +274,11 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// True while the child exists and has not settled, whatever the trigger
-    /// job's own status says. See [`Self::status`] for why the two differ.
-    pub fn child_is_live(&self) -> bool {
-        self.downstream_pipeline
-            .as_ref()
-            .is_some_and(|down| down.status.is_live())
+    /// True while the trigger job is on its way, or its child exists and has not
+    /// settled. See [`Self::status`] for why the two differ.
+    pub fn moves(&self) -> bool {
+        let child = self.downstream_pipeline.as_ref();
+        self.status.is_under_way() || child.is_some_and(|down| down.status.is_live())
     }
 }
 
@@ -355,11 +354,16 @@ impl PipelineDetail {
 
     /// True while any child read here has not settled, at whatever level. The
     /// parent may have: a trigger job without `strategy: depend` does not wait.
+    ///
+    /// ⛔ Nor has one with a job that is under way, whatever it said itself: it was
+    /// asked first, and the job was started before its jobs were read.
     pub fn has_live_child(&self) -> bool {
-        self.bridges
-            .iter()
-            .chain(self.child_bridges.values().flatten())
-            .any(Bridge::child_is_live)
+        let mut bridges = self.bridges.iter();
+        let mut below = self.child_bridges.values().flatten();
+        let mut jobs = self.child_jobs.values().flatten();
+        bridges.any(Bridge::moves)
+            || below.any(Bridge::moves)
+            || jobs.any(|job| job.status.is_under_way())
     }
 }
 

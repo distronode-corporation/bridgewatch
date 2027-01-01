@@ -142,30 +142,128 @@ fn a_job_that_is_left_created_is_not_on_its_way() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-/// A child that waits for a person under a trigger job that runs. The deploy in it waits
-/// too, so it does not hold back one that is out. One that RUNS does: it was started since
-/// the child was listed.
-#[test]
-fn a_deploy_in_a_child_that_waits_holds_another_one_back_only_when_it_runs() {
-    let after = |second: &str| {
-        let detail = json!({
-            "pipeline": {"id": 10, "status": "running"},
-            "jobs": [{"id": 1, "name": "deploy:staging", "status": "success"}],
-            "bridges": [{
-                "id": 4, "name": "trigger:app", "status": "running",
-                "downstream_pipeline": {"id": 20, "status": "manual"},
-            }],
-            "child_jobs": {"20": [
-                {"id": 5, "name": "approve", "status": "manual"},
-                {"id": 6, "name": "deploy:production", "status": second},
-            ]},
-            "child_bridges": {"20": []},
-        });
-        judge(
-            detail,
-            "deploy_markers = [\"deploy:staging\", \"deploy:production\"]",
-        )
+/// Where the second deploy is: on the row's own list, in a child, or in the child of one.
+/// With the status of the trigger job over it, when there is one.
+#[derive(Debug, Clone, Copy)]
+enum Second {
+    Row,
+    Child(&'static str),
+    Grandchild(&'static str),
+}
+
+/// The row of a pipeline that has deployed `staging`. The pipeline that `second` names
+/// said `own`, and after that its lists were read: `approve`, a job or a trigger job, an
+/// unrelated delayed job, and `production` behind them.
+fn staging_is_out(
+    second: Second,
+    own: &str,
+    (approve, a_job): (&str, bool),
+    delayed: Option<&str>,
+    production: &str,
+) -> (String, bool) {
+    let job = |id: u64, name: &str, status: &str| json!({"id": id, "name": name, "status": status});
+    let over = |id: u64, trigger: &str, child: u64, status: &str| {
+        let mut over = job(id, "trigger:app", trigger);
+        over["downstream_pipeline"] = json!({"id": child, "status": status});
+        over
     };
-    assert_eq!(after("created"), ("deployed".into(), false));
-    assert_eq!(after("running"), ("running".into(), true));
+    let staging = job(1, "deploy:staging", "success");
+    let mut jobs = vec![job(6, "deploy:production", production)];
+    let mut triggers = Vec::new();
+    match a_job {
+        true => jobs.push(job(5, "approve", approve)),
+        false => triggers.push(job(5, "approve", approve)),
+    }
+    jobs.extend(delayed.map(|status| job(7, "clean up", status)));
+    let detail = match second {
+        Second::Row => {
+            jobs.push(staging);
+            json!({
+                "pipeline": {"id": 10, "status": own}, "jobs": jobs, "bridges": triggers,
+                "child_jobs": {},
+            })
+        }
+        Second::Child(trigger) => json!({
+            "pipeline": {"id": 10, "status": trigger}, "jobs": [staging],
+            "bridges": [over(4, trigger, 20, own)],
+            "child_jobs": {"20": jobs}, "child_bridges": {"20": triggers},
+        }),
+        Second::Grandchild(trigger) => json!({
+            "pipeline": {"id": 10, "status": trigger}, "jobs": [staging],
+            "bridges": [over(4, trigger, 20, trigger)],
+            "child_jobs": {"20": [], "30": jobs},
+            "child_bridges": {"20": [over(8, trigger, 30, own)], "30": triggers},
+        }),
+    };
+    judge(
+        detail,
+        "deploy_markers = [\"deploy:staging\", \"deploy:production\"]\ndive = { depth = 3 }",
+    )
+}
+
+/// ⛔ A pipeline is asked how it is doing first, and its jobs are read after that. When it
+/// said that it waits for a person, or that it has ended, and `approve` is on its way, then
+/// somebody has started it in between, and `production` follows by itself. So `staging` is
+/// not the end of it. That goes for the row's own list, for a child under a trigger job that
+/// waits for it or does not, and one level further down.
+#[test]
+fn a_deploy_behind_an_approval_that_was_just_started_holds_another_one_back() {
+    let places = [
+        Second::Row,
+        Second::Child("running"),
+        Second::Child("success"),
+        Second::Grandchild("running"),
+        Second::Grandchild("success"),
+    ];
+    let waits = ("deployed".to_string(), false);
+    let runs = ("running".to_string(), true);
+    let mut wrong = Vec::new();
+    for (place, own) in places.iter().flat_map(|p| [(p, "manual"), (p, "success")]) {
+        for a_job in [true, false] {
+            let mut check = |approve: &str, production: &str, expected: &(String, bool)| {
+                let got = staging_is_out(*place, own, (approve, a_job), None, production);
+                if got != *expected {
+                    wrong.push(format!(
+                        "{place:?} says {own}, approve (a job {a_job}) {approve}, \
+                         production {production}: {got:?}, not {expected:?}"
+                    ));
+                }
+            };
+            for approve in ["pending", "waiting_for_resource", "running"] {
+                check(approve, "created", &runs);
+            }
+            // It was started itself, and what it waited for has passed.
+            check("success", "running", &runs);
+            // Nobody has. Under a trigger job that runs, only a child that says that it
+            // waits for a person does so: one that has passed may be about to go on.
+            if own == "manual"
+                || !matches!(
+                    place,
+                    Second::Child("running") | Second::Grandchild("running")
+                )
+            {
+                check("manual", "created", &waits);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A delayed job is no sign that somebody came: GitLab says `manual` of a pipeline with one
+/// beside a manual job. The row is live until its time has come, and `staging` is out. But
+/// when it is `production` that is delayed, that one is on its way.
+#[test]
+fn a_delayed_job_starts_no_deploy_that_waits_for_a_person() {
+    for place in [
+        Second::Row,
+        Second::Child("running"),
+        Second::Child("success"),
+    ] {
+        let after = |production| {
+            let waits = ("manual", true);
+            staging_is_out(place, "manual", waits, Some("scheduled"), production)
+        };
+        assert_eq!(after("created"), ("deployed".into(), true), "{place:?}");
+        assert_eq!(after("scheduled"), ("running".into(), true), "{place:?}");
+    }
 }

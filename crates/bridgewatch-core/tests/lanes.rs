@@ -111,6 +111,7 @@ fn said(letter: char, yet_to_read: bool) -> Said {
         'r' => ("running", "deployed", AMBER, true),
         // Something runs, and something else has a status that is not known.
         'Q' => ("running", "unknown", "unknown", true),
+        'q' => ("running", "unknown", AMBER, true),
         '?' => ("unknown", "unknown", "unknown", false),
         'u' => ("unknown", "unknown", AMBER, false),
         'F' => ("failed", AMBER, AMBER, false),
@@ -179,8 +180,10 @@ const LEFT_CREATED: Jobs = (
     Some(&[("build", "success"), ("extra", "created")]),
     "",
 );
-const LEFT_RUNNING: Jobs = (
-    "one left at running",
+/// In a child that had ended, or waited for a person, when it was asked: somebody has
+/// started this one before the jobs were read, so the child runs.
+const ONE_RUNS: Jobs = (
+    "one runs",
     Some(&[("build", "success"), ("extra", "running")]),
     "",
 );
@@ -236,7 +239,7 @@ const MAY: &[Rule] = &[Rule::Warning, Rule::AllowFailure];
 const NO_RULE: &[Rule] = &[Rule::None];
 
 #[rustfmt::skip] // one status of the child, one line
-const TABLE: [Block; 21] = [
+const TABLE: [Block; 23] = [
     (NO_RULE, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED, LEFT_CREATED], [
         "RRfRRRQ", // live
         "RGFCGW?", // success
@@ -255,7 +258,16 @@ const TABLE: [Block; 21] = [
         "WWFCGW?", // manual
         "Q?F????", // neutral
     ]),
-    (NO_RULE, &[FAILED, FAILED_RUNNING, ONE_OF_TWO], [
+    (NO_RULE, &[FAILED_RUNNING], [
+        "fffffff", // live
+        "fffffff", // success
+        "fffffff", // failed
+        "fffffff", // canceled
+        "fffffff", // skipped
+        "fffffff", // manual
+        "fffffff", // neutral
+    ]),
+    (NO_RULE, &[FAILED, ONE_OF_TWO], [
         "fffffff", // live
         "fFFFFFF", // success
         "fFFFFFF", // failed
@@ -264,14 +276,14 @@ const TABLE: [Block; 21] = [
         "fFFFFFF", // manual
         "fFFFFFF", // neutral
     ]),
-    (NO_RULE, &[LEFT_RUNNING], [
+    (NO_RULE, &[ONE_RUNS], [
         "RRfRRRQ", // live
-        "RGFCGW?", // success
-        "fFFFFFF", // failed
-        "RCFCGW?", // canceled
-        "RCFCGW?", // skipped
-        "RWFCGW?", // manual
-        "Q?F????", // neutral
+        "RRfRRRQ", // success
+        "fffffff", // failed
+        "RRfRRRQ", // canceled
+        "RRfRRRQ", // skipped
+        "RRfRRRQ", // manual
+        "QQfQQQQ", // neutral
     ]),
     (NO_RULE, &[WAITS], [
         "WWFCWW?", // live
@@ -345,7 +357,16 @@ const TABLE: [Block; 21] = [
         "WWWCGW?", // manual
         "Q??????", // neutral
     ]),
-    (MAY, &[FAILED, FAILED_RUNNING, ONE_OF_TWO], [
+    (MAY, &[FAILED_RUNNING], [
+        "ffrffff", // live
+        "ffrffff", // success
+        "ffrffff", // failed
+        "ffrffff", // canceled
+        "ffrffff", // skipped
+        "ffrffff", // manual
+        "ffqffff", // neutral
+    ]),
+    (MAY, &[FAILED, ONE_OF_TWO], [
         "ffrffff", // live
         "fFgFFFF", // success
         "fFgFFFF", // failed
@@ -354,14 +375,14 @@ const TABLE: [Block; 21] = [
         "fFwFFFF", // manual
         "fFuFFFF", // neutral
     ]),
-    (MAY, &[LEFT_RUNNING], [
+    (MAY, &[ONE_RUNS], [
         "RRRRRRQ", // live
-        "RGGCGW?", // success
-        "fFGFFFF", // failed
-        "RCGCGW?", // canceled
-        "RCGCGW?", // skipped
-        "RWWCGW?", // manual
-        "Q??????", // neutral
+        "RRRRRRQ", // success
+        "ffRffff", // failed
+        "RRRRRRQ", // canceled
+        "RRRRRRQ", // skipped
+        "RRRRRRQ", // manual
+        "QQQQQQQ", // neutral
     ]),
     (MAY, &[WAITS], [
         "WWWCWW?", // live
@@ -419,7 +440,7 @@ const TABLE: [Block; 21] = [
     ]),
     (&[Rule::Ignore], &[
         NOT_READ, NEVER_READ, NONE, PASSED, IGNORED, WARNING, FAILED, MAY_FAIL,
-        FAILED_RUNNING, LEFT_CREATED, LEFT_RUNNING, WAITS, WAITS_IGNORED, NEUTRAL_IGNORED,
+        FAILED_RUNNING, LEFT_CREATED, ONE_RUNS, WAITS, WAITS_IGNORED, NEUTRAL_IGNORED,
         STOPPED, STOPPED_IGNORED, NEUTRAL, IGNORED_NEUTRAL, ONE_OF_TWO,
     ], [
         "GGGCGGG", // live

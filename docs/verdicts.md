@@ -40,9 +40,9 @@ verdict:
    trigger job itself. Also while something else in the child still runs: the bridge is red
    then, and keeps being checked until the child settles. A job that is run again does not
    count as failed while the new attempt runs or after it passed.
-2. `running` while the child or the trigger job still goes, even when the parent pipeline
-   finished long before, or `awaiting_gate` when all that is left is a manual job and the
-   jobs that come after it.
+2. `running` while the child, the trigger job or a job in the child still goes, even when the
+   parent pipeline finished long before, or `awaiting_gate` when all that is left is a manual
+   job and the jobs that come after it.
 3. `canceled`, `skipped` or `awaiting_gate` when the trigger job says so.
 4. `unknown` when the trigger job or the child is in a status that is not known.
 5. `awaiting_gate`, `canceled` or `skipped` when the child says so.
@@ -120,7 +120,9 @@ The state is the first rule that matches:
    waits for: every job on the list may have finished while the next one is not listed yet.
    A job waiting on a manual gate is not live, and neither is one that is still `created` in
    a pipeline that has ended or waits for a person: it needs a manual job that nobody
-   started, and GitLab leaves it like that. A marker still queued after another one
+   started, and GitLab leaves it like that. A pipeline is asked for its state before its
+   jobs, though. When a job in it is on its way after all, somebody has started that one in
+   between, and the ones that are `created` may follow. A marker still queued after another one
    succeeded counts as in flight, and so does a trigger job that `dive` walks into while it
    or its child still runs and the child has not been read yet (it may not exist yet): a
    marker in there has not been seen. When the child cannot be read, the row is `running`
@@ -149,5 +151,9 @@ as well as manual jobs.
 - On GitHub, a watch with two deploy markers can read `deployed` while the run is still
   going: when the first one has succeeded and GitHub does not list the job of the second one
   yet. `wait` waits for the end of the run.
+- GitLab calls a pipeline `manual` when it has a delayed job beside a manual one that it waits
+  for. A deploy in it that is still `created` counts as waiting for the person, also when it
+  is the delayed job that it waits for. So `deployed` is said when the first deploy is out,
+  and the end of the second one is the end of the pipeline (`finished`).
 - A job that is run again in a child pipeline that had finished is not noticed when its
   trigger job has no `strategy: depend` and the parent pipeline does not change.

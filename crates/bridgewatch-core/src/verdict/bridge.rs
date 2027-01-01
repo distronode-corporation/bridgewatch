@@ -156,14 +156,53 @@ pub(crate) fn excused(status: &Status, jobs: &[Job], rules: &WatchRules) -> bool
             .any(|j| classify(j, rules).is_blocking_failure())
 }
 
-/// Whether jobs of a child may still start without a person: it runs, or its trigger job
-/// does.
+/// How a pipeline is doing by all that was read of it: the row's own or a child. The one
+/// place that decides it, for the lane, for the row and for the deploy in it.
 ///
-/// ⛔ Not when the child says that it waits for a person. Its trigger job runs all the same
-/// when it has `strategy: depend`, for as long as nobody comes. What the child waits for
-/// counts only when the user did not take it out (`explained`, see [`explained`]).
-pub(super) fn starts_jobs(trigger: &Status, child: &Status, explained: bool) -> bool {
-    child.is_live() || trigger.is_live() && (explained || !child.is_gate())
+/// ⛔ A pipeline says how it is doing before its lists are read, so that word can be old. When
+/// it said that it has ended or waits for a person, and a job or trigger job on its lists is
+/// under way ([`Status::is_under_way`]), somebody has started that one since.
+#[derive(Clone, Copy)]
+pub(super) struct Progress {
+    /// Whether it still moves: it says so, the trigger job over it does, or something in
+    /// it is under way.
+    pub moves: bool,
+    /// Whether a job in it that is still `created` may start without a person.
+    ///
+    /// ⛔ Not when it waits for a person. The trigger job over it runs all the same when it
+    /// has `strategy: depend`, for as long as nobody comes. What it waits for counts only
+    /// when the user did not take it out ([`explained`]).
+    pub starts_jobs: bool,
+}
+
+/// The [`Progress`] of the pipeline that says `own` and holds these lists, empty when they
+/// were not read. `trigger` is the status of the trigger job over it, if there is one.
+pub(super) fn progress(
+    trigger: Option<&Status>,
+    own: &Status,
+    jobs: &[Job],
+    bridges: &[Bridge],
+    rules: &WatchRules,
+) -> Progress {
+    let jobs_on_it = jobs.iter().map(|j| (&j.status, classify(j, rules)));
+    let bridges_on_it = bridges.iter().map(|b| (&b.status, own_class(b, rules)));
+    let under_way: Vec<&Status> = jobs_on_it
+        .chain(bridges_on_it)
+        .filter(|(status, class)| status.is_under_way() && *class != JobClass::Ignored)
+        .map(|(status, _)| status)
+        .collect();
+    // ⛔ A delayed job is no sign that somebody came: GitLab says `manual` of a pipeline that
+    // has one beside a manual job, so that word is not old. A clean-up that is due in a week
+    // would keep a deploy that is out from being said for that week. The price: a deploy that
+    // is `created` behind the delayed job counts as one that waits for the person, until the
+    // delayed one starts.
+    let started = under_way.iter().any(|s| **s != Status::Scheduled);
+    let awaited = trigger.is_some_and(Status::is_live);
+    let waits = own.is_gate() && !explained(own, jobs, bridges, rules);
+    Progress {
+        moves: own.is_live() || awaited || !under_way.is_empty(),
+        starts_jobs: own.is_live() || started || awaited && !waits,
+    }
 }
 
 /// What became of one lane: a trigger job, its child pipeline, and what is in it.
@@ -269,12 +308,8 @@ pub(super) fn lane<'a>(
     }
 
     let unread = child_bridges.is_none() && excused(&child.status, jobs, rules);
-    let child_explained = explained(
-        &child.status,
-        jobs,
-        child_bridges.unwrap_or_default(),
-        rules,
-    );
+    let bridges = child_bridges.unwrap_or_default();
+    let child_explained = explained(&child.status, jobs, bridges, rules);
     let same = bridge.status == child.status && child_explained;
     // ⛔ A trigger job that waits for its child fails because the child did. What
     // the user took out there is then why both did, but only when nothing in the
@@ -293,19 +328,17 @@ pub(super) fn lane<'a>(
         }
     }
 
-    // ⛔ The child PIPELINE's status says whether it still moves, never a job's:
-    // GitLab can leave a job `created` for good in a pipeline that has settled. And
-    // never the trigger job's alone: without `strategy: depend` that is `success`
+    // ⛔ Never by the trigger job alone: without `strategy: depend` that is `success`
     // from the moment the child exists.
-    let moving = bridge.status.is_live() || child.status.is_live();
+    let Progress { moves, starts_jobs } =
+        progress(Some(&bridge.status), &child.status, jobs, bridges, rules);
     let nested_live = nested.iter().any(|(_, v)| v.is_live());
     let waits = !gates.is_empty() || child.status.is_gate() && !child_explained;
-    let starts = starts_jobs(&bridge.status, &child.status, child_explained);
     let any_live = nested_live
         || classified
             .iter()
-            .any(|(c, j)| c.is_live() && !is_left(j, starts));
-    let live = nested_live || moving && (any_live || !waits);
+            .any(|(c, j)| c.is_live() && !is_left(j, starts_jobs));
+    let live = nested_live || moves && (any_live || !waits);
 
     let unknown = match (&bridge.status, &child.status) {
         (Status::Unknown(word), _) if !same => Some(word.as_str()),
@@ -320,7 +353,7 @@ pub(super) fn lane<'a>(
         BridgeVerdict::Failed { jobs: failures }
     } else if live {
         BridgeVerdict::Running
-    } else if moving {
+    } else if moves {
         BridgeVerdict::AwaitingGate { jobs: gates }
     } else if bridge.status.is_not_built() {
         not_built(&bridge.status, own, &bridge.name)

@@ -161,6 +161,42 @@ fn a_settled_pipeline_with_a_live_child_is_refetched_until_the_child_settles() {
     }
 }
 
+/// ⛔ A child is asked how it is doing before its jobs are read. One that had ended by then,
+/// and has a job or trigger job that is on its way, was started in between. Its parent's row
+/// does not say so, so it is asked for again. Not for a job that is only `created`: GitLab
+/// leaves one like that for good.
+#[test]
+fn a_settled_pipeline_with_a_child_in_which_a_job_was_started_is_refetched() {
+    let settled = row(1, "success", Some("t1"));
+    let one = |status: &str| serde_json::json!([{"id": 10, "name": "approve", "status": status}]);
+    for (status, again) in [
+        ("pending", true),
+        ("running", true),
+        ("scheduled", true),
+        ("created", false),
+        ("manual", false),
+        ("success", false),
+    ] {
+        for a_job in [true, false] {
+            let mut detail = PipelineDetail::bare(settled.clone());
+            if a_job {
+                let jobs = serde_json::from_value(one(status)).expect("jobs");
+                detail.child_jobs.insert(2, jobs);
+            } else {
+                let bridges = serde_json::from_value(one(status)).expect("bridges");
+                detail.child_bridges.insert(2, bridges);
+            }
+            let mut cache = PipelineCache::new();
+            cache.insert(&settled, detail);
+            assert_eq!(
+                cache.needs_refresh(&settled),
+                again,
+                "{status}, a job {a_job}"
+            );
+        }
+    }
+}
+
 /// A detail one of whose requests failed is re-fetched even though the pipeline
 /// is settled and has not moved.
 ///

@@ -708,10 +708,11 @@ pub fn evaluate_pipeline(
             || status.is_gate() && !bridge::explained(status, jobs, bridges, rules)
     };
     let parent = &detail.pipeline;
+    let progress = bridge::progress(None, &parent.status, &detail.jobs, &detail.bridges, rules);
     let mut scopes = vec![deploy::JobScope {
         pipeline_id: parent.id,
-        pipeline_live: parent.status.is_live(),
-        starts_jobs: parent.status.is_live(),
+        pipeline_live: progress.moves,
+        starts_jobs: progress.starts_jobs,
         gated: gated(&parent.status, &detail.jobs, &detail.bridges),
         jobs: &detail.jobs,
     }];
@@ -720,11 +721,12 @@ pub fn evaluate_pipeline(
         let jobs = &detail.child_jobs[&child.id];
         let bridges = detail.child_bridges.get(&child.id).map(Vec::as_slice);
         let bridges = bridges.unwrap_or_default();
-        let explained = bridge::explained(&child.status, jobs, bridges, rules);
+        let trigger = Some(&trigger.status);
+        let progress = bridge::progress(trigger, &child.status, jobs, bridges, rules);
         scopes.push(deploy::JobScope {
             pipeline_id: child.id,
-            pipeline_live: child.status.is_live() || trigger.status.is_live(),
-            starts_jobs: bridge::starts_jobs(&trigger.status, &child.status, explained),
+            pipeline_live: progress.moves,
+            starts_jobs: progress.starts_jobs,
             gated: gated(&child.status, jobs, bridges),
             jobs,
         });
@@ -944,7 +946,7 @@ pub fn evaluate_pipeline(
     // a manual job: it waits for that one, and when it is optional, GitLab leaves it
     // like that for good. Counted as running, such a pipeline never ended, and a
     // `wait` for it neither.
-    let left = |job: &Job| deploy::is_left(job, own.is_live());
+    let left = |job: &Job| deploy::is_left(job, progress.starts_jobs);
     let anything_live = parent_classified
         .iter()
         .any(|(c, j)| c.is_live() && !left(j))

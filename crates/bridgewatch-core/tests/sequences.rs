@@ -6,12 +6,15 @@
 //! that somebody thought of. Here a project goes its own way: jobs start, pass, fail and
 //! are run again, pushes arrive, pipelines are cancelled and deleted, requests fail and
 //! bridgewatch is restarted, and any number of these things happen before the next poll.
-//! Two rules have to hold after every one of those polls:
+//! Three rules have to hold after every one of those polls:
 //!
 //! 1. What is on screen does not depend on what was seen before: see
 //!    [`what_is_shown_is_what_a_first_look_would_show`].
 //! 2. "Fixed again" belongs to one failure that was told: see
 //!    [`fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other`].
+//! 3. What happens between two requests of ONE poll makes nothing `deployed` too early, and
+//!    the next poll puts the rest right: see
+//!    [`what_happens_while_a_poll_reads_is_right_one_poll_later`].
 //!
 //! The sequences are made up from [`SEED`], so they are the same on every machine. A test
 //! that fails prints the seed, the number of the sequence and what happened in it.
@@ -31,12 +34,13 @@ use serde_json::{Value, json};
 
 /// What every sequence is made from. Another number is another set of sequences.
 const SEED: u64 = 0x2026_1231;
-/// How many sequences each of the two tests walks for each [`Kind`].
+/// How many sequences each of the three tests walks for each [`Kind`].
 const SEQUENCES: u64 = 80;
 /// How many polls one of them has.
 const POLLS: u64 = 24;
 
 /// SplitMix64: a few lines, and the same numbers everywhere.
+#[derive(Debug)]
 struct Dice(u64);
 
 impl Dice {
@@ -114,7 +118,7 @@ struct Pipe {
 }
 
 fn live(status: &str) -> bool {
-    matches!(status, "created" | "pending" | "running")
+    matches!(status, "created" | "pending" | "running" | "scheduled")
 }
 
 impl Pipe {
@@ -143,11 +147,12 @@ impl Pipe {
         }
         let mut all: Vec<(&str, bool)> = Vec::new();
         for job in &self.jobs {
-            // A job that waits for an optional manual one stays `created` and does not
-            // keep its pipeline from ending.
+            // A job that waits for a manual one or a delayed one stays `created` and does
+            // not keep its pipeline from ending, or from saying that it waits.
+            let waits = |status: &str| matches!(status, "manual" | "scheduled");
             let stranded =
-                job.status == "created" && job.needs.is_some_and(|needs| of[needs] == "manual");
-            if !stranded && job.status != "manual" {
+                job.status == "created" && job.needs.is_some_and(|needs| waits(of[needs]));
+            if !stranded && !waits(job.status) {
                 all.push((job.status, job.may_fail));
             }
         }
@@ -157,6 +162,7 @@ impl Pipe {
                 if lane.waits {
                     lane.status = match child.status {
                         "created" => "pending",
+                        "manual" | "scheduled" => "running",
                         "skipped" => "failed",
                         other => other,
                     };
@@ -164,12 +170,17 @@ impl Pipe {
             }
             all.push((lane.status, lane.may_fail));
         }
+        let waits = |job: &Job| job.status == "manual" && !job.may_fail;
         let some = |wanted: &str| all.iter().any(|(s, _)| *s == wanted);
         let status = if all.iter().any(|(s, _)| live(s)) {
             match all.iter().all(|(s, _)| matches!(*s, "created" | "pending")) {
                 true => "pending",
                 false => "running",
             }
+        } else if self.jobs.iter().any(waits) {
+            "manual"
+        } else if self.jobs.iter().any(|job| job.status == "scheduled") {
+            "scheduled"
         } else if all.iter().any(|(s, may)| *s == "failed" && !may) {
             "failed"
         } else if some("canceled") {
@@ -230,6 +241,11 @@ struct World {
     pipes: Vec<Pipe>,
     /// A request whose URL has this in it is answered with this status.
     refuses: Option<(String, u16)>,
+    /// After this many more answers something happens, and the poll goes on reading: what
+    /// the dice say, and without them a person starts `approve`.
+    meanwhile: Option<(usize, Option<Dice>)>,
+    /// How many requests were sent.
+    asked: usize,
     /// What happened, for the message of a test that fails.
     story: Vec<String>,
 }
@@ -309,7 +325,63 @@ impl World {
             plan,
             pipes: Vec::new(),
             refuses: None,
+            meanwhile: None,
+            asked: 0,
             story: Vec::new(),
+        }
+    }
+
+    /// A project on GitLab that deploys twice, the second time when a person has started
+    /// `approve`: in the pipeline itself and in the child of `trigger:app`. That job is
+    /// optional, or the pipeline waits for it and says `manual`. Every trigger job `waits`
+    /// for its child, or none does.
+    fn with_approvals(waits: bool, dice: &mut Dice) -> Self {
+        let mut deploys = |lanes: Vec<Lane>| {
+            let after = |name, needs| Job {
+                status: "created",
+                needs: Some(needs),
+                ..job(name)
+            };
+            let approve = Job {
+                status: "manual",
+                may_fail: dice.percent(50),
+                ..job("approve")
+            };
+            let jobs = vec![job("build"), after("deploy", "build"), approve];
+            Pipe::new([jobs, vec![after("publish", "approve")]].concat(), lanes)
+        };
+        let scan = lane("trigger:scan", waits, Pipe::new(vec![job("scan")], vec![]));
+        let app = lane("trigger:app", waits, deploys(vec![scan]));
+        let plan = deploys(vec![app]);
+        Self {
+            plan,
+            ..Self::new(Kind::GitLab, dice)
+        }
+    }
+
+    /// A poll has read one more answer.
+    fn answered(&mut self) {
+        match self.meanwhile.take() {
+            Some((0, mut dice)) => {
+                self.story.push("while the next poll reads:".into());
+                let waiting = self.jobs(|job| job.status == "manual");
+                let approve = match &mut dice {
+                    Some(dice) => dice.of(&waiting).filter(|_| dice.percent(60)),
+                    None => waiting.first().cloned(),
+                };
+                match (approve, dice) {
+                    (Some((n, path, j)), _) => {
+                        self.now += 5;
+                        let what = self.rerun(n, &path, j, "pending");
+                        self.pipes[n].settle(self.now);
+                        self.story.push(what);
+                    }
+                    (None, Some(mut dice)) => self.step(&mut dice),
+                    (None, None) => panic!("nothing waits for a person"),
+                }
+            }
+            Some((more, dice)) => self.meanwhile = Some((more - 1, dice)),
+            None => {}
         }
     }
 
@@ -619,13 +691,16 @@ impl Server {
 #[async_trait::async_trait]
 impl Transport for Server {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ClientError> {
-        let world = self.world();
+        let mut world = self.world();
+        world.asked += 1;
         if let Some((part, status)) = &world.refuses
             && request.url.contains(part)
         {
             return Ok(HttpResponse::plain(*status, "{}"));
         }
-        Ok(match world.answer(&request.path) {
+        let answer = world.answer(&request.path);
+        world.answered();
+        Ok(match answer {
             Some(body) => HttpResponse::plain(200, &body.to_string()),
             None => HttpResponse::plain(404, "{}"),
         })
@@ -742,7 +817,7 @@ where
     assert!(report.is_empty(), "seed {SEED:#x}\n{}", report.join("\n"));
 }
 
-/// The first number of a sequence. The two tests walk different ones.
+/// The first number of a sequence. The three tests walk different ones.
 fn dice(test: u64, kind: Kind, n: u64) -> Dice {
     let mut first = Dice(SEED ^ (test << 40) ^ ((kind as u64) << 32) ^ n);
     Dice(first.next())
@@ -878,6 +953,8 @@ async fn runs_again(depth: u8, again: impl Fn(&mut World)) -> (Value, Value) {
         plan: Pipe::new(vec![job("build"), job("deploy")], vec![app]),
         pipes: Vec::new(),
         refuses: None,
+        meanwhile: None,
+        asked: 0,
         story: Vec::new(),
     };
     world.push();
@@ -983,6 +1060,302 @@ async fn a_child_that_ends_the_same_is_noticed_while_a_pipeline_that_is_read_sti
         json!(["deployed_with_failure", true, "failed", true])
     );
     assert_eq!(first, shown);
+}
+
+/// The deploy in this row that is on its way, or whose job before it is, by what the row
+/// itself shows of its jobs and of those of its children. A `created` one behind a job that
+/// waits for a person is not.
+fn on_its_way(row: &Value) -> Option<String> {
+    let moves = |status: &Value| matches!(status.as_str(), Some("pending" | "running"));
+    let jobs = row["jobs"].as_array().or(row["parent_jobs"].as_array());
+    let jobs = jobs.into_iter().flatten();
+    let status = |name: &str| {
+        jobs.clone()
+            .find(|j| j["name"] == name)
+            .map(|j| &j["status"])
+    };
+    for (deploy, before) in [("deploy", "build"), ("publish", "approve")] {
+        let Some(own) = status(deploy) else { continue };
+        if moves(own) || own == "created" && status(before).is_some_and(moves) {
+            return Some(format!("{deploy} is {own}"));
+        }
+    }
+    let below = row["bridges"].as_array().into_iter().flatten();
+    below.filter_map(on_its_way).next()
+}
+
+/// ⛔ A poll is several requests, and the project goes on between two of them. A pipeline is
+/// asked how it is doing before its jobs are read, so it can say that it has ended, or that
+/// it waits for a person, and a job in it runs. Three things hold all the same:
+///
+/// - Nothing is deployed while another deploy is on its way ([`on_its_way`]).
+/// - The next poll shows what a first look shows. Where no trigger job waits for its child,
+///   that is not asked: see [`what_is_shown_is_what_a_first_look_would_show`].
+/// - When everything has ended, nothing is live: what ran is asked for until it has ended.
+///   On GitLab a poll is one request then, the list. Jobs that wait for a person nobody
+///   sends, and those behind them, are not asked for.
+///
+/// ⚠️ A pipeline with a trigger job that waits for such a child has not ended: GitLab says
+/// that it runs. It is asked for, and a job of its own that is still `created` is live.
+#[test]
+fn what_happens_while_a_poll_reads_is_right_one_poll_later() {
+    walk(|kind, n| async move {
+        let mut dice = dice(3, kind, n);
+        let waits = dice.percent(50);
+        let mut lines = format!("dive = {{ depth = {} }}\n", 1 + dice.below(2));
+        lines += "deploy_markers = [\"deploy\", \"publish\"]\n";
+        if kind == Kind::Commits {
+            lines += "group = \"commit\"\n";
+        }
+        let config = load(kind, &lines);
+        let world = match kind {
+            Kind::GitLab => World::with_approvals(waits, &mut dice),
+            _ => World::new(kind, &mut dice),
+        };
+        let server = Server(Arc::new(Mutex::new(world)));
+        let mut running = poller(&config, &server);
+        // Every round is three polls.
+        let rounds = POLLS / 2;
+        for round in 0..=rounds {
+            // A push that has just passed is read for the first time by the next poll, all but
+            // what waits for a person.
+            if round == rounds || dice.percent(30) {
+                server.world().all_pass();
+            }
+            if round < rounds {
+                for _ in 0..dice.below(4) {
+                    server.world().step(&mut dice);
+                }
+                let meanwhile = (dice.below(6), Some(Dice(dice.next())));
+                server.world().meanwhile = Some(meanwhile);
+            }
+            let rows = |tick: &Tick| -> Vec<Value> {
+                let rows = watch(tick).rows.iter();
+                rows.map(|row| serde_json::to_value(row).expect("a row"))
+                    .collect()
+            };
+            let during = running.tick().await;
+            server.world().meanwhile = None;
+            server.world().story.push("poll, and one more".into());
+            if watch(&during).error.is_some() {
+                // A pipeline was deleted in between. The next second is sat out.
+                tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+            }
+            let after = rows(&running.tick().await);
+            let first = rows(&poller(&config, &server).tick().await);
+
+            let wrong = |what: String| {
+                let story = server.world().story.join("\n  ");
+                Err(format!("  {story}\n{what}\n{}", toml_of(&config)))
+            };
+            for row in rows(&during).iter().chain(&after) {
+                let out = matches!(row["state"].as_str(), Some(s) if s.starts_with("deployed"));
+                if let Some(deploy) = on_its_way(row).filter(|_| out) {
+                    return wrong(format!("{} {}, and {deploy}", row["id"], row["state"]));
+                }
+            }
+            if (waits || kind != Kind::GitLab) && after != first {
+                let mut others = Vec::new();
+                differ("", &json!(after), &json!(first), &mut others);
+                return wrong(others.join("\n"));
+            }
+            if round < rounds {
+                continue;
+            }
+            let pipes = server.world().pipes.clone();
+            let run_on: Vec<u64> = pipes
+                .iter()
+                .filter(|p| live(p.status))
+                .map(|p| p.id)
+                .collect();
+            let ended = |row: &&Value| !run_on.iter().any(|id| row["id"] == *id);
+            if let Some(row) = after.iter().filter(ended).find(|row| row["live"] == true) {
+                return wrong(format!("{} {} is live", row["id"], row["state"]));
+            }
+            if run_on.is_empty() && kind == Kind::GitLab {
+                server.world().asked = 0;
+                running.tick().await;
+                let asked = server.world().asked;
+                if asked != 1 {
+                    return wrong(format!("{asked} requests for nothing that moves"));
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// ⛔ One of them written out, under a pipeline that has passed: its trigger job does not
+/// wait, so nothing says of the pipeline that there is more to read. The child says that it
+/// has passed, its optional `approve` is started, and then its jobs are read. The row runs,
+/// and it is asked for again although the child says the same word with the same time as
+/// before: that is what a GitLab that sends no time for a child looks like.
+#[tokio::test]
+async fn a_job_that_was_started_while_its_child_was_read_is_asked_for_until_it_has_ended() {
+    let after = Job {
+        status: "created",
+        needs: Some("approve"),
+        ..job("publish")
+    };
+    let approve = Job {
+        status: "manual",
+        may_fail: true,
+        ..job("approve")
+    };
+    let child = Pipe::new(vec![job("unit"), approve, after], vec![]);
+    let mut world = World::new(Kind::GitLab, &mut Dice(1));
+    let app = lane("trigger:app", false, child);
+    world.plan = Pipe::new(vec![job("deploy")], vec![app]);
+    world.push();
+    world.trigger();
+    world.now = 60;
+    world.rerun(0, &[], 0, "success");
+    world.rerun(0, &[0], 0, "success");
+    world.pipes[0].settle(60);
+    let said = (
+        world.pipes[0].at(&[0]).status,
+        world.pipes[0].at(&[0]).updated,
+    );
+    assert_eq!(said, ("success", 60));
+    let config = load(Kind::GitLab, "deploy_markers = [\"deploy\", \"publish\"]\n");
+    let server = Server(Arc::new(Mutex::new(world)));
+    let row = |tick: &Tick| {
+        let row = serde_json::to_value(&watch(tick).rows[0]).expect("a row");
+        let jobs = &row["bridges"][0]["jobs"];
+        json!([
+            row["state"],
+            row["live"],
+            jobs[1]["status"],
+            jobs[2]["status"]
+        ])
+    };
+
+    let mut running = poller(&config, &server);
+    // After the list, and the jobs and trigger jobs of the pipeline.
+    server.world().meanwhile = Some((2, None));
+    let seen = row(&running.tick().await);
+    assert_eq!(seen, json!(["running", true, "pending", "created"]));
+
+    // Both have ended before the next poll, and the child looks as it did before.
+    {
+        let mut world = server.world();
+        world.now = 120;
+        world.rerun(0, &[0], 1, "success");
+        world.rerun(0, &[0], 2, "success");
+        world.pipes[0].settle(120);
+        world.pipes[0].at(&[0]).updated = 60;
+    }
+    let seen = row(&running.tick().await);
+    assert_eq!(seen, json!(["deployed", false, "success", "success"]));
+    server.world().asked = 0;
+    running.tick().await;
+    assert_eq!(
+        server.world().asked,
+        1,
+        "the list, and nothing that has ended"
+    );
+}
+
+/// A pipeline of `jobs`, the second of which nobody starts, so GitLab says `manual` of it
+/// whenever nothing in it runs. After each of `steps`, a poll: what the pipeline says, its
+/// row and whether that is live, and the notifications. The first poll is no news.
+async fn beside_a_manual_job(jobs: Vec<Job>, steps: &[(&'static str, &'static str)]) -> Vec<Value> {
+    let mut world = World::new(Kind::GitLab, &mut Dice(1));
+    world.plan = Pipe::new(jobs, vec![]);
+    world.push();
+    let lines = "deploy_markers = [\"deploy\", \"publish\"]\n";
+    let config = load(Kind::GitLab, lines);
+    let server = Server(Arc::new(Mutex::new(world)));
+    let file = format!("bw-delayed-{}-{}", std::process::id(), steps.len());
+    let file = LedgerFile(std::env::temp_dir().join(file));
+    let mut running = poller(&config, &server).with_ledger(file.0.clone());
+    let mut seen = Vec::new();
+    for (name, status) in steps {
+        let says = {
+            let mut world = server.world();
+            world.now += 60;
+            let j = world.pipes[0].jobs.iter().position(|j| j.name == *name);
+            world.rerun(0, &[], j.expect("a job"), status);
+            let now = world.now;
+            world.pipes[0].settle(now);
+            world.pipes[0].status
+        };
+        let tick = running.tick().await;
+        let row = &watch(&tick).rows[0];
+        let news: Vec<&str> = tick.notifications.iter().map(|n| n.kind.as_str()).collect();
+        seen.push(json!([says, row.state, row.live, news]));
+    }
+    seen
+}
+
+/// A delayed deploy beside a manual job that nobody starts. It is on its way, its time comes
+/// without a person: the row runs until it is out, and only then `deployed` is said.
+#[tokio::test]
+async fn a_delayed_deploy_is_waited_for_and_then_said() {
+    let with = |name, status| Job {
+        status,
+        ..job(name)
+    };
+    let jobs = vec![
+        job("deploy"),
+        with("approve", "manual"),
+        with("publish", "scheduled"),
+    ];
+    let steps = [
+        ("deploy", "running"),
+        ("deploy", "success"),
+        ("publish", "running"),
+        ("publish", "success"),
+    ];
+    assert_eq!(
+        json!(beside_a_manual_job(jobs, &steps).await),
+        json!([
+            ["running", "running", true, []],
+            ["manual", "running", true, []],
+            ["running", "running", true, []],
+            ["manual", "deployed", false, ["deployed"]],
+        ])
+    );
+}
+
+/// ⚠️ A deploy that is `created` behind a delayed job, beside a manual one that nobody
+/// starts. Nothing says which of the two it waits for, and GitLab says `manual`, so it counts
+/// as waiting for the person: the first deploy is said at once. The row stays live, runs
+/// again with the delayed job, and the end of the second deploy is said as the end of the
+/// pipeline, whose title says `deployed` too. docs/verdicts.md names it under "Known limits".
+#[tokio::test]
+async fn a_deploy_behind_a_delayed_job_is_said_as_the_end_of_its_pipeline() {
+    let with = |name, status| Job {
+        status,
+        ..job(name)
+    };
+    let publish = Job {
+        needs: Some("canary"),
+        ..with("publish", "created")
+    };
+    let jobs = vec![
+        job("deploy"),
+        with("approve", "manual"),
+        with("canary", "scheduled"),
+        publish,
+    ];
+    let steps = [
+        ("deploy", "running"),
+        ("deploy", "success"),
+        ("canary", "running"),
+        ("canary", "success"),
+        ("publish", "success"),
+    ];
+    assert_eq!(
+        json!(beside_a_manual_job(jobs, &steps).await),
+        json!([
+            ["running", "running", true, []],
+            ["manual", "deployed", true, ["deployed"]],
+            ["running", "running", true, []],
+            ["running", "running", true, []],
+            ["manual", "deployed", false, ["finished"]],
+        ])
+    );
 }
 
 /// Every place where two answers are not the same.

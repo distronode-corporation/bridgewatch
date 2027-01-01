@@ -1435,7 +1435,12 @@ async fn fetch_detail(
         // again straight away, which against a rate limit is the wrong reflex.
         let mut wanted: Vec<ChildFetch> = Vec::new();
         for (level_bridges, level_project, previous) in std::mem::take(&mut frontier) {
-            let held: HashSet<u64> = child_jobs.keys().copied().collect();
+            // ⛔ Not one with a job that was on its way: a child that said before that
+            // it has settled can say the same thing now, and the job has ended since.
+            let ended =
+                |jobs: &Vec<crate::model::Job>| !jobs.iter().any(|j| j.status.is_under_way());
+            let held = child_jobs.iter().filter(|(_, jobs)| ended(jobs));
+            let held: HashSet<u64> = held.map(|(id, _)| *id).collect();
             let due: HashSet<u64> =
                 planner::child_fetches(&level_bridges, previous.as_deref(), &held, &state.rules)
                     .into_iter()
@@ -1460,7 +1465,7 @@ async fn fetch_detail(
                 // and only its own bridges say when that one does.
                 let nested_moves = nested_previous
                     .as_ref()
-                    .is_none_or(|bridges| bridges.iter().any(Bridge::child_is_live));
+                    .is_none_or(|bridges| bridges.iter().any(Bridge::moves));
                 let child_project = down
                     .project_id
                     .map(ProjectRef::Id)
