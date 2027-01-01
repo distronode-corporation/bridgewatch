@@ -468,17 +468,22 @@ impl World {
         self.story.push(what);
     }
 
+    /// Every trigger job that has not run yet makes its child.
+    fn trigger(&mut self) {
+        for (n, path, l) in self.unborn() {
+            let plan = self.pipes[n].at(&path).lanes[l].plan.clone();
+            let child = self.start(&plan);
+            let lane = &mut self.pipes[n].at(&path).lanes[l];
+            (lane.child, lane.started, lane.status) = (Some(child), Some(self.now), "success");
+        }
+    }
+
     /// Everything that still moves passes, and then a push passes as a whole.
     fn all_pass(&mut self) {
         self.push();
         for _ in 0..4 {
             self.now += 60;
-            for (n, path, l) in self.unborn() {
-                let plan = self.pipes[n].at(&path).lanes[l].plan.clone();
-                let child = self.start(&plan);
-                let lane = &mut self.pipes[n].at(&path).lanes[l];
-                (lane.child, lane.started, lane.status) = (Some(child), Some(self.now), "success");
-            }
+            self.trigger();
             for (n, path, j) in self.jobs(|job| matches!(job.status, "pending" | "running")) {
                 let job = &mut self.pipes[n].at(&path).jobs[j];
                 (job.status, job.started) = ("success", Some(self.now));
@@ -625,14 +630,6 @@ impl Transport for Server {
 
 /// The settings of one sequence.
 fn settings(kind: Kind, dice: &mut Dice) -> Config {
-    let account = match kind {
-        Kind::GitLab => "",
-        _ => "provider = \"github\"\n",
-    };
-    let project = match kind {
-        Kind::GitLab => "1",
-        _ => "\"acme-corp/monorepo\"",
-    };
     let mut watch = String::new();
     if kind == Kind::Commits {
         watch += "group = \"commit\"\n";
@@ -651,6 +648,15 @@ fn settings(kind: Kind, dice: &mut Dice) -> Config {
         "\"trigger:docs\" = \"ignore\", \"Docs\" = \"ignore\"",
     ];
     watch += &format!("jobs = {{ {} }}\n", jobs[dice.below(jobs.len())]);
+    load(kind, &watch)
+}
+
+/// The settings for a world of this kind, with these lines for its watch.
+fn load(kind: Kind, watch: &str) -> Config {
+    let (account, project) = match kind {
+        Kind::GitLab => ("", "1"),
+        _ => ("provider = \"github\"\n", "\"acme-corp/monorepo\""),
+    };
     let raw = format!(
         r#"
         [accounts.a]
@@ -754,7 +760,8 @@ fn watch(tick: &Tick) -> &WatchView {
 ///   job on the way to it does not wait for its child. GitLab leaves the parent as it was
 ///   then, so nothing says that there is something to read (docs/verdicts.md, "Known
 ///   limits"). Such a row is compared again when that parent has changed, which can be
-///   a child itself.
+///   a child itself. [`a_child_that_runs_again_under_a_settled_parent_is_not_noticed`]
+///   has two of them written out.
 /// - Nothing on GitHub: a run that is started again always says so.
 #[test]
 fn what_is_shown_is_what_a_first_look_would_show() {
@@ -846,6 +853,132 @@ fn unheard(pipe: &Pipe, levels: u8, ended: &mut Ended) -> bool {
     };
     let children = pipe.children(levels);
     children.fold(false, |any, child| unheard(child, levels - 1, ended) | any)
+}
+
+/// What comes of `lint` in the child of a pipeline that has deployed, when the child runs
+/// again after the first poll: the row of the poller that runs on, and the row of a first
+/// look, each with its state, whether it is live, the status of `lint`, and whether that
+/// is the new run of it.
+///
+/// No trigger job here has `strategy: depend`. So the pipeline has passed although `lint`
+/// failed in its child, and the child has ended although its own child still scans.
+async fn runs_again(depth: u8, again: impl Fn(&mut World)) -> (Value, Value) {
+    let scan = Pipe::new(vec![job("scan")], vec![]);
+    let scan = lane("trigger:scan", false, scan);
+    let app = Pipe::new(vec![job("unit"), job("lint")], vec![scan]);
+    let app = lane("trigger:app", false, app);
+    let mut world = World {
+        kind: Kind::GitLab,
+        now: 0,
+        ids: 100,
+        plan: Pipe::new(vec![job("build"), job("deploy")], vec![app]),
+        pipes: Vec::new(),
+        refuses: None,
+        story: Vec::new(),
+    };
+    world.push();
+    world.trigger();
+    world.trigger();
+    world.now += 60;
+    let jobs: [(&[usize], usize, &'static str); 5] = [
+        (&[], 0, "success"),
+        (&[], 1, "success"),
+        (&[0], 0, "success"),
+        (&[0], 1, "failed"),
+        (&[0, 0], 0, "running"),
+    ];
+    for (path, j, status) in jobs {
+        world.rerun(0, path, j, status);
+    }
+    world.pipes[0].settle(world.now);
+    let before = world.pipes[0].at(&[0]).jobs[1].id;
+
+    let lines = format!("deploy_markers = [\"deploy\"]\ndive = {{ depth = {depth} }}\n");
+    let config = load(Kind::GitLab, &lines);
+    let server = Server(Arc::new(Mutex::new(world)));
+    let said = |tick: &Tick| {
+        let row = serde_json::to_value(&watch(tick).rows[0]).expect("a row");
+        let lint = &row["bridges"][0]["jobs"][1];
+        assert_eq!(lint["name"], "lint");
+        json!([
+            row["state"],
+            row["live"],
+            lint["status"],
+            lint["id"] != before
+        ])
+    };
+    let mut running = poller(&config, &server);
+    let at_first = said(&running.tick().await);
+    let live = depth > 1;
+    assert_eq!(
+        at_first,
+        json!(["deployed_with_failure", live, "failed", false])
+    );
+    again(&mut server.world());
+    let shown = said(&running.tick().await);
+    (shown, said(&poller(&config, &server).tick().await))
+}
+
+/// Somebody runs `lint` again, and it waits for a runner when the next poll comes.
+fn lint_waits(world: &mut World) {
+    world.now += 60;
+    world.rerun(0, &[0], 1, "pending");
+    world.pipes[0].settle(world.now);
+}
+
+/// The whole child runs again between two polls and ends as before.
+fn all_ends_the_same(world: &mut World) {
+    world.now += 60;
+    world.rerun(0, &[0], 0, "running");
+    world.pipes[0].settle(world.now);
+    world.now += 5;
+    world.rerun(0, &[0], 0, "success");
+    world.rerun(0, &[0], 1, "failed");
+    world.pipes[0].settle(world.now);
+}
+
+/// ⚠️ Not what it should be, but what it is: docs/verdicts.md names it under "Known
+/// limits". The pipeline and its child have ended, and nothing that `dive.depth = 1` reads
+/// says that a job in the child runs again. Two of 1,000 sequences came to it while a
+/// pipeline one level further down still ran, which is not read either.
+#[tokio::test]
+async fn a_child_that_runs_again_under_a_settled_parent_is_not_noticed() {
+    let (shown, first) = runs_again(1, lint_waits).await;
+    assert_eq!(
+        shown,
+        json!(["deployed_with_failure", false, "failed", false])
+    );
+    assert_eq!(first, json!(["deployed", true, "pending", true]));
+
+    let (shown, first) = runs_again(1, all_ends_the_same).await;
+    assert_eq!(
+        shown,
+        json!(["deployed_with_failure", false, "failed", false])
+    );
+    assert_eq!(
+        first,
+        json!(["deployed_with_failure", false, "failed", true])
+    );
+}
+
+/// The first of the two with `dive.depth = 2`. The pipeline that still runs is read now,
+/// so the row is live, is asked for again, and says what a first look says.
+#[tokio::test]
+async fn lint_that_runs_again_is_noticed_while_a_pipeline_that_is_read_still_runs() {
+    let (shown, first) = runs_again(2, lint_waits).await;
+    assert_eq!(shown, json!(["deployed", true, "pending", true]));
+    assert_eq!(first, shown);
+}
+
+/// The same for the second of them.
+#[tokio::test]
+async fn a_child_that_ends_the_same_is_noticed_while_a_pipeline_that_is_read_still_runs() {
+    let (shown, first) = runs_again(2, all_ends_the_same).await;
+    assert_eq!(
+        shown,
+        json!(["deployed_with_failure", true, "failed", true])
+    );
+    assert_eq!(first, shown);
 }
 
 /// Every place where two answers are not the same.
