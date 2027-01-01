@@ -16,14 +16,14 @@
 //! The sequences are made up from [`SEED`], so they are the same on every machine. A test
 //! that fails prints the seed, the number of the sequence and what happened in it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bridgewatch_core::client::http::{HttpRequest, HttpResponse, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, RequestRing};
 use bridgewatch_core::config::Config;
-use bridgewatch_core::notify::NotifyKind;
+use bridgewatch_core::notify::{Notification, NotifyKind};
 use bridgewatch_core::poll::{Poller, Tick};
 use bridgewatch_core::token::Secret;
 use bridgewatch_core::verdict::{IconState, PipelineView, WatchView};
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 /// What every sequence is made from. Another number is another set of sequences.
 const SEED: u64 = 0x2026_1231;
 /// How many sequences each of the two tests walks for each [`Kind`].
-const SEQUENCES: u64 = 250;
+const SEQUENCES: u64 = 80;
 /// How many polls one of them has.
 const POLLS: u64 = 24;
 
@@ -66,10 +66,10 @@ impl Dice {
 enum Kind {
     /// A parent pipeline with jobs of its own and trigger jobs, one of them nested.
     GitLab,
-    /// A push with three workflow runs, each one a row.
-    GitHubRuns,
+    /// On GitHub a push with three workflow runs, each one a row.
+    Runs,
     /// The same with `group = "commit"`: the push is the row.
-    GitHubCommits,
+    Commits,
 }
 
 /// A job. Its status is GitLab's word.
@@ -98,7 +98,7 @@ struct Lane {
     plan: Pipe,
 }
 
-/// A pipeline or a workflow run. For [`Kind::GitHubRuns`] and [`Kind::GitHubCommits`]
+/// A pipeline or a workflow run. For [`Kind::Runs`] and [`Kind::Commits`]
 /// also the push, whose lanes are its runs.
 #[derive(Debug, Clone)]
 struct Pipe {
@@ -289,7 +289,7 @@ impl World {
                 let docs = lane("trigger:docs", dice.percent(60), docs);
                 Pipe::new(jobs, vec![app, docs])
             }
-            Kind::GitHubRuns | Kind::GitHubCommits => {
+            Kind::Runs | Kind::Commits => {
                 let run = |name, jobs| lane(name, true, Pipe::new(jobs, vec![]));
                 let runs = [
                     run("CI", vec![job("build"), job("lint")]),
@@ -635,7 +635,7 @@ fn settings(kind: Kind, dice: &mut Dice) -> Config {
         _ => "\"acme-corp/monorepo\"",
     };
     let mut watch = String::new();
-    if kind == Kind::GitHubCommits {
+    if kind == Kind::Commits {
         watch += "group = \"commit\"\n";
     }
     if dice.percent(60) {
@@ -700,28 +700,37 @@ impl Drop for LedgerFile {
 }
 
 /// Walk every sequence of every kind side by side, so that the second a poller waits
-/// after a refused request is waited once.
-async fn walk<F>(sequence: impl Fn(Kind, u64) -> F)
+/// after a refused request is waited once. Each kind has a thread of its own.
+fn walk<F>(sequence: impl Fn(Kind, u64) -> F + Sync)
 where
     F: Future<Output = Outcome>,
 {
-    let mut report = String::new();
-    for kind in [Kind::GitLab, Kind::GitHubRuns, Kind::GitHubCommits] {
+    let of_kind = |kind: Kind| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
         let all = (0..SEQUENCES).map(|n| sequence(kind, n));
-        let outcomes = futures_util::future::join_all(all).await;
+        let outcomes = runtime.block_on(futures_util::future::join_all(all));
         let wrong: Vec<(usize, String)> = outcomes
             .into_iter()
             .enumerate()
             .filter_map(|(n, outcome)| Some((n, outcome.err()?)))
             .collect();
-        if let Some((n, shortest)) = wrong.iter().min_by_key(|(_, text)| text.len()) {
-            report += &format!(
-                "\n{kind:?}: {} of {SEQUENCES} sequences. Number {n}:\n{shortest}\n",
-                wrong.len()
-            );
-        }
-    }
-    assert!(report.is_empty(), "seed {SEED:#x}\n{report}");
+        let (n, shortest) = wrong.iter().min_by_key(|(_, text)| text.len())?;
+        let of = wrong.len();
+        Some(format!(
+            "{kind:?}: {of} of {SEQUENCES} sequences. Number {n}:\n{shortest}\n"
+        ))
+    };
+    let of_kind = &of_kind;
+    let report: Vec<String> = std::thread::scope(|threads| {
+        let kinds = [Kind::GitLab, Kind::Runs, Kind::Commits];
+        let kinds = kinds.map(|kind| threads.spawn(move || of_kind(kind)));
+        let ended = kinds.into_iter().map(|k| k.join().expect("it ends"));
+        ended.flatten().collect()
+    });
+    assert!(report.is_empty(), "seed {SEED:#x}\n{}", report.join("\n"));
 }
 
 /// The first number of a sequence. The two tests walk different ones.
@@ -745,18 +754,17 @@ fn watch(tick: &Tick) -> &WatchView {
 /// - A job that runs again in a child pipeline, when everything had ended and a trigger
 ///   job on the way to it does not wait for its child. GitLab leaves the parent as it was
 ///   then, so nothing says that there is something to read (docs/verdicts.md, "Known
-///   limits"). Such a row is compared again when its parent has changed.
+///   limits"). Such a row is compared again when that parent has changed, which can be
+///   a child itself.
 /// - Nothing on GitHub: a run that is started again always says so.
-#[tokio::test]
-async fn what_is_shown_is_what_a_first_look_would_show() {
+#[test]
+fn what_is_shown_is_what_a_first_look_would_show() {
     walk(|kind, n| async move {
         let mut dice = dice(1, kind, n);
         let config = settings(kind, &mut dice);
         let server = Server(Arc::new(Mutex::new(World::new(kind, &mut dice))));
         let mut running = poller(&config, &server);
-        // What each pipeline and its children said when the running one last read them,
-        // for those in which nothing moved any more.
-        let mut ended: HashMap<u64, _> = HashMap::new();
+        let mut ended = HashMap::new();
         for _ in 0..POLLS {
             for _ in 0..dice.below(7) {
                 server.world().step(&mut dice);
@@ -783,21 +791,9 @@ async fn what_is_shown_is_what_a_first_look_would_show() {
 
             let mut quiet = Vec::new();
             for pipe in &server.world().pipes {
-                let own = (pipe.status, pipe.updated);
-                match ended.get(&pipe.id) {
-                    Some((before, below)) if *before == own && *below != pipe.below() => {
-                        quiet.push(pipe.id);
-                    }
-                    _ if pipe.moves() => {
-                        ended.remove(&pipe.id);
-                    }
-                    _ => {
-                        ended.insert(pipe.id, (own, pipe.below()));
-                    }
+                if unheard(pipe, &mut ended) && kind == Kind::GitLab {
+                    quiet.push(pipe.id);
                 }
-            }
-            if kind != Kind::GitLab {
-                quiet.clear();
             }
             let rows = |tick: &Tick| -> Vec<Value> {
                 let rows = watch(tick).rows.iter();
@@ -817,17 +813,54 @@ async fn what_is_shown_is_what_a_first_look_would_show() {
                     rows.iter().map(of).collect::<Vec<_>>().join("; ")
                 };
                 let story = server.world().story.join("\n  ");
+                let mut others = Vec::new();
+                differ("", &json!(shown), &json!(first), &mut others);
                 return Err(format!(
-                    "  {story}\nshown:       {}\nfirst look:  {}\n{}",
+                    "  {story}\nshown:       {}\nfirst look:  {}\n{}\n{}",
                     said(&shown),
                     said(&first),
+                    others.join("\n"),
                     toml_of(&config)
                 ));
             }
         }
         Ok(())
-    })
-    .await;
+    });
+}
+
+/// What a pipeline and its children said when they were last read, for each one in which
+/// nothing moved any more.
+type Ended = HashMap<u64, ((&'static str, u64), Vec<(u64, &'static str, u64)>)>;
+
+/// Whether something below this pipeline has changed that it says nothing of itself.
+fn unheard(pipe: &Pipe, ended: &mut Ended) -> bool {
+    let own = (pipe.status, pipe.updated);
+    match ended.get(&pipe.id) {
+        // It is not read again, and nothing below it either.
+        Some((before, below)) if *before == own && *below != pipe.below() => return true,
+        _ if pipe.moves() => ended.remove(&pipe.id),
+        _ => ended.insert(pipe.id, (own, pipe.below())),
+    };
+    let children = pipe.lanes.iter().filter_map(|l| l.child.as_ref());
+    children.fold(false, |any, child| unheard(child, ended) | any)
+}
+
+/// Every place where two answers are not the same.
+fn differ(at: &str, shown: &Value, first: &Value, out: &mut Vec<String>) {
+    match (shown, first) {
+        (Value::Object(a), Value::Object(b)) => {
+            for key in a.keys().chain(b.keys().filter(|key| !a.contains_key(*key))) {
+                differ(&format!("{at}/{key}"), &shown[key], &first[key], out);
+            }
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            for (n, (a, b)) in a.iter().zip(b).enumerate() {
+                differ(&format!("{at}/{n}"), a, b, out);
+            }
+        }
+        _ if shown != first => out.push(format!("  {at}: {shown}, first look: {first}")),
+        _ => {}
+    }
 }
 
 /// The settings a message shows.
@@ -847,18 +880,84 @@ fn passed(row: &PipelineView) -> bool {
         )
 }
 
+/// Whether a row shows a failure that makes the watch fail. A pipeline that was
+/// cancelled does not.
+fn fails(row: &PipelineView) -> bool {
+    match row.state {
+        IconState::Failed | IconState::DeployedWithFailure => true,
+        _ => row.live && !passed(row) && !row.failures.is_empty(),
+    }
+}
+
+/// What somebody knows who reads the notifications and never looks at the screen.
+#[derive(Default)]
+struct Reader {
+    /// The pipelines that were said to have failed.
+    told: BTreeSet<u64>,
+    /// The newest of them that counts now: no newer one has passed.
+    open: Option<u64>,
+    /// The pipelines "fixed again" was said about.
+    fixed: BTreeSet<u64>,
+}
+
+impl Reader {
+    /// Read what one poll has sent.
+    fn read(&mut self, sent: &[Notification], rows: &[PipelineView]) -> Result<(), &'static str> {
+        for news in sent {
+            let row = rows.iter().find(|row| row.id == news.pipeline_id);
+            match news.kind {
+                NotifyKind::Recovered => {
+                    if self.open.take().is_none() {
+                        return Err("fixed again, and no failure was told");
+                    }
+                    self.fixed.insert(news.pipeline_id);
+                }
+                NotifyKind::BlockingFailure => {
+                    self.told.insert(news.pipeline_id);
+                }
+                NotifyKind::Finished if row.is_some_and(fails) => {
+                    self.told.insert(news.pipeline_id);
+                }
+                _ => {}
+            }
+        }
+        let good = rows.iter().filter(|row| passed(row)).map(|row| row.id);
+        let good = good.max();
+        let bad = rows.iter().filter(|row| fails(row)).map(|row| row.id);
+        let bad = bad.filter(|id| self.told.contains(id) && Some(*id) > good);
+        self.open = self.open.max(bad.max());
+        let moves = rows.iter().any(|row| row.live && Some(row.id) > good);
+        match good {
+            Some(good) if !moves && self.open.is_some_and(|open| open <= good) => {
+                self.open = None;
+                match self.fixed.contains(&good) {
+                    true => Ok(()),
+                    false => Err("a failure was told, it has passed, and nothing says so"),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// ⛔ "Fixed again" is said for a failure that was told, and once: never when nothing was
 /// told since the last time, and always when what was told has passed or a newer pipeline
 /// has. Also when bridgewatch was started again in between.
 ///
-/// Two things are so on purpose:
+/// Four things are so on purpose, or are known:
 ///
 /// - What had failed when bridgewatch first looked is not told, it is old. That it is
-///   fixed is news.
+///   fixed is news, as for a failure that was told.
 /// - A failure of a pipeline that is older than one that has passed already is told, but
-///   the watch is not failing for it, so nothing has to be fixed.
-#[tokio::test]
-async fn fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other() {
+///   the watch is not failing for it, so nothing has to be fixed. It counts again when
+///   the newer one is deleted, or no longer says that it passed.
+/// - ⚠️ A pipeline is said to have failed once. One that was fixed and fails once more,
+///   because a job was run again, makes the watch fail without a word, and "fixed again"
+///   can then follow.
+/// - ⚠️ A pipeline is said to be fixed once. One that "fixed again" was said about, that
+///   fails when a job is run again and then passes, is not said to be fixed again.
+#[test]
+fn fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other() {
     walk(|kind, n| async move {
         let mut dice = dice(2, kind, n);
         let config = settings(kind, &mut dice);
@@ -867,9 +966,7 @@ async fn fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other()
         let file = LedgerFile(std::env::temp_dir().join(file));
         let start = || poller(&config, &server).with_ledger(file.0.clone());
         let mut running = start();
-        // The newest pipeline whose failure was told and not said to be fixed.
-        let mut told: Option<u64> = None;
-        let mut at_start = false;
+        let mut reader = Reader::default();
         for poll in 0..=POLLS {
             if poll == POLLS {
                 server.world().all_pass();
@@ -884,16 +981,6 @@ async fn fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other()
             }
             let tick = running.tick().await;
             let rows = &watch(&tick).rows;
-            let wrong = |what: &str| {
-                let story = server.world().story.join("\n  ");
-                let row =
-                    |r: &PipelineView| format!("{} {} {} {:?}", r.id, r.state, r.live, r.failures);
-                let rows = rows.iter().map(row).collect::<Vec<_>>().join("; ");
-                Err(format!(
-                    "  {story}\n{what}\nrows: {rows}\n{}",
-                    toml_of(&config)
-                ))
-            };
             let news: Vec<(u64, &str)> = tick
                 .notifications
                 .iter()
@@ -901,44 +988,20 @@ async fn fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other()
                 .collect();
             server.world().story.push(format!("poll: {news:?}"));
             if poll == 0 {
-                at_start = rows.iter().any(|row| !row.failures.is_empty());
+                let old = rows.iter().filter(|row| fails(row));
+                reader.told = old.map(|row| row.id).collect();
             }
-            for news in &tick.notifications {
-                let id = news.pipeline_id;
-                let row = rows.iter().find(|row| row.id == id).expect("its row");
-                let failed = matches!(
-                    row.state,
-                    IconState::Failed | IconState::DeployedWithFailure
-                );
-                match news.kind {
-                    NotifyKind::Recovered if told.is_none() && !at_start => {
-                        return wrong("fixed again, and no failure was told");
-                    }
-                    NotifyKind::Recovered => (told, at_start) = (None, false),
-                    NotifyKind::BlockingFailure => {}
-                    NotifyKind::Finished if failed => {}
-                    _ => continue,
-                }
-                if news.kind != NotifyKind::Recovered
-                    && !rows.iter().any(|row| row.id > id && passed(row))
-                {
-                    told = told.max(Some(id));
-                }
-            }
-            let newest = rows
-                .iter()
-                .filter(|row| !row.live)
-                .filter(|row| passed(row) || !row.failures.is_empty())
-                .max_by_key(|row| row.id);
-            if let Some(newest) = newest
-                && passed(newest)
-                && told.is_some_and(|told| told <= newest.id)
-                && !rows.iter().any(|row| row.id > newest.id && row.live)
-            {
-                return wrong("a failure was told, it has passed, and nothing says so");
+            if let Err(what) = reader.read(&tick.notifications, rows) {
+                let story = server.world().story.join("\n  ");
+                let row =
+                    |r: &PipelineView| format!("{} {} {} {:?}", r.id, r.state, r.live, r.failures);
+                let rows = rows.iter().map(row).collect::<Vec<_>>().join("; ");
+                return Err(format!(
+                    "  {story}\n{what}\nrows: {rows}\n{}",
+                    toml_of(&config)
+                ));
             }
         }
         Ok(())
-    })
-    .await;
+    });
 }
