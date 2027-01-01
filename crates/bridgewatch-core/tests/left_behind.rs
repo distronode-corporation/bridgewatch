@@ -86,9 +86,15 @@ fn a_job_that_is_left_created_is_not_on_its_way() {
         (false, "canceled", ["canceled"; 3], ["canceled"; 3]),
         // It may still start here.
         (false, "running", ["running"; 3], ["running"; 3]),
-        // A child that has passed does not park the row with an optional manual job. It
-        // does when the deploy waits for that one: there was none.
-        (true, "success", [NONE; 3], ["canceled", GATE, GATE]),
+        // A child that has passed does not park the row with an optional manual job, only
+        // with a manual trigger job. It does when the deploy waits for that job: there
+        // was none.
+        (
+            true,
+            "success",
+            [NONE, NONE, GATE],
+            ["canceled", GATE, GATE],
+        ),
         (true, "manual", [GATE; 3], [GATE; 3]),
         (true, "failed", ["failed"; 3], ["failed"; 3]),
         (true, "canceled", ["canceled"; 3], ["canceled"; 3]),

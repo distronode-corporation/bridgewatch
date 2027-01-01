@@ -6,7 +6,8 @@ Notifications are for news, so bridgewatch says each thing once:
   after it notify.
 - **A pipeline is reported failing once.** More jobs failing in the same pipeline, and
   that pipeline settling red, say nothing more; the popover lists every failure. A new
-  push that fails is news again.
+  push that fails is news again. The same pipeline is not, when one of its jobs is run again
+  and fails after the pipeline was "fixed again": the icon turns red without a notification.
 - **"Fixed again"** (`notify.recovered`, on by default): when a watch whose newest
   settled pipeline failed gets a newer one that passes, that push says "deployed, fixed
   again" (or "succeeded_no_deploy, fixed again") instead of its usual deploy or finish

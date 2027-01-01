@@ -198,22 +198,21 @@ impl Pipe {
         })
     }
 
-    /// Whether anything in here still moves.
-    fn moves(&self) -> bool {
-        live(self.status)
-            || self
-                .lanes
-                .iter()
-                .filter_map(|l| l.child.as_ref())
-                .any(Pipe::moves)
+    /// The pipelines its trigger jobs made, when there is a level left to read.
+    fn children(&self, levels: u8) -> impl Iterator<Item = &Pipe> {
+        let lanes = self.lanes.iter().filter(move |_| levels > 0);
+        lanes.filter_map(|l| l.child.as_ref())
     }
 
-    /// What its children say, all the way down.
-    fn below(&self) -> Vec<(u64, &'static str, u64)> {
-        let children = self.lanes.iter().filter_map(|l| l.child.as_ref());
-        children
-            .flat_map(|c| [vec![(c.id, c.status, c.updated)], c.below()].concat())
-            .collect()
+    /// Whether anything in here still moves, as far down as is read.
+    fn moves(&self, levels: u8) -> bool {
+        live(self.status) || self.children(levels).any(|c| c.moves(levels - 1))
+    }
+
+    /// What its children say, as far down as is read.
+    fn below(&self, levels: u8) -> Vec<(u64, &'static str, u64)> {
+        let of = |c: &Pipe| [vec![(c.id, c.status, c.updated)], c.below(levels - 1)].concat();
+        self.children(levels).flat_map(of).collect()
     }
 }
 
@@ -791,7 +790,8 @@ fn what_is_shown_is_what_a_first_look_would_show() {
 
             let mut quiet = Vec::new();
             for pipe in &server.world().pipes {
-                if unheard(pipe, &mut ended) && kind == Kind::GitLab {
+                let depth = config.watches[0].dive.depth;
+                if unheard(pipe, depth, &mut ended) && kind == Kind::GitLab {
                     quiet.push(pipe.id);
                 }
             }
@@ -833,16 +833,19 @@ fn what_is_shown_is_what_a_first_look_would_show() {
 type Ended = HashMap<u64, ((&'static str, u64), Vec<(u64, &'static str, u64)>)>;
 
 /// Whether something below this pipeline has changed that it says nothing of itself.
-fn unheard(pipe: &Pipe, ended: &mut Ended) -> bool {
+/// `levels` is how many levels below it `dive.depth` reads: what still moves further down
+/// is not known, and does not keep the row from being settled.
+fn unheard(pipe: &Pipe, levels: u8, ended: &mut Ended) -> bool {
     let own = (pipe.status, pipe.updated);
+    let now = pipe.below(levels);
     match ended.get(&pipe.id) {
         // It is not read again, and nothing below it either.
-        Some((before, below)) if *before == own && *below != pipe.below() => return true,
-        _ if pipe.moves() => ended.remove(&pipe.id),
-        _ => ended.insert(pipe.id, (own, pipe.below())),
+        Some((before, below)) if *before == own && *below != now => return true,
+        _ if pipe.moves(levels) => ended.remove(&pipe.id),
+        _ => ended.insert(pipe.id, (own, now)),
     };
-    let children = pipe.lanes.iter().filter_map(|l| l.child.as_ref());
-    children.fold(false, |any, child| unheard(child, ended) | any)
+    let children = pipe.children(levels);
+    children.fold(false, |any, child| unheard(child, levels - 1, ended) | any)
 }
 
 /// Every place where two answers are not the same.
