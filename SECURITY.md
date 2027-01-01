@@ -94,6 +94,16 @@ counters are in [SECURITY-MODEL.md](SECURITY-MODEL.md).
   at all (the signed URL is its own authorisation) and is marked so that a sign-in's
   token cannot be added to it. The signed URL's query string is a credential for as long
   as it lives, so the request log and the log file record only its host and path.
+- Where that second request may go depends on the account's server. On gitlab.com,
+  github.com and `*.ghe.com` it is a public address and nothing else. A server of your own
+  may keep its logs anywhere in your network, but not at a loopback address of the computer
+  bridgewatch runs on (`127.0.0.0/8` or `::1`, and `0.0.0.0/8` or `::`, which lead there
+  too) and not at a link-local address (`169.254.0.0/16` or `fe80::/10`), unless the server
+  in `base_url` is there too. When a name has a link-local address beside others, that one
+  is left out and the others are used. The addresses of the log's name that were checked are
+  the ones bridgewatch connects to. Where the server is, is what its name in `base_url` leads
+  to when the log is asked for. With a proxy, the proxy looks the log's name up and
+  connects, so bridgewatch checks only an address that is written as one.
 - A plain `http://` `base_url` is accepted (for local and internal instances) but
   validation warns about it unless the host is loopback, because the token would cross
   the network unencrypted. HTTPS uses rustls with certificate verification and no option
@@ -250,8 +260,9 @@ In scope, in rough order of damage:
 - A sign-in's access token, refresh token or device code reaching a log line, an error
   message or any file; a stored sign-in being sent to a host other than the one that
   issued it; a verification page on another host being opened.
-- The log redirect being followed with a credential attached, to a non-`https` URL, more
-  than once, or its signed query string reaching the request log or the log file.
+- The log redirect being followed with a credential attached, to a non-`https` URL, to an
+  address that is refused above, more than once, or its signed query string reaching the
+  request log or the log file.
 - A retry or play being sent from an account without `actions = true`, or without the
   confirmation the popover asks for.
 - Anything secret in the log file, or the file being written somewhere other than the

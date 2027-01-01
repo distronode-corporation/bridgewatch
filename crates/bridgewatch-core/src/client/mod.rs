@@ -17,6 +17,7 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 pub mod log;
+mod reach;
 pub mod script;
 pub mod wire;
 
@@ -34,6 +35,7 @@ pub use log::{
     JobActionOutcome, LOG_ALL_BYTES, LOG_TAIL_BYTES, LOG_TAIL_LINES, LogSection, LogTail, LogView,
     StyleSpan,
 };
+pub use reach::Reach;
 pub use script::ScriptTransport;
 
 use crate::config::{Account, ProjectRef, Provider};
