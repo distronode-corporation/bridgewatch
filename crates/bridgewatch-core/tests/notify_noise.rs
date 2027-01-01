@@ -572,6 +572,38 @@ fn a_failure_told_beside_a_deploy_on_its_way_is_said_to_be_fixed() {
     assert_eq!(tick(&mut ledger, done()), ["deployed"]);
 }
 
+/// ⛔ A job failed after the deploy, below a trigger job that may fail: the row names no
+/// blocking failure, and the deploy is announced as `deployed_with_failure`. So that is
+/// remembered too, also while the watch is failing for an older pipeline, and "fixed
+/// again" is said when a retry passes before the pipeline has ended.
+#[test]
+fn a_failure_that_only_the_state_of_a_running_pipeline_says_is_said_to_be_fixed() {
+    let w = watch();
+    let tick = |ledger: &mut NotifyLedger, rows| -> Vec<&'static str> {
+        kinds(&notifications_for(&w, &view(&w, rows), ledger))
+    };
+    let amber = || {
+        let mut row = row(96, "deployed_with_failure", "live", true, &[]);
+        row.post_deploy_failures = vec!["smoke".into()];
+        row
+    };
+    let green = |live| row(96, "deployed", "live", live, &[]);
+
+    let mut ledger = baselined(&w);
+    assert_eq!(tick(&mut ledger, vec![amber()]), ["deployed"]);
+    assert!(is_failing(&ledger, &w));
+    assert!(tick(&mut ledger, vec![green(true)]).is_empty());
+    assert_eq!(tick(&mut ledger, vec![green(false)]), ["recovered"]);
+    assert!(!is_failing(&ledger, &w));
+    assert!(tick(&mut ledger, vec![green(false)]).is_empty());
+
+    let old = || row(95, "failed", "absent", false, &["lint"]);
+    let mut ledger = baselined(&w);
+    assert_eq!(tick(&mut ledger, vec![old()]), ["blocking_failure"]);
+    assert_eq!(tick(&mut ledger, vec![amber(), old()]), ["deployed"]);
+    assert_eq!(tick(&mut ledger, vec![green(false), old()]), ["recovered"]);
+}
+
 /// A deploy beside a failure that its own pipeline still shows is said at once, as it
 /// is when that pipeline has ended: nothing is waited for to replace it.
 #[test]

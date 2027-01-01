@@ -621,7 +621,10 @@ pub fn notifications_for(
     };
     // A failure that shows while its pipeline still runs is one too. A retry in that
     // pipeline can undo it, and that is then its fix. Also one that shows beside a
-    // deploy that is still on its way, where the state is `running`: it is told.
+    // deploy that is still on its way, where the state is `running`: it is told. And
+    // one that only the state says: a job that failed after the deploy, below a trigger
+    // job that may fail, is no blocking failure of the row, and the deploy is announced
+    // as `deployed_with_failure`.
     //
     // ⛔ After the row above: a pipeline that still runs has not fixed anything.
     //
@@ -638,7 +641,9 @@ pub fn notifications_for(
         .rows
         .iter()
         .filter(|r| r.live && Some(r.id) > passed)
-        .filter(|r| !is_passing_state(r.state) && !r.failures.is_empty());
+        .filter(|r| {
+            is_failing_state(r.state) || !is_passing_state(r.state) && !r.failures.is_empty()
+        });
     if let Some(id) = burning.map(|r| r.id).max() {
         ledger.set_failing(screen_key, ledger.failed_on(screen_key).max(Some(id)));
     }

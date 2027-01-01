@@ -91,6 +91,8 @@ struct Lane {
     name: &'static str,
     /// `strategy: depend`: it has the status of its child.
     waits: bool,
+    /// `allow_failure`.
+    may_fail: bool,
     status: &'static str,
     started: Option<u64>,
     child: Option<Pipe>,
@@ -160,7 +162,7 @@ impl Pipe {
                     };
                 }
             }
-            all.push((lane.status, false));
+            all.push((lane.status, lane.may_fail));
         }
         let some = |wanted: &str| all.iter().any(|(s, _)| *s == wanted);
         let status = if all.iter().any(|(s, _)| live(s)) {
@@ -248,6 +250,7 @@ fn lane(name: &'static str, waits: bool, plan: Pipe) -> Lane {
         id: 0,
         name,
         waits,
+        may_fail: false,
         status: "created",
         started: None,
         child: None,
@@ -284,7 +287,8 @@ impl World {
                     });
                     jobs.push(after("publish", "approve"));
                 }
-                let app = lane("trigger:app", dice.percent(60), app);
+                let mut app = lane("trigger:app", dice.percent(60), app);
+                app.may_fail = dice.percent(40);
                 let docs = lane("trigger:docs", dice.percent(60), docs);
                 Pipe::new(jobs, vec![app, docs])
             }
@@ -554,7 +558,7 @@ impl World {
                         .map(|l| {
                             json!({
                                 "id": l.id, "name": l.name, "status": l.status, "stage": "trigger",
-                                "allow_failure": false, "started_at": time(l.started),
+                                "allow_failure": l.may_fail, "started_at": time(l.started),
                                 "downstream_pipeline": l.child.as_ref().map(|c| self.gitlab(c)),
                             })
                         })
@@ -1051,7 +1055,8 @@ impl Reader {
                 NotifyKind::BlockingFailure => {
                     self.told.insert(news.pipeline_id);
                 }
-                NotifyKind::Finished if row.is_some_and(fails) => {
+                // The title says `deployed_with_failure`, or how it ended.
+                NotifyKind::Deployed | NotifyKind::Finished if row.is_some_and(fails) => {
                     self.told.insert(news.pipeline_id);
                 }
                 _ => {}
