@@ -41,7 +41,7 @@ SPDX-License-Identifier: Apache-2.0
   {/each}
 
   {#each maps as entry (entry.path)}
-    {@const table = entry.path.slice(0, -2)}
+    {const table = $derived(entry.path.slice(0, -2))}
     <KeyValueField
       {entry}
       path={table}

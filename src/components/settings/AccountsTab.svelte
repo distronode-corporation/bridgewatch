@@ -156,13 +156,13 @@ SPDX-License-Identifier: Apache-2.0
         {onedit}
       />
       {#each signInFields as entry (entry.path)}
-        {@const path = concretePath(entry.path, name)}
+        {const path = $derived(concretePath(entry.path, name))}
         <Field {entry} {path} value={getAt(config, path)} onedit={(edits) => editAccount(name, edits)} />
       {/each}
     </Section>
     <Section title="Server">
       {#each serverFields as entry (entry.path)}
-        {@const path = concretePath(entry.path, name)}
+        {const path = $derived(concretePath(entry.path, name))}
         <Field {entry} {path} value={getAt(config, path)} onedit={(edits) => editAccount(name, edits)} />
       {/each}
       {#if switchNotes[name]}
@@ -171,7 +171,7 @@ SPDX-License-Identifier: Apache-2.0
     </Section>
     <Section title="Advanced" collapsible>
       {#each advancedFields as entry (entry.path)}
-        {@const path = concretePath(entry.path, name)}
+        {const path = $derived(concretePath(entry.path, name))}
         <Field {entry} {path} value={getAt(config, path)} onedit={(edits) => editAccount(name, edits)} />
       {/each}
     </Section>

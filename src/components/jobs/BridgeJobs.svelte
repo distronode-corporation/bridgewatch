@@ -171,7 +171,7 @@ SPDX-License-Identifier: Apache-2.0
          with the rest. A dead bridge's reason is in the status column. -->
     <span class="links flex w-12 shrink-0 items-center justify-end gap-0.5">
       {#if workflowRun}
-        {@const runUrl = bridge.web_url ?? bridge.child_url}
+        {const runUrl = $derived(bridge.web_url ?? bridge.child_url)}
         {#if runUrl}
           <a
             href={runUrl}
@@ -184,8 +184,8 @@ SPDX-License-Identifier: Apache-2.0
           >
         {/if}
       {:else}
-        {@const childUrl = bridge.child_url}
-        {@const jobUrl = bridge.web_url}
+        {const childUrl = $derived(bridge.child_url)}
+        {const jobUrl = $derived(bridge.web_url)}
         {#if childUrl}
           <a
             href={childUrl}
