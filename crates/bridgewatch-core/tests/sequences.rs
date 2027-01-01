@@ -1,0 +1,944 @@
+// SPDX-FileCopyrightText: Distronode Corporation
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! What happens BETWEEN polls. Every other test shows the poller one picture, or a few
+//! that somebody thought of. Here a project goes its own way: jobs start, pass, fail and
+//! are run again, pushes arrive, pipelines are cancelled and deleted, requests fail and
+//! bridgewatch is restarted, and any number of these things happen before the next poll.
+//! Two rules have to hold after every one of those polls:
+//!
+//! 1. What is on screen does not depend on what was seen before: see
+//!    [`what_is_shown_is_what_a_first_look_would_show`].
+//! 2. "Fixed again" belongs to one failure that was told: see
+//!    [`fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other`].
+//!
+//! The sequences are made up from [`SEED`], so they are the same on every machine. A test
+//! that fails prints the seed, the number of the sequence and what happened in it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use bridgewatch_core::client::http::{HttpRequest, HttpResponse, Transport};
+use bridgewatch_core::client::{CiClient, ClientError, RequestRing};
+use bridgewatch_core::config::Config;
+use bridgewatch_core::notify::NotifyKind;
+use bridgewatch_core::poll::{Poller, Tick};
+use bridgewatch_core::token::Secret;
+use bridgewatch_core::verdict::{IconState, PipelineView, WatchView};
+use serde_json::{Value, json};
+
+/// What every sequence is made from. Another number is another set of sequences.
+const SEED: u64 = 0x2026_1231;
+/// How many sequences each of the two tests walks for each [`Kind`].
+const SEQUENCES: u64 = 250;
+/// How many polls one of them has.
+const POLLS: u64 = 24;
+
+/// SplitMix64: a few lines, and the same numbers everywhere.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn percent(&mut self, chance: usize) -> bool {
+        self.below(100) < chance
+    }
+
+    fn of<T: Clone>(&mut self, all: &[T]) -> Option<T> {
+        (!all.is_empty()).then(|| all[self.below(all.len())].clone())
+    }
+}
+
+/// Whose answers the world gives.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    /// A parent pipeline with jobs of its own and trigger jobs, one of them nested.
+    GitLab,
+    /// A push with three workflow runs, each one a row.
+    GitHubRuns,
+    /// The same with `group = "commit"`: the push is the row.
+    GitHubCommits,
+}
+
+/// A job. Its status is GitLab's word.
+#[derive(Debug, Clone)]
+struct Job {
+    id: u64,
+    name: &'static str,
+    status: &'static str,
+    may_fail: bool,
+    started: Option<u64>,
+    /// The job it waits for.
+    needs: Option<&'static str>,
+}
+
+/// A trigger job and its child, once it has one.
+#[derive(Debug, Clone)]
+struct Lane {
+    id: u64,
+    name: &'static str,
+    /// `strategy: depend`: it has the status of its child.
+    waits: bool,
+    status: &'static str,
+    started: Option<u64>,
+    child: Option<Pipe>,
+    /// What the child will be.
+    plan: Pipe,
+}
+
+/// A pipeline or a workflow run. For [`Kind::GitHubRuns`] and [`Kind::GitHubCommits`]
+/// also the push, whose lanes are its runs.
+#[derive(Debug, Clone)]
+struct Pipe {
+    id: u64,
+    status: &'static str,
+    created: u64,
+    /// Moves with the status and with nothing else, as little as GitLab promises.
+    updated: u64,
+    jobs: Vec<Job>,
+    lanes: Vec<Lane>,
+}
+
+fn live(status: &str) -> bool {
+    matches!(status, "created" | "pending" | "running")
+}
+
+impl Pipe {
+    fn new(jobs: Vec<Job>, lanes: Vec<Lane>) -> Self {
+        Self {
+            id: 0,
+            status: "created",
+            created: 0,
+            updated: 0,
+            jobs,
+            lanes,
+        }
+    }
+
+    /// Bring everything in line after something changed, from the bottom up.
+    fn settle(&mut self, now: u64) {
+        let of: HashMap<&str, &str> = self.jobs.iter().map(|j| (j.name, j.status)).collect();
+        for job in &mut self.jobs {
+            let Some(needs) = job.needs else { continue };
+            job.status = match (job.status, of[needs]) {
+                ("created", "success") => "pending",
+                ("created", "failed" | "canceled" | "skipped") => "skipped",
+                ("skipped", "pending" | "running") => "created",
+                (own, _) => own,
+            };
+        }
+        let mut all: Vec<(&str, bool)> = Vec::new();
+        for job in &self.jobs {
+            // A job that waits for an optional manual one stays `created` and does not
+            // keep its pipeline from ending.
+            let stranded =
+                job.status == "created" && job.needs.is_some_and(|needs| of[needs] == "manual");
+            if !stranded && job.status != "manual" {
+                all.push((job.status, job.may_fail));
+            }
+        }
+        for lane in &mut self.lanes {
+            if let Some(child) = &mut lane.child {
+                child.settle(now);
+                if lane.waits {
+                    lane.status = match child.status {
+                        "created" => "pending",
+                        "skipped" => "failed",
+                        other => other,
+                    };
+                }
+            }
+            all.push((lane.status, false));
+        }
+        let some = |wanted: &str| all.iter().any(|(s, _)| *s == wanted);
+        let status = if all.iter().any(|(s, _)| live(s)) {
+            match all.iter().all(|(s, _)| matches!(*s, "created" | "pending")) {
+                true => "pending",
+                false => "running",
+            }
+        } else if all.iter().any(|(s, may)| *s == "failed" && !may) {
+            "failed"
+        } else if some("canceled") {
+            "canceled"
+        } else {
+            "success"
+        };
+        if status != self.status {
+            self.status = status;
+            self.updated = now;
+        }
+    }
+
+    /// Every pipeline in here, itself first, by the lanes that lead to it.
+    fn paths(&self) -> Vec<Vec<usize>> {
+        let mut out = vec![Vec::new()];
+        for (n, lane) in self.lanes.iter().enumerate() {
+            for below in lane.child.iter().flat_map(Pipe::paths) {
+                out.push([vec![n], below].concat());
+            }
+        }
+        out
+    }
+
+    fn at(&mut self, path: &[usize]) -> &mut Pipe {
+        path.iter().fold(self, |pipe, n| {
+            pipe.lanes[*n].child.as_mut().expect("the path was taken")
+        })
+    }
+
+    /// Whether anything in here still moves.
+    fn moves(&self) -> bool {
+        live(self.status)
+            || self
+                .lanes
+                .iter()
+                .filter_map(|l| l.child.as_ref())
+                .any(Pipe::moves)
+    }
+
+    /// What its children say, all the way down.
+    fn below(&self) -> Vec<(u64, &'static str, u64)> {
+        let children = self.lanes.iter().filter_map(|l| l.child.as_ref());
+        children
+            .flat_map(|c| [vec![(c.id, c.status, c.updated)], c.below()].concat())
+            .collect()
+    }
+}
+
+/// The project, and what goes wrong with the next poll.
+#[derive(Debug)]
+struct World {
+    kind: Kind,
+    now: u64,
+    ids: u64,
+    /// What a push starts.
+    plan: Pipe,
+    /// The pipelines there are, oldest first.
+    pipes: Vec<Pipe>,
+    /// A request whose URL has this in it is answered with this status.
+    refuses: Option<(String, u16)>,
+    /// What happened, for the message of a test that fails.
+    story: Vec<String>,
+}
+
+fn job(name: &'static str) -> Job {
+    Job {
+        id: 0,
+        name,
+        status: "pending",
+        may_fail: false,
+        started: None,
+        needs: None,
+    }
+}
+
+fn lane(name: &'static str, waits: bool, plan: Pipe) -> Lane {
+    Lane {
+        id: 0,
+        name,
+        waits,
+        status: "created",
+        started: None,
+        child: None,
+        plan,
+    }
+}
+
+impl World {
+    fn new(kind: Kind, dice: &mut Dice) -> Self {
+        let after = |name, needs| Job {
+            status: "created",
+            needs: Some(needs),
+            ..job(name)
+        };
+        let plan = match kind {
+            Kind::GitLab => {
+                let scan = lane(
+                    "trigger:scan",
+                    dice.percent(60),
+                    Pipe::new(vec![job("scan")], vec![]),
+                );
+                let app = Pipe::new(vec![job("unit"), job("lint")], vec![scan]);
+                let docs = Pipe::new(vec![job("spell"), job("lint")], vec![]);
+                let mut jobs = vec![job("build"), after("deploy", "build")];
+                jobs.push(Job {
+                    may_fail: true,
+                    ..job("flaky")
+                });
+                if dice.percent(30) {
+                    jobs.push(Job {
+                        status: "manual",
+                        may_fail: true,
+                        ..job("approve")
+                    });
+                    jobs.push(after("publish", "approve"));
+                }
+                let app = lane("trigger:app", dice.percent(60), app);
+                let docs = lane("trigger:docs", dice.percent(60), docs);
+                Pipe::new(jobs, vec![app, docs])
+            }
+            Kind::GitHubRuns | Kind::GitHubCommits => {
+                let run = |name, jobs| lane(name, true, Pipe::new(jobs, vec![]));
+                let runs = [
+                    run("CI", vec![job("build"), job("lint")]),
+                    run("Deploy", vec![job("deploy"), job("lint")]),
+                    run("Docs", vec![job("spell")]),
+                ];
+                Pipe::new(vec![], runs.to_vec())
+            }
+        };
+        Self {
+            kind,
+            now: 0,
+            ids: 100,
+            plan,
+            pipes: Vec::new(),
+            refuses: None,
+            story: Vec::new(),
+        }
+    }
+
+    fn id(&mut self) -> u64 {
+        self.ids += 1;
+        self.ids
+    }
+
+    /// Give a pipeline its numbers. A workflow run exists with its push, a child only
+    /// when its trigger job has run.
+    fn start(&mut self, plan: &Pipe) -> Pipe {
+        let mut pipe = plan.clone();
+        pipe.id = self.id();
+        (pipe.created, pipe.updated) = (self.now, self.now);
+        for job in &mut pipe.jobs {
+            job.id = self.id();
+        }
+        for lane in &mut pipe.lanes {
+            lane.id = self.id();
+            if self.kind != Kind::GitLab {
+                lane.child = Some(self.start(&lane.plan));
+            }
+        }
+        pipe
+    }
+
+    fn push(&mut self) -> String {
+        let plan = self.plan.clone();
+        let pipe = self.start(&plan);
+        let id = pipe.id;
+        self.pipes.push(pipe);
+        if self.pipes.len() > 5 {
+            self.pipes.remove(0);
+        }
+        format!("push {id}")
+    }
+
+    /// Every job of every pipeline that `which` picks: the pipeline, the lanes that lead
+    /// down from it, and the job.
+    fn jobs(&self, which: impl Fn(&Job) -> bool) -> Vec<(usize, Vec<usize>, usize)> {
+        let mut out = Vec::new();
+        for (n, pipe) in self.pipes.iter().enumerate() {
+            for path in pipe.paths() {
+                let jobs = pipe.clone().at(&path).jobs.clone();
+                let picked = jobs.iter().enumerate().filter(|(_, job)| which(job));
+                out.extend(picked.map(|(j, _)| (n, path.clone(), j)));
+            }
+        }
+        out
+    }
+
+    /// A lane whose trigger job has not run yet.
+    fn unborn(&self) -> Vec<(usize, Vec<usize>, usize)> {
+        let mut out = Vec::new();
+        for (n, pipe) in self.pipes.iter().enumerate() {
+            for path in pipe.paths() {
+                let lanes = pipe.clone().at(&path).lanes.clone();
+                let waiting = lanes.iter().enumerate();
+                let waiting = waiting.filter(|(_, l)| l.child.is_none() && live(l.status));
+                out.extend(waiting.map(|(l, _)| (n, path.clone(), l)));
+            }
+        }
+        out
+    }
+
+    fn end_of(dice: &mut Dice) -> &'static str {
+        match dice.percent(60) {
+            true => "success",
+            false => "failed",
+        }
+    }
+
+    /// Run a job again. It gets a new id, as on both providers.
+    fn rerun(&mut self, n: usize, path: &[usize], j: usize, status: &'static str) -> String {
+        let (id, now) = (self.id(), self.now);
+        let job = &mut self.pipes[n].at(path).jobs[j];
+        (job.id, job.status, job.started) = (id, status, (!live(status)).then_some(now));
+        format!("{} again: {status}", job.name)
+    }
+
+    /// One thing happens.
+    fn step(&mut self, dice: &mut Dice) {
+        self.now += 1 + dice.below(40) as u64;
+        let now = self.now;
+        let done = |job: &Job| matches!(job.status, "success" | "failed" | "canceled");
+        let what = match dice.below(20) {
+            0 => self.push(),
+            // A job or a whole pipeline runs again and is seen doing so.
+            1 | 2 => match dice.of(&self.jobs(|job| job.status == "failed")) {
+                Some((n, path, j)) => self.rerun(n, &path, j, "pending"),
+                None => self.push(),
+            },
+            // All of a pipeline runs again and has ended before anybody looks.
+            3 | 4 => match dice.of(&self.jobs(done)) {
+                Some((n, path, _)) => {
+                    let count = self.pipes[n].at(&path).jobs.len();
+                    // It was running in between, and that moves the time.
+                    self.pipes[n].at(&path).jobs[0].status = "running";
+                    self.pipes[n].settle(now);
+                    self.now += 5;
+                    let mut said = Vec::new();
+                    for j in 0..count {
+                        let status = self.pipes[n].at(&path).jobs[j].status;
+                        if !matches!(status, "manual" | "created" | "skipped") {
+                            said.push(self.rerun(n, &path, j, Self::end_of(dice)));
+                        }
+                    }
+                    said.join(", ")
+                }
+                None => self.push(),
+            },
+            5 => match dice.of(&self.jobs(|job| job.status == "manual")) {
+                Some((n, path, j)) => self.rerun(n, &path, j, "pending"),
+                None => return,
+            },
+            6 if self.pipes.len() > 1 => {
+                let n = dice.below(self.pipes.len());
+                match dice.percent(50) && self.kind == Kind::GitLab {
+                    true => format!("{} is deleted", self.pipes.remove(n).id),
+                    false => {
+                        for path in self.pipes[n].paths() {
+                            let pipe = self.pipes[n].at(&path);
+                            let jobs = pipe.jobs.iter_mut().map(|j| &mut j.status);
+                            let lanes = pipe.lanes.iter_mut().filter(|l| l.child.is_none());
+                            let waiting = jobs.chain(lanes.map(|l| &mut l.status));
+                            waiting.filter(|s| live(s)).for_each(|s| *s = "canceled");
+                        }
+                        format!("{} is canceled", self.pipes[n].id)
+                    }
+                }
+            }
+            roll => {
+                let moving = self.jobs(|job| matches!(job.status, "pending" | "running"));
+                match (dice.of(&moving), dice.of(&self.unborn())) {
+                    (at, Some((n, path, l))) if at.is_none() || roll % 4 == 0 => {
+                        let lane = self.pipes[n].at(&path).lanes[l].clone();
+                        let child = self.start(&lane.plan);
+                        let what = format!("{} starts {}", lane.name, child.id);
+                        let lane = &mut self.pipes[n].at(&path).lanes[l];
+                        (lane.child, lane.started) = (Some(child), Some(now));
+                        if !lane.waits {
+                            lane.status = "success";
+                        }
+                        what
+                    }
+                    (Some((n, path, j)), _) => {
+                        let job = &mut self.pipes[n].at(&path).jobs[j];
+                        match job.status {
+                            "pending" => (job.status, job.started) = ("running", Some(now)),
+                            _ => job.status = Self::end_of(dice),
+                        }
+                        format!("{} {}", job.name, job.status)
+                    }
+                    (None, _) => self.push(),
+                }
+            }
+        };
+        let now = self.now;
+        self.pipes.iter_mut().for_each(|pipe| pipe.settle(now));
+        self.story.push(what);
+    }
+
+    /// Everything that still moves passes, and then a push passes as a whole.
+    fn all_pass(&mut self) {
+        self.push();
+        for _ in 0..4 {
+            self.now += 60;
+            for (n, path, l) in self.unborn() {
+                let plan = self.pipes[n].at(&path).lanes[l].plan.clone();
+                let child = self.start(&plan);
+                let lane = &mut self.pipes[n].at(&path).lanes[l];
+                (lane.child, lane.started, lane.status) = (Some(child), Some(self.now), "success");
+            }
+            for (n, path, j) in self.jobs(|job| matches!(job.status, "pending" | "running")) {
+                let job = &mut self.pipes[n].at(&path).jobs[j];
+                (job.status, job.started) = ("success", Some(self.now));
+            }
+            let now = self.now;
+            self.pipes.iter_mut().for_each(|pipe| pipe.settle(now));
+        }
+        self.story.push("everything passes".into());
+    }
+
+    fn time(&self, at: u64) -> String {
+        let base: jiff::Timestamp = "2026-12-01T00:00:00Z".parse().expect("a time");
+        (base + jiff::SignedDuration::from_secs(at as i64)).to_string()
+    }
+
+    fn gitlab(&self, pipe: &Pipe) -> Value {
+        json!({
+            "id": pipe.id, "iid": pipe.id, "project_id": 1, "sha": format!("{:040x}", pipe.id),
+            "ref": "main", "source": "push", "status": pipe.status,
+            "created_at": self.time(pipe.created), "updated_at": self.time(pipe.updated),
+        })
+    }
+
+    /// GitHub's two words for one of GitLab's.
+    fn github(status: &str) -> (&'static str, Option<&'static str>) {
+        match status {
+            "created" | "pending" => ("queued", None),
+            "running" => ("in_progress", None),
+            "success" => ("completed", Some("success")),
+            "failed" => ("completed", Some("failure")),
+            _ => ("completed", Some("cancelled")),
+        }
+    }
+
+    /// The pipeline with this id, a child or a run as well as a parent.
+    fn find(&self, id: u64) -> Option<Pipe> {
+        self.pipes.iter().find_map(|pipe| {
+            let mut paths = pipe.paths().into_iter();
+            paths.find_map(|path| Some(pipe.clone().at(&path).clone()).filter(|p| p.id == id))
+        })
+    }
+
+    fn answer(&self, path: &str) -> Option<Value> {
+        let listed = |path: &str| path.split('?').next().map(str::to_string);
+        let parts: Vec<String> = listed(path)?.split('/').map(str::to_string).collect();
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let time = |at: Option<u64>| at.map(|at| self.time(at));
+        match parts.as_slice() {
+            [.., "projects", "1", "pipelines"] => {
+                Some(self.pipes.iter().rev().map(|p| self.gitlab(p)).collect())
+            }
+            [.., "pipelines", id, "jobs"] => {
+                let jobs = self.find(id.parse().ok()?)?.jobs.into_iter();
+                Some(
+                    jobs.map(|j| {
+                        json!({
+                            "id": j.id, "name": j.name, "status": j.status, "stage": "test",
+                            "allow_failure": j.may_fail, "started_at": time(j.started),
+                        })
+                    })
+                    .collect(),
+                )
+            }
+            [.., "pipelines", id, "bridges"] => {
+                let lanes = self.find(id.parse().ok()?)?.lanes.into_iter();
+                Some(
+                    lanes
+                        .map(|l| {
+                            json!({
+                                "id": l.id, "name": l.name, "status": l.status, "stage": "trigger",
+                                "allow_failure": false, "started_at": time(l.started),
+                                "downstream_pipeline": l.child.as_ref().map(|c| self.gitlab(c)),
+                            })
+                        })
+                        .collect(),
+                )
+            }
+            [.., "actions", "runs"] => {
+                let mut runs = Vec::new();
+                for push in &self.pipes {
+                    for run in &push.lanes {
+                        let child = run.child.as_ref().expect("a run exists with its push");
+                        let (status, conclusion) = Self::github(child.status);
+                        runs.push(json!({
+                            "id": child.id, "name": run.name, "run_number": child.id,
+                            "head_sha": format!("{:040x}", push.id), "head_branch": "main",
+                            "event": "push", "status": status, "conclusion": conclusion,
+                            "created_at": self.time(push.created),
+                            "updated_at": self.time(child.updated),
+                            "run_started_at": self.time(push.created),
+                        }));
+                    }
+                }
+                runs.reverse();
+                Some(json!({ "total_count": runs.len(), "workflow_runs": runs }))
+            }
+            [.., "actions", "runs", id, "jobs"] => {
+                let jobs = self.find(id.parse().ok()?)?.jobs;
+                let jobs: Vec<Value> = jobs
+                    .iter()
+                    .map(|j| {
+                        let (status, conclusion) = Self::github(j.status);
+                        json!({
+                            "id": j.id, "name": j.name, "status": status,
+                            "conclusion": conclusion, "started_at": time(j.started),
+                        })
+                    })
+                    .collect();
+                Some(json!({ "total_count": jobs.len(), "jobs": jobs }))
+            }
+            [.., "annotations"] => Some(json!([])),
+            _ => None,
+        }
+    }
+}
+
+/// The world, as a server.
+#[derive(Debug, Clone)]
+struct Server(Arc<Mutex<World>>);
+
+impl Server {
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.0
+            .lock()
+            .expect("nothing panics while it holds the world")
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Server {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ClientError> {
+        let world = self.world();
+        if let Some((part, status)) = &world.refuses
+            && request.url.contains(part)
+        {
+            return Ok(HttpResponse::plain(*status, "{}"));
+        }
+        Ok(match world.answer(&request.path) {
+            Some(body) => HttpResponse::plain(200, &body.to_string()),
+            None => HttpResponse::plain(404, "{}"),
+        })
+    }
+}
+
+/// The settings of one sequence.
+fn settings(kind: Kind, dice: &mut Dice) -> Config {
+    let account = match kind {
+        Kind::GitLab => "",
+        _ => "provider = \"github\"\n",
+    };
+    let project = match kind {
+        Kind::GitLab => "1",
+        _ => "\"acme-corp/monorepo\"",
+    };
+    let mut watch = String::new();
+    if kind == Kind::GitHubCommits {
+        watch += "group = \"commit\"\n";
+    }
+    if dice.percent(60) {
+        watch += "deploy_markers = [\"deploy\"]\n";
+    }
+    if dice.percent(50) {
+        watch += "dive = { depth = 2 }\n";
+    }
+    let jobs = [
+        "",
+        "\"lint\" = \"ignore\"",
+        "\"lint\" = \"warning\"",
+        "\"lint\" = \"ignore\", \"scan\" = \"ignore\"",
+        "\"trigger:docs\" = \"ignore\", \"Docs\" = \"ignore\"",
+    ];
+    watch += &format!("jobs = {{ {} }}\n", jobs[dice.below(jobs.len())]);
+    let raw = format!(
+        r#"
+        [accounts.a]
+        token = {{ env = "T" }}
+        rate_limit_backoff = {{ max_secs = 1 }}
+        {account}
+        [[watches]]
+        id = "w"
+        account = "a"
+        project = {project}
+        ref = "main"
+        sources = ["push"]
+        poll = {{ live_secs = 1, idle_secs = 1 }}
+        {watch}
+        "#
+    );
+    bridgewatch_core::config::parse_str(&raw, std::path::Path::new("t.toml"))
+        .expect("the settings load")
+        .config
+}
+
+fn poller(config: &Config, server: &Server) -> Poller {
+    let ring = RequestRing::new(1);
+    let client = bridgewatch_core::client::client_for(
+        &config.accounts["a"],
+        &Secret::new("T"),
+        Arc::new(server.clone()),
+        ring.clone(),
+    )
+    .expect("a client");
+    let clients: BTreeMap<String, Arc<dyn CiClient>> = BTreeMap::from([("a".into(), client)]);
+    Poller::with_clients(config, clients, ring).expect("a poller")
+}
+
+/// What one sequence came to: nothing, or what was wrong after which poll.
+type Outcome = Result<(), String>;
+
+/// A file for the notifications that were sent, gone with the sequence.
+struct LedgerFile(PathBuf);
+
+impl Drop for LedgerFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("lock"));
+    }
+}
+
+/// Walk every sequence of every kind side by side, so that the second a poller waits
+/// after a refused request is waited once.
+async fn walk<F>(sequence: impl Fn(Kind, u64) -> F)
+where
+    F: Future<Output = Outcome>,
+{
+    let mut report = String::new();
+    for kind in [Kind::GitLab, Kind::GitHubRuns, Kind::GitHubCommits] {
+        let all = (0..SEQUENCES).map(|n| sequence(kind, n));
+        let outcomes = futures_util::future::join_all(all).await;
+        let wrong: Vec<(usize, String)> = outcomes
+            .into_iter()
+            .enumerate()
+            .filter_map(|(n, outcome)| Some((n, outcome.err()?)))
+            .collect();
+        if let Some((n, shortest)) = wrong.iter().min_by_key(|(_, text)| text.len()) {
+            report += &format!(
+                "\n{kind:?}: {} of {SEQUENCES} sequences. Number {n}:\n{shortest}\n",
+                wrong.len()
+            );
+        }
+    }
+    assert!(report.is_empty(), "seed {SEED:#x}\n{report}");
+}
+
+/// The first number of a sequence. The two tests walk different ones.
+fn dice(test: u64, kind: Kind, n: u64) -> Dice {
+    let mut first = Dice(SEED ^ (test << 40) ^ ((kind as u64) << 32) ^ n);
+    Dice(first.next())
+}
+
+fn watch(tick: &Tick) -> &WatchView {
+    &tick.snapshot.watches[0]
+}
+
+/// ⛔ A poller that has been running for hours shows the rows that one shows that was
+/// started this second, all of them and everything about them. What it keeps is there to
+/// save requests, never to answer for something that has changed since.
+///
+/// Three things differ on purpose, and nothing else may:
+///
+/// - After a request that was refused, the running one still shows what it last read. It
+///   is compared again after the next poll that reads everything.
+/// - A job that runs again in a child pipeline, when everything had ended and a trigger
+///   job on the way to it does not wait for its child. GitLab leaves the parent as it was
+///   then, so nothing says that there is something to read (docs/verdicts.md, "Known
+///   limits"). Such a row is compared again when its parent has changed.
+/// - Nothing on GitHub: a run that is started again always says so.
+#[tokio::test]
+async fn what_is_shown_is_what_a_first_look_would_show() {
+    walk(|kind, n| async move {
+        let mut dice = dice(1, kind, n);
+        let config = settings(kind, &mut dice);
+        let server = Server(Arc::new(Mutex::new(World::new(kind, &mut dice))));
+        let mut running = poller(&config, &server);
+        // What each pipeline and its children said when the running one last read them,
+        // for those in which nothing moved any more.
+        let mut ended: HashMap<u64, _> = HashMap::new();
+        for _ in 0..POLLS {
+            for _ in 0..dice.below(7) {
+                server.world().step(&mut dice);
+            }
+            let refused = dice.percent(8).then(|| {
+                let part = dice.of(&["pipelines?", "runs?", "/jobs", "/bridges"]);
+                let status = dice.of(&[403, 404, 500]);
+                (part.unwrap_or_default().to_string(), status.unwrap_or(500))
+            });
+            if let Some((part, status)) = refused {
+                let mut world = server.world();
+                world.story.push(format!("{status} for {part}"));
+                world.refuses = Some((part, status));
+            }
+            let mut shown = running.tick().await;
+            server.world().refuses = None;
+            if watch(&shown).error.is_some() {
+                // It sits out the next second.
+                tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+                shown = running.tick().await;
+            }
+            let first = poller(&config, &server).tick().await;
+            server.world().story.push("poll".into());
+
+            let mut quiet = Vec::new();
+            for pipe in &server.world().pipes {
+                let own = (pipe.status, pipe.updated);
+                match ended.get(&pipe.id) {
+                    Some((before, below)) if *before == own && *below != pipe.below() => {
+                        quiet.push(pipe.id);
+                    }
+                    _ if pipe.moves() => {
+                        ended.remove(&pipe.id);
+                    }
+                    _ => {
+                        ended.insert(pipe.id, (own, pipe.below()));
+                    }
+                }
+            }
+            if kind != Kind::GitLab {
+                quiet.clear();
+            }
+            let rows = |tick: &Tick| -> Vec<Value> {
+                let rows = watch(tick).rows.iter();
+                let rows = rows.filter(|row| !quiet.contains(&row.id));
+                rows.map(|row| serde_json::to_value(row).expect("a row"))
+                    .collect()
+            };
+            let (shown, first) = (rows(&shown), rows(&first));
+            if shown != first {
+                let said = |rows: &[Value]| -> String {
+                    let of = |row: &Value| {
+                        format!(
+                            "{} {} {} {}",
+                            row["id"], row["state"], row["live"], row["failures"]
+                        )
+                    };
+                    rows.iter().map(of).collect::<Vec<_>>().join("; ")
+                };
+                let story = server.world().story.join("\n  ");
+                return Err(format!(
+                    "  {story}\nshown:       {}\nfirst look:  {}\n{}",
+                    said(&shown),
+                    said(&first),
+                    toml_of(&config)
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await;
+}
+
+/// The settings a message shows.
+fn toml_of(config: &Config) -> String {
+    let watch = &config.watches[0];
+    format!(
+        "markers {:?}, depth {}, jobs {:?}",
+        watch.deploy_markers, watch.dive.depth, watch.jobs
+    )
+}
+
+fn passed(row: &PipelineView) -> bool {
+    !row.live
+        && matches!(
+            row.state,
+            IconState::Deployed | IconState::SucceededNoDeploy
+        )
+}
+
+/// ⛔ "Fixed again" is said for a failure that was told, and once: never when nothing was
+/// told since the last time, and always when what was told has passed or a newer pipeline
+/// has. Also when bridgewatch was started again in between.
+///
+/// Two things are so on purpose:
+///
+/// - What had failed when bridgewatch first looked is not told, it is old. That it is
+///   fixed is news.
+/// - A failure of a pipeline that is older than one that has passed already is told, but
+///   the watch is not failing for it, so nothing has to be fixed.
+#[tokio::test]
+async fn fixed_again_is_said_once_for_a_failure_that_was_told_and_for_no_other() {
+    walk(|kind, n| async move {
+        let mut dice = dice(2, kind, n);
+        let config = settings(kind, &mut dice);
+        let server = Server(Arc::new(Mutex::new(World::new(kind, &mut dice))));
+        let file = format!("bw-sequence-{}-{kind:?}-{n}", std::process::id());
+        let file = LedgerFile(std::env::temp_dir().join(file));
+        let start = || poller(&config, &server).with_ledger(file.0.clone());
+        let mut running = start();
+        // The newest pipeline whose failure was told and not said to be fixed.
+        let mut told: Option<u64> = None;
+        let mut at_start = false;
+        for poll in 0..=POLLS {
+            if poll == POLLS {
+                server.world().all_pass();
+            } else {
+                for _ in 0..dice.below(7) {
+                    server.world().step(&mut dice);
+                }
+            }
+            if poll > 0 && dice.percent(10) {
+                server.world().story.push("restart".into());
+                running = start();
+            }
+            let tick = running.tick().await;
+            let rows = &watch(&tick).rows;
+            let wrong = |what: &str| {
+                let story = server.world().story.join("\n  ");
+                let row =
+                    |r: &PipelineView| format!("{} {} {} {:?}", r.id, r.state, r.live, r.failures);
+                let rows = rows.iter().map(row).collect::<Vec<_>>().join("; ");
+                Err(format!(
+                    "  {story}\n{what}\nrows: {rows}\n{}",
+                    toml_of(&config)
+                ))
+            };
+            let news: Vec<(u64, &str)> = tick
+                .notifications
+                .iter()
+                .map(|n| (n.pipeline_id, n.kind.as_str()))
+                .collect();
+            server.world().story.push(format!("poll: {news:?}"));
+            if poll == 0 {
+                at_start = rows.iter().any(|row| !row.failures.is_empty());
+            }
+            for news in &tick.notifications {
+                let id = news.pipeline_id;
+                let row = rows.iter().find(|row| row.id == id).expect("its row");
+                let failed = matches!(
+                    row.state,
+                    IconState::Failed | IconState::DeployedWithFailure
+                );
+                match news.kind {
+                    NotifyKind::Recovered if told.is_none() && !at_start => {
+                        return wrong("fixed again, and no failure was told");
+                    }
+                    NotifyKind::Recovered => (told, at_start) = (None, false),
+                    NotifyKind::BlockingFailure => {}
+                    NotifyKind::Finished if failed => {}
+                    _ => continue,
+                }
+                if news.kind != NotifyKind::Recovered
+                    && !rows.iter().any(|row| row.id > id && passed(row))
+                {
+                    told = told.max(Some(id));
+                }
+            }
+            let newest = rows
+                .iter()
+                .filter(|row| !row.live)
+                .filter(|row| passed(row) || !row.failures.is_empty())
+                .max_by_key(|row| row.id);
+            if let Some(newest) = newest
+                && passed(newest)
+                && told.is_some_and(|told| told <= newest.id)
+                && !rows.iter().any(|row| row.id > newest.id && row.live)
+            {
+                return wrong("a failure was told, it has passed, and nothing says so");
+            }
+        }
+        Ok(())
+    })
+    .await;
+}
