@@ -10,8 +10,10 @@ Notifications are for news, so bridgewatch says each thing once:
 - **"Fixed again"** (`notify.recovered`, on by default): when a watch whose newest
   settled pipeline failed gets a newer one that passes, that push says "deployed, fixed
   again" (or "succeeded_no_deploy, fixed again") instead of its usual deploy or finish
-  notification. On a failing watch, a deploy is announced when its pipeline finishes: as
-  "fixed again" if it passed, or as "deployed" with a "blocking failure" if it didn't.
+  notification. So does a pipeline that showed a failure while it still ran, when the failed
+  job is run again and passes. On a failing watch, a deploy is announced when its pipeline
+  finishes: as "fixed again" if it passed, or as "deployed" with a "blocking failure" if it
+  didn't. A deploy beside a failure that its own pipeline shows is announced at once.
   Cancelled and parked pipelines neither break nor fix a watch. A green pipeline that is
   older than the failed one never counts as the fix: not while a newer one is still running
   (a new push, or the failed one being retried), and not after the failed one was deleted.

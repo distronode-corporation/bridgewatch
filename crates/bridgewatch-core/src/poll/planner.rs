@@ -68,7 +68,8 @@ pub const GITLAB_COM_FREE_PROPOSED_PER_MINUTE: usize = 100;
 /// pipeline costs its `/jobs` and `/bridges`; each child costs one `/jobs`.
 /// A live pipeline is re-fetched every tick, so for a live estate this is the
 /// steady state, not a cold-start spike. `dive.depth` above 1 adds a
-/// `/bridges` per walked child and is not modelled here.
+/// `/bridges` per walked child, and so does a child on the last level that failed
+/// for ignored jobs alone, once. Neither is modelled here.
 pub fn live_tick_requests(watches: &[&[usize]]) -> usize {
     watches
         .iter()

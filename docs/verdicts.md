@@ -8,7 +8,7 @@
 | `deployed_with_failure` | <img src="../src-tauri/icons/tray/color/deployed_with_failure@1x.png" width="22" height="22" alt=""> amber triangle | A marker succeeded, and a sibling bridge failed or a blocking job failed around it, under the default `downgrade` policies. |
 | `deployed` | <img src="../src-tauri/icons/tray/color/deployed@1x.png" width="22" height="22" alt=""> green filled check | A marker succeeded, no other marker can still move, and nothing is holding it back. |
 | `running` | <img src="../src-tauri/icons/tray/color/running@1x.png" width="22" height="22" alt=""> blue arrows | A marker is in flight (even after another one succeeded), or (with no marker) something is still running. |
-| `canceled` | <img src="../src-tauri/icons/tray/color/canceled@1x.png" width="22" height="22" alt=""> grey slash | The parent was canceled, or every marker was. A skipped pipeline ran nothing and is not listed. |
+| `canceled` | <img src="../src-tauri/icons/tray/color/canceled@1x.png" width="22" height="22" alt=""> grey slash | The parent was canceled, a child under a green trigger job was, or every marker was. A skipped pipeline ran nothing and is not listed. |
 | `parked_gate` | <img src="../src-tauri/icons/tray/color/parked_gate@1x.png" width="22" height="22" alt=""> amber hourglass | No marker, nothing running, nothing broken, and a manual job or bridge is waiting for a person. |
 | `succeeded_no_deploy` | <img src="../src-tauri/icons/tray/color/succeeded_no_deploy@1x.png" width="22" height="22" alt=""> green outline check | Everything settled green and no marker ran. Normal for a lane that does not deploy. |
 | `unknown` | <img src="../src-tauri/icons/tray/color/unknown@1x.png" width="22" height="22" alt=""> grey question mark | No data yet, the watch's pipelines could not be listed, the pipeline's job lists could not be read, or not all of them and what was read shows no failure, something in it is in a status this build does not know, or a verdict script failed. |
@@ -31,21 +31,41 @@ GitHub the "parent" is a workflow run (with no bridges), or with `group = "commi
 push, whose bridges are its runs and whose own jobs are empty. The same rules apply to
 both.
 
-A trigger job without `strategy: depend` turns green the moment its child pipeline
-exists, so the child says how that lane is doing: a bridge whose child is still going
-reads `running` even under a green trigger job (or `awaiting_gate`, when all that is left
-is a manual job, or `failed`, when a job has failed and nothing is left to run), as it does
-under a trigger job that waits, and keeps being checked until the child settles, even when
-the parent pipeline finished long before. Once the child has finished green, an optional
-manual job or trigger job left in it does not hold the bridge back: it reads `passed`, and
-what is waiting is still listed in `gates`.
+A bridge is a trigger job and its child pipeline, and the two do not always say the same:
+a trigger job without `strategy: depend` turns green the moment its child exists. So both
+count, and everything that was read of the child. The first line that fits is the bridge's
+verdict:
 
-A pipeline that says that it failed, the one of the row or a child, is never green on its
-own. Something on its own list has to be why, a failed job or trigger job, and your `ignore`
-or `warning` has to take that one out. A job with `allow_failure` never fails its pipeline,
-so it is not why. When nothing on the list is, the pipeline is `failed` itself: the row names
-it `pipeline failed` in `failures`, and a child by its trigger job. With `dive.depth = 1` the
-trigger jobs of a child are not read. To ignore one of those, read one level more.
+1. `failed` when a job in the child failed, a bridge of its own did, or the child or the
+   trigger job itself. Also while something else in the child still runs: the bridge is red
+   then, and keeps being checked until the child settles. A job that is run again does not
+   count as failed while the new attempt runs or after it passed.
+2. `running` while the child or the trigger job still goes, even when the parent pipeline
+   finished long before, or `awaiting_gate` when all that is left is a manual job.
+3. `canceled`, `skipped` or `awaiting_gate` when the trigger job says so.
+4. `unknown` when the trigger job or the child is in a status that is not known.
+5. `awaiting_gate`, `canceled` or `skipped` when the child says so.
+6. `passed_with_warnings` or `passed`. Once the child has finished green, an optional manual
+   job or trigger job left in it does not hold the bridge back. What is waiting is still
+   listed in `gates`.
+
+What you take out with `ignore` or `warning` does not count there, and it explains the
+status of the pipeline it is in. A pipeline that says that it failed, the one of the row or a
+child, is never green on its own. Something on its own list has to be why, a failed job or
+trigger job, and you have to take out every one that failed. Then the pipeline is green, and
+so is the trigger job that failed with it. A job with `allow_failure` never fails its
+pipeline, so it is not why. When nothing on the list is, the pipeline is `failed` itself: the
+row names it `pipeline failed` in `failures`, and a child by its trigger job.
+
+A trigger job that failed and may (`allow_failure`, or your `warning` for it) makes a warning
+of what failed in its child, and of nothing else: a child that still runs, waits for a person
+or is in a status that is not known is not green.
+
+With `dive.depth = 1` the trigger jobs of a child are not read, with one exception. When a
+child failed and you take out every job in it that did, one of its own trigger jobs may have
+failed too. bridgewatch asks for those then, which costs one more request for that child, once
+it has settled. A trigger job that failed there counts as a failure of the child,
+unless you take it out as well, and until there is an answer the row is `unknown`.
 
 The state is the first rule that matches:
 
@@ -78,7 +98,7 @@ The state is the first rule that matches:
    `unknown_statuses`). `"<job>" = "ignore"` under `[watches.jobs]` leaves such a job out,
    and with it the same word on the pipeline the job is in, and on a push or a trigger job
    that has the word from that pipeline. It explains no other word and no other pipeline, and
-   never a child that failed or still runs.
+   never a child that still runs.
 4. If a marker succeeded and no marker can still move: **`failed`** when a sibling failure or post-deploy failure
    applies with policy `fail`; **`deployed_with_failure`** when one applies with policy
    `downgrade`; otherwise **`deployed`**. A sibling failure is a failed or dead bridge
@@ -86,10 +106,10 @@ The state is the first rule that matches:
    failure is a blocking job that started after the marker, or a failure in the marker's
    own lane: in its own pipeline or, with `dive.depth` above 1, in a pipeline between
    the parent and it, or a failed or dead bridge under any of those, or the lane itself
-   when it failed and nothing in it says why, not even a job that you take out. Of the
-   marker's lane, `deploy_failures` lists what did not start after the marker and
-   `post_deploy_failures` what did, a bridge with no job to name by when its trigger job
-   started.
+   when it failed and nothing in it says why. Of the marker's lane, `deploy_failures` lists
+   what did not start after the marker and `post_deploy_failures` what did, a bridge with no
+   job to name by when its trigger job started. A lane that still runs, waits or was canceled
+   does not take `deployed` away.
 5. **`running`** if a marker is in flight, or there is no marker and something is live. The
    pipeline itself is, when it says so and neither a manual gate nor an ignored job is what it
    waits for: every job on the list may have finished while the next one is not listed yet.
@@ -98,7 +118,7 @@ The state is the first rule that matches:
    into whose child has not been read yet (it may not exist yet): a marker in there has
    not been seen.
 6. **`canceled`** if the parent was canceled (or skipped, when a watch has nothing
-   newer to show), or every marker was.
+   newer to show), a child was under a trigger job that is green, or every marker was.
 7. **`parked_gate`** if there is no marker, nothing is live, nothing blocking failed,
    and something is waiting on a manual gate. A marker that is itself a manual job counts
    as "no marker" here.

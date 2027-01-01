@@ -55,12 +55,30 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   which job it is and the word GitLab or GitHub sent. Give the job `"ignore"` under
   `[watches.jobs]` to leave it out, and the same word on its own pipeline with it. In the JSON the
   row has `unknown_statuses`.
+- **You see red earlier: a job that failed in a child pipeline counts at once**, also while
+  something else there still runs. Before, that row was `running` until nothing was left to run, or
+  `deployed` beside a deploy. Now it is `failed`, or `deployed_with_failure`, and the notification
+  comes then, once. The row is still live: it keeps being checked, and `wait` waits for its end.
+  Only a row whose deploy marker is still on its way stays `running` until that one ends. A failed
+  job that is run again does not count while the new attempt runs or after it passed, and
+  when it passed you are told "fixed again", also when its pipeline had not ended in between.
+- **A row is green when only jobs that you ignore or tolerate have failed.** A trigger job that
+  waits for its child pipeline fails with it, and so does a GitHub run with its job. That kept the
+  row `failed` even when `"ignore"` or `"warning"` took out every job that had failed there. Now it
+  is green and nothing is announced. All that failed has to be taken out, at every level that is
+  read, and nothing may be in a status that is not known. With `dive.depth = 1` the child's own
+  trigger jobs are asked for in this case, which is one more request for that child, once.
 - **A pipeline that says that it failed is never shown as passed or deployed without a reason.**
   That goes for the pipeline of a row and for a child pipeline, whatever its trigger job says. Only
   a failed job or trigger job on its own list that you leave out with `"ignore"` or `"warning"` is a
   reason. A job with `allow_failure` is none, because it never fails its pipeline. Without one the
   row is `failed` and says `pipeline failed`, or names the trigger job of the child. Before, such a
   row could be green when every job on the list had passed.
+- **A child pipeline is heard whatever its trigger job says.** One that was canceled, or that waits
+  for a person, under a trigger job that is green makes the row `canceled` or `parked_gate`. One
+  that still runs keeps the row `running` also when its trigger job was canceled, or failed and may.
+  A pipeline that waits for a person is `parked_gate` also when every job on its list has passed.
+  Before, such rows could be green.
 - **`wait` ends when there is nothing left to wait for.** With exit 4 when the pipeline it saw is
   deleted and no other one appears for as long as `--no-pipeline-grace`, and when a pipeline has
   ended and its jobs can no longer be read. Before, it could go on without end.

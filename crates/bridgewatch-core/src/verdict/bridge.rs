@@ -107,78 +107,79 @@ pub fn own_class(bridge: &Bridge, rules: &WatchRules) -> JobClass {
     classify_parts(&bridge.name, &bridge.status, bridge.allow_failure, rules)
 }
 
-/// Whether something of ONE pipeline that `ignore` takes out of the verdict has
-/// a status like this: then that is why the pipeline has it, and it says no more
-/// about the rest than the user asked to hear.
+/// Whether a pipeline's own status has a reason on its OWN lists, so that it says
+/// no more than what is counted there or what the user took out.
 ///
-/// ⛔ `jobs` and `bridges` are the pipeline's own lists. A pipeline has its status
-/// from them and from nothing else: a job further down explains what its own
-/// pipeline says, and a trigger job counts with its own status, not its child's.
-pub(super) fn ignored_has(
+/// - `success` needs none.
+/// - `failed`: a job or trigger job that failed and has no `allow_failure` of its
+///   own. It is a failure itself, unless `ignore` or `warning` takes it out. One
+///   with `allow_failure` never makes its pipeline fail, so it is not why.
+/// - Every other status: something that `ignore` takes out and that has the same
+///   one, or for a pipeline that is live, one that is live.
+///
+/// ⛔ `jobs` and `bridges` are the pipeline's own lists, empty when they were not
+/// read. A pipeline has its status from them and from nothing else: a job further
+/// down explains what its own pipeline says, and a trigger job counts with its own
+/// status, not its child's.
+pub(super) fn explained(
+    status: &Status,
     jobs: &[Job],
     bridges: &[Bridge],
     rules: &WatchRules,
-    like: impl Fn(&Status) -> bool,
 ) -> bool {
-    let ignored = |class: JobClass| class == JobClass::Ignored;
-    jobs.iter()
-        .any(|j| like(&j.status) && ignored(classify(j, rules)))
+    let why = |own: &Status, allow_failure: bool, class: JobClass| match status {
+        Status::Failed => own.is_failed() && !allow_failure,
+        live if live.is_live() => own.is_live() && class == JobClass::Ignored,
+        _ => own == status && class == JobClass::Ignored,
+    };
+    status.is_success()
+        || jobs
+            .iter()
+            .any(|j| why(&j.status, j.allow_failure, classify(j, rules)))
         || bridges
             .iter()
-            .any(|b| like(&b.status) && ignored(own_class(b, rules)))
+            .any(|b| why(&b.status, b.allow_failure, own_class(b, rules)))
 }
 
-/// Whether a pipeline says that it failed and nothing on its own lists is why.
+/// Whether a child failed and its jobs alone are an excuse: one of them is why, and
+/// the user took out every one that failed.
 ///
-/// ⛔ A job or a trigger job with its own `allow_failure` never makes its pipeline
-/// fail, so it is not why, whatever the rules say about it. One without it is, also
-/// when `ignore` or `warning` takes it out: then the user has said what the failure
-/// is worth. Of one without a reason nobody has, and it is a failure.
-pub(super) fn failed_itself(status: &Status, jobs: &[Job], bridges: &[Bridge]) -> bool {
+/// ⛔ Its own trigger jobs are in another list, and one that failed there is as much
+/// why. Without that list the excuse does not count, so it is asked for when this is
+/// true, also where the dive ends.
+pub(crate) fn excused(status: &Status, jobs: &[Job], rules: &WatchRules) -> bool {
     status.is_failed()
+        && explained(status, jobs, &[], rules)
         && !jobs
             .iter()
-            .any(|j| j.status.is_failed() && !j.allow_failure)
-        && !bridges
-            .iter()
-            .any(|b| b.status.is_failed() && !b.allow_failure)
+            .any(|j| classify(j, rules).is_blocking_failure())
 }
 
-/// The status this build does not know that a bridge has and that nothing
-/// explains: its trigger job's own, else its child's.
-///
-/// The child's is explained by the SAME one on something in the child that
-/// `ignore` takes out ([`ignored_has`]). The trigger job's is explained with it
-/// when it is the child's too (on GitHub the two are one run). Where they differ,
-/// the child's jobs say nothing about the trigger's.
-pub(super) fn unexplained<'a>(
-    bridge: &'a Bridge,
-    child_jobs: Option<&[Job]>,
-    child_bridges: &[Bridge],
-    rules: &WatchRules,
-) -> Option<&'a str> {
-    let child = &bridge.downstream_pipeline.as_ref()?.status;
-    let explained =
-        child_jobs.is_some_and(|jobs| ignored_has(jobs, child_bridges, rules, |s| s == child));
-    match (&bridge.status, child) {
-        (own, _) if explained && own == child => None,
-        (Status::Unknown(own), _) => Some(own),
-        (_, Status::Unknown(word)) if !explained => Some(word),
-        _ => None,
-    }
+/// What became of one lane: a trigger job, its child pipeline, and what is in it.
+pub(super) struct Lane<'a> {
+    pub verdict: BridgeVerdict,
+    /// Whether it still moves without a person. A lane that has failed can.
+    pub live: bool,
+    /// The status in it that this build does not know and that nothing explains:
+    /// the trigger job's, else the child's.
+    pub unknown: Option<&'a str>,
+    /// The trigger job has its child's status, and that one is [`explained`].
+    pub explained: bool,
+    /// The child is [`excused`] by its jobs, and its trigger jobs were not read.
+    pub unread: bool,
 }
 
 /// Resolve a bridge.
 ///
 /// `child_jobs` is `None` when the bridge was not walked into, either because
 /// `dive.bridges` does not match it or because `dive.only_when` held. In that
-/// case the verdict comes from the trigger job's own status, which is all the
-/// information there is.
+/// case the verdict comes from the trigger job's status and its child's, which is
+/// all the information there is.
 ///
 /// `child_bridges` are the child's *own* bridges and `nested` their verdicts,
-/// without the ignored ones. Both exist only when `dive.depth` took the walk past
-/// this level. A child whose grandchild bridge is dead cannot honestly read
-/// `passed`.
+/// without the ignored ones. There are some only when `dive.depth` took the walk
+/// past this level, or when the child is [`excused`] by its jobs. A child whose
+/// grandchild bridge is dead cannot honestly read `passed`.
 pub fn verdict(
     bridge: &Bridge,
     child_jobs: Option<&[Job]>,
@@ -186,174 +187,167 @@ pub fn verdict(
     nested: &[(String, BridgeVerdict)],
     rules: &WatchRules,
 ) -> BridgeVerdict {
-    reconcile(
-        raw_verdict(bridge, child_jobs, child_bridges, nested, rules),
-        own_class(bridge, rules),
-        &bridge.name,
-    )
+    lane(bridge, child_jobs, Some(child_bridges), nested, true, rules).verdict
 }
 
-/// Re-read a verdict through the trigger job's own class.
+/// The one place that decides what a lane is, whatever its trigger job, its child
+/// and the jobs in it say. In this order:
 ///
-/// The child's jobs say what happened; the override table and `allow_failure`
-/// say what it is worth. They are separate steps because the job names a
-/// failure has to keep naming it even when the failure is tolerated — a
-/// warning with no job names in it is not worth showing.
-fn reconcile(raw: BridgeVerdict, own: JobClass, name: &str) -> BridgeVerdict {
-    match own {
-        // `ignore` is handled by the caller, which drops the bridge entirely;
-        // reaching here with it would mean a bridge that is half-hidden.
-        JobClass::Ignored => raw,
-        JobClass::WarningFailure if raw.is_failure() => {
-            let mut jobs = raw.jobs().to_vec();
-            if jobs.is_empty() {
-                jobs.push(name.to_string());
-            }
-            BridgeVerdict::PassedWithWarnings { jobs }
-        }
-        // No `BlockingFailure` arm: a trigger job is only ever a blocking failure
-        // when it FAILED, and then the child's verdict is already `Failed`.
-        // `gate` on a trigger job that was cancelled or skipped says "this lane
-        // is expected to sit unrun", which is a park and not missing work.
-        JobClass::Gate if matches!(raw, BridgeVerdict::Canceled | BridgeVerdict::Skipped) => {
-            BridgeVerdict::AwaitingGate {
-                jobs: vec![name.to_string()],
-            }
-        }
-        _ => raw,
-    }
-}
-
-/// The verdict from the child alone, before the trigger job's own class is
-/// applied.
-fn raw_verdict(
-    bridge: &Bridge,
+/// 1. What failed is a failure: a job, a lane further down, the child or the
+///    trigger job itself. Also when something still runs, and when the trigger job
+///    is green, cancelled or not known. Not what the user took out.
+/// 2. What still runs is running, or waits for a person when nothing else is left.
+/// 3. What the trigger job says: cancelled, skipped, or waiting for a person.
+/// 4. A status that is not known is unknown.
+/// 5. What the child says: waiting for a person, cancelled or skipped.
+/// 6. Only then it has passed, with or without warnings.
+///
+/// `child_bridges` is `None` when they were not read, and `known` is whether
+/// everything below the child's own lists has a status that this build knows.
+pub(super) fn lane<'a>(
+    bridge: &'a Bridge,
     child_jobs: Option<&[Job]>,
-    child_bridges: &[Bridge],
+    child_bridges: Option<&[Bridge]>,
     nested: &[(String, BridgeVerdict)],
+    known: bool,
     rules: &WatchRules,
-) -> BridgeVerdict {
-    let Some(downstream) = &bridge.downstream_pipeline else {
-        return unborn(bridge);
+) -> Lane<'a> {
+    let own = own_class(bridge, rules);
+    let name = || vec![bridge.name.clone()];
+    let Some(child) = &bridge.downstream_pipeline else {
+        let verdict = unborn(bridge, own);
+        return Lane {
+            live: verdict.is_live(),
+            verdict,
+            unknown: None,
+            explained: false,
+            unread: false,
+        };
     };
 
-    let Some(jobs) = child_jobs else {
-        return from_status_only(&bridge.status, downstream);
-    };
-
+    let jobs = child_jobs.unwrap_or_default();
     let classified: Vec<(JobClass, &Job)> = jobs
         .iter()
         .map(|j| (classify(j, rules), j))
         .filter(|(c, _)| *c != JobClass::Ignored)
         .collect();
+    let named = |of: fn(&JobClass) -> bool| -> Vec<String> {
+        classified
+            .iter()
+            .filter(|(c, _)| of(c))
+            .map(|(_, j)| j.name.clone())
+            .collect()
+    };
+    let mut failures = named(JobClass::is_blocking_failure);
+    let mut warnings = named(JobClass::is_warning_failure);
+    let mut gates = named(JobClass::is_gate);
+    // A grandchild that failed or was never created is this child's failure, and
+    // one parked at a gate parks it. To see them is the whole reason walking deeper
+    // is worth a request. One with no job to name, a dead one say, is named by its
+    // own trigger job, exactly as the parent level does.
+    for (trigger, verdict) in nested {
+        let list = match verdict {
+            v if v.is_failure() => &mut failures,
+            BridgeVerdict::AwaitingGate { .. } => &mut gates,
+            _ => continue,
+        };
+        match verdict.jobs() {
+            [] => list.push(trigger.clone()),
+            jobs => list.extend(jobs.iter().cloned()),
+        }
+    }
 
-    let mut blocking: Vec<String> = classified
-        .iter()
-        .filter(|(c, _)| c.is_blocking_failure())
-        .map(|(_, j)| j.name.clone())
-        .collect();
-    // A grandchild that failed or was never created is this child's failure. It
-    // is only ever non-empty when `dive.depth > 1`, which is the whole reason
-    // walking deeper is worth a request. A dead one has no job to name, so it
-    // is named by its own trigger job, exactly as the parent level does.
-    for (nested_name, nested_verdict) in nested {
-        if nested_verdict.is_failure() {
-            let named = nested_verdict.jobs();
-            if named.is_empty() {
-                blocking.push(nested_name.clone());
-            } else {
-                blocking.extend(named.iter().cloned());
-            }
+    let unread = child_bridges.is_none() && excused(&child.status, jobs, rules);
+    let child_explained = explained(
+        &child.status,
+        jobs,
+        child_bridges.unwrap_or_default(),
+        rules,
+    );
+    let same = bridge.status == child.status && child_explained;
+    // ⛔ A trigger job that waits for its child fails because the child did. What
+    // the user took out there is then why both did, but only when nothing in the
+    // lane is left that is not known.
+    let known = known && !classified.iter().any(|(c, _)| *c == JobClass::Unknown);
+    let trigger_failed = bridge.status.is_failed() && !(same && known);
+    let mut failed =
+        !failures.is_empty() || trigger_failed || child.status.is_failed() && !child_explained;
+    if failed && own.is_warning_failure() {
+        // The trigger job failed and may: the failure is a warning, with its names.
+        // Whatever else the child says still counts.
+        failed = false;
+        warnings = std::mem::take(&mut failures);
+        if warnings.is_empty() {
+            warnings = name();
         }
     }
-    let warnings: Vec<String> = classified
-        .iter()
-        .filter(|(c, _)| c.is_warning_failure())
-        .map(|(_, j)| j.name.clone())
-        .collect();
-    let mut gates: Vec<String> = classified
-        .iter()
-        .filter(|(c, _)| c.is_gate())
-        .map(|(_, j)| j.name.clone())
-        .collect();
-    // A grandchild parked at a gate parks this child, named as a failure above
-    // is. Without it a child waiting on nothing else would read `running`, and
-    // be polled at the live interval, for as long as nobody pressed the button.
-    for (nested_name, nested_verdict) in nested {
-        if let BridgeVerdict::AwaitingGate { jobs } = nested_verdict {
-            if jobs.is_empty() {
-                gates.push(nested_name.clone());
-            } else {
-                gates.extend(jobs.iter().cloned());
-            }
-        }
-    }
+
+    // ⛔ The child PIPELINE's status says whether it still moves, never a job's:
+    // GitLab can leave a job `created` for good in a pipeline that has settled. And
+    // never the trigger job's alone: without `strategy: depend` that is `success`
+    // from the moment the child exists.
+    let moving = bridge.status.is_live() || child.status.is_live();
     let nested_live = nested.iter().any(|(_, v)| v.is_live());
-    let any_live = classified.iter().any(|(c, _)| c.is_live()) || nested_live;
-    // ⛔ Whatever the trigger job says. A green one that does not wait for its child
-    // read as passed over a child that had failed for a reason nothing here shows:
-    // a trigger job of its own, say, which `dive.depth = 1` does not read.
-    let failed_itself = failed_itself(&downstream.status, jobs, child_bridges);
+    let waits = !gates.is_empty() || child.status.is_gate() && !child_explained;
+    let any_live = nested_live || classified.iter().any(|(c, _)| c.is_live());
+    let live = nested_live || moving && (any_live || !waits);
 
-    // The table in the README, in order. Cancellation is checked first because a
-    // cancelled child leaves half-run jobs that would otherwise read as gaps.
-    if bridge.status.is_not_built() && blocking.is_empty() && !failed_itself {
-        return match bridge.status {
-            Status::Skipped => BridgeVerdict::Skipped,
-            _ => BridgeVerdict::Canceled,
-        };
-    }
-    // ⛔ Without `strategy: depend` the trigger job is `success` from the moment
-    // the child exists, so a green trigger over a live child is a live lane and
-    // not a passed one. The child PIPELINE's status decides that, never a job's:
-    // GitLab can leave a job `created` for good in a pipeline that has settled.
-    // The same under a trigger job in a status this build does not know.
-    let trigger_unknown = matches!(bridge.status, Status::Unknown(_));
-    if bridge.status.is_live()
-        || ((bridge.status.is_success() || trigger_unknown) && downstream.status.is_live())
-    {
-        if any_live {
-            return BridgeVerdict::Running;
+    let unknown = match (&bridge.status, &child.status) {
+        (Status::Unknown(word), _) if !same => Some(word.as_str()),
+        (_, Status::Unknown(word)) if !child_explained => Some(word.as_str()),
+        _ => None,
+    };
+
+    let verdict = if failed {
+        // With no job to name when the trigger job or the child says it alone: the
+        // child was cancelled out from under the trigger job, or the failure is in a
+        // grandchild this dive did not reach.
+        BridgeVerdict::Failed { jobs: failures }
+    } else if live {
+        BridgeVerdict::Running
+    } else if moving {
+        BridgeVerdict::AwaitingGate { jobs: gates }
+    } else if bridge.status.is_not_built() {
+        not_built(&bridge.status, own, &bridge.name)
+    } else if bridge.status.is_gate() {
+        BridgeVerdict::AwaitingGate {
+            jobs: if gates.is_empty() { name() } else { gates },
         }
-        if !blocking.is_empty() || failed_itself {
-            return BridgeVerdict::Failed { jobs: blocking };
-        }
-        if !gates.is_empty() {
-            return BridgeVerdict::AwaitingGate { jobs: gates };
-        }
-        return BridgeVerdict::Running;
-    }
-    // With no job to name when the trigger job or the child says it alone: the
-    // child was cancelled out from under the trigger job, or the failure is in a
-    // grandchild this dive did not reach.
-    if !blocking.is_empty() || bridge.status.is_failed() || failed_itself {
-        return BridgeVerdict::Failed { jobs: blocking };
-    }
-    if bridge.status.is_gate() {
-        let mut jobs = gates;
-        if jobs.is_empty() {
-            jobs.push(bridge.name.clone());
-        }
-        return BridgeVerdict::AwaitingGate { jobs };
-    }
-    // What is left is a trigger job that is green, or in a status this build does
-    // not know. The same again one level down: the child has settled green over a
-    // grandchild that has not.
-    if nested_live {
-        return BridgeVerdict::Running;
-    }
-    // ⛔ Every job passed and the child, or its trigger job, ended in a status that
-    // is not known. It may be one that says "failed", and it was gone once the jobs
-    // were read.
-    if let Some(status) = unexplained(bridge, child_jobs, child_bridges, rules) {
-        return BridgeVerdict::Unknown {
+    } else if let Some(status) = unknown {
+        BridgeVerdict::Unknown {
             status: status.to_string(),
-        };
+        }
+    } else if child.status.is_gate() && !child_explained {
+        BridgeVerdict::AwaitingGate { jobs: gates }
+    } else if child.status.is_not_built() && !child_explained && !bridge.status.is_failed() {
+        // Not under a trigger job that failed and may: that is how it failed.
+        not_built(&child.status, JobClass::NotBuilt, &bridge.name)
+    } else if warnings.is_empty() {
+        BridgeVerdict::Passed
+    } else {
+        BridgeVerdict::PassedWithWarnings { jobs: warnings }
+    };
+    Lane {
+        verdict,
+        live,
+        unknown,
+        explained: same,
+        unread,
     }
-    if !warnings.is_empty() {
-        return BridgeVerdict::PassedWithWarnings { jobs: warnings };
+}
+
+/// The verdict for a trigger job or a child that was cancelled or skipped.
+///
+/// `gate` on such a trigger job says "this lane is expected to sit unrun", which is
+/// a park and not missing work.
+fn not_built(status: &Status, own: JobClass, name: &str) -> BridgeVerdict {
+    match (own, status) {
+        (JobClass::Gate, _) => BridgeVerdict::AwaitingGate {
+            jobs: vec![name.to_string()],
+        },
+        (_, Status::Skipped) => BridgeVerdict::Skipped,
+        _ => BridgeVerdict::Canceled,
     }
-    BridgeVerdict::Passed
 }
 
 /// The verdict for a trigger job that has no child pipeline.
@@ -366,52 +360,15 @@ fn raw_verdict(
 /// outcome went `dead`, and `blocking_failure` fired for a pipeline that was
 /// fine. The GitHub side already made this distinction: an expected workflow
 /// that is missing while its group is live is pending, not dead.
-fn unborn(bridge: &Bridge) -> BridgeVerdict {
+fn unborn(bridge: &Bridge, own: JobClass) -> BridgeVerdict {
+    let jobs = vec![bridge.name.clone()];
     match &bridge.status {
         s if s.is_live() => BridgeVerdict::Running,
         // A manual trigger job creates its child only once somebody presses it.
-        Status::Manual => BridgeVerdict::AwaitingGate {
-            jobs: vec![bridge.name.clone()],
-        },
-        Status::Skipped => BridgeVerdict::Skipped,
-        Status::Canceled => BridgeVerdict::Canceled,
+        Status::Manual => BridgeVerdict::AwaitingGate { jobs },
+        s if s.is_not_built() => not_built(s, own, &bridge.name),
+        // It has no job to name, so it names itself.
+        _ if own.is_warning_failure() => BridgeVerdict::PassedWithWarnings { jobs },
         _ => BridgeVerdict::Dead,
-    }
-}
-
-/// Derive a verdict from the trigger job's status alone, for a bridge that was
-/// not dived into.
-fn from_status_only(
-    status: &Status,
-    downstream: &crate::model::DownstreamPipeline,
-) -> BridgeVerdict {
-    // With `strategy: depend` the trigger job mirrors the child. Without it the
-    // trigger goes `success` the instant the child is created, so the child's
-    // own status is the better signal when the two disagree.
-    // A settled child under a still-live trigger job is the more useful answer:
-    // a `pending` trigger whose child is `manual` is parked, not working. A child
-    // that failed is a failure whatever the trigger job says, and one that still
-    // runs is asked before a status this build does not know.
-    let disagrees = downstream.status.is_failed()
-        || (status.is_live() && !downstream.status.is_live())
-        || (status.is_success() && !downstream.status.is_success())
-        || (matches!(status, Status::Unknown(_)) && downstream.status.is_live());
-    let effective = if disagrees {
-        &downstream.status
-    } else {
-        status
-    };
-    match effective {
-        s if s.is_live() => BridgeVerdict::Running,
-        Status::Success => BridgeVerdict::Passed,
-        Status::Failed => BridgeVerdict::Failed { jobs: Vec::new() },
-        Status::Canceled => BridgeVerdict::Canceled,
-        Status::Skipped => BridgeVerdict::Skipped,
-        Status::Manual => BridgeVerdict::AwaitingGate { jobs: Vec::new() },
-        // `Status::Unknown`, whose text is the raw status: every other status is
-        // matched above, the live ones by the guard.
-        _ => BridgeVerdict::Unknown {
-            status: effective.to_string(),
-        },
     }
 }

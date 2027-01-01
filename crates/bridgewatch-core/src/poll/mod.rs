@@ -27,6 +27,7 @@ use crate::notify::{
 };
 use crate::state;
 use crate::status::{JobClass, Status};
+use crate::verdict::bridge::excused;
 use crate::verdict::{
     DetailSource, IconState, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
 };
@@ -1361,9 +1362,12 @@ struct ChildFetch {
     project: ProjectRef,
     /// Its jobs are due: the planner says they may have moved.
     jobs: bool,
-    /// Its own bridges are wanted: the dive goes deeper, and they are due, were
-    /// never read, or named a child that was still live.
+    /// Its own bridges are due too, were never read, or named a child that was
+    /// still live. Asked for when the dive goes deeper, and where it ends for a
+    /// child that is [`excused`] by its jobs.
     bridges: bool,
+    /// How it is doing.
+    status: Status,
     /// Its bridges as of the previous tick, for the next level's planner.
     previous: Option<Vec<Bridge>>,
 }
@@ -1380,7 +1384,8 @@ struct ChildFetched {
 /// `depth = 1` is the parent plus its own children and costs one request per
 /// child. Each level past that costs one extra request per pipeline already
 /// walked (its `/bridges`) plus one per pipeline it reaches, which is why it is
-/// opt-in rather than the default.
+/// opt-in rather than the default. On the last level that one is sent only for a
+/// child that is [`excused`] by its jobs, once it has settled.
 async fn fetch_detail(
     client: &dyn CiClient,
     project: &ProjectRef,
@@ -1465,12 +1470,18 @@ async fn fetch_detail(
                     id: down.id,
                     project: child_project,
                     jobs: is_due,
-                    bridges: level < depth && (is_due || nested_moves),
+                    bridges: is_due || nested_moves,
+                    status: down.status.clone(),
                     previous: nested_previous,
                 });
             }
         }
 
+        let last = level == depth;
+        let held = &child_jobs;
+        let ends_here = &|child: &ChildFetch, jobs: Option<&Vec<crate::model::Job>>| {
+            last && !jobs.is_some_and(|jobs| excused(&child.status, jobs, &state.rules))
+        };
         let answers = in_order(wanted.iter().map(|child| async move {
             let jobs = match child.jobs {
                 true => Some(client.child_jobs(&child.project, child.id).await),
@@ -1478,11 +1489,13 @@ async fn fetch_detail(
             };
             // A child whose jobs could not be read is not walked any deeper
             // this tick, so its bridges are not asked for either.
-            let bridges = match (child.bridges, &jobs) {
-                (true, None | Some(Ok(_))) => {
-                    Some(client.pipeline_bridges(&child.project, child.id).await)
-                }
-                _ => None,
+            let read = match &jobs {
+                Some(answer) => answer.as_ref().ok(),
+                None => held.get(&child.id),
+            };
+            let bridges = match child.bridges && read.is_some() && !ends_here(child, read) {
+                true => Some(client.pipeline_bridges(&child.project, child.id).await),
+                false => None,
             };
             ChildFetched { jobs, bridges }
         }))
@@ -1510,11 +1523,19 @@ async fn fetch_detail(
                 None => {}
             }
 
-            if level >= depth {
+            if ends_here(&child, child_jobs.get(&child.id)) {
+                // Nor is what was asked for an excuse kept when it is none any more.
+                child_bridges.remove(&child.id);
                 continue;
             }
             match answer.bridges {
-                Some(Ok(nested)) => {
+                Some(Ok(mut nested)) => {
+                    if last {
+                        // Asked only to hear which of them failed, or may have.
+                        nested.retain(|b| {
+                            b.status.is_failed() || matches!(b.status, Status::Unknown(_))
+                        });
+                    }
                     child_bridges.insert(child.id, nested);
                 }
                 Some(Err(e)) => {
@@ -1524,6 +1545,9 @@ async fn fetch_detail(
                     continue;
                 }
                 None => {}
+            }
+            if last {
+                continue;
             }
             // Fetched just now, or cached when it was not due: either way held.
             let nested = child_bridges

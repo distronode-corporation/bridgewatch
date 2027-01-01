@@ -100,8 +100,9 @@ What a live tick costs, per GitLab watch: one pipeline-list request, plus two (`
 pipeline of it is still going, plus one for each dived child pipeline that is live or
 moved. With `dive.depth` above 1, a child above the deepest level costs one more for its
 own `/bridges`, and that one alone once it has settled but a pipeline below it has not. A
-settled, unchanged pipeline whose children have settled too is served from cache, so an
-idle watch costs its list request only. For the shipped example (a push pipeline with four
+child on the deepest level costs that one too, once, when it failed and your `[watches.jobs]`
+take out every job in it that did. A settled, unchanged pipeline whose children have settled
+too is served from cache, so an idle watch costs its list request only. For the shipped example (a push pipeline with four
 child pipelines, plus two secondary watches) that is 9 requests a tick, 108 a minute at 5
 s. GitLab.com currently allows authenticated API traffic of 2,000 requests a minute per
 user. GitLab.com has also published proposed per-plan limits, not in effect as of this

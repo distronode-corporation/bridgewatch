@@ -123,7 +123,8 @@ pub struct PipelineFacts<'a> {
     pub anything_live: bool,
     /// A bridge is waiting on a human.
     pub awaiting_gate: bool,
-    /// The parent pipeline is `canceled` or `skipped`.
+    /// The parent pipeline is `canceled` or `skipped`, or a child is whose trigger
+    /// job does not say so.
     pub parent_not_built: bool,
     /// Any blocking failure anywhere that was looked.
     pub any_blocking_failure: bool,

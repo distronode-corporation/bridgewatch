@@ -157,7 +157,9 @@ pub struct BridgeView {
     /// The child's jobs, when dived.
     pub jobs: Vec<JobView>,
     /// The child's **own** trigger jobs, resolved the same way. Empty unless
-    /// `dive.depth` took the walk past this level.
+    /// `dive.depth` took the walk past this level. On the last level it has those
+    /// that failed or are not known, when the child failed and its failed jobs are
+    /// all taken out.
     #[serde(default)]
     pub bridges: Vec<BridgeView>,
     /// Link to the trigger job.
@@ -166,10 +168,29 @@ pub struct BridgeView {
     /// ([`MarkerJob::precedes`]). Not part of the view model.
     #[serde(skip)]
     order: (Option<String>, u64),
-    /// The status behind the verdict `unknown`, for
-    /// [`PipelineView::unknown_statuses`]. Not part of the view model.
+    /// Whether the lane still moves, as [`bridge::Lane::live`]. Not part of the
+    /// view model.
+    #[serde(skip)]
+    live: bool,
+    /// A status in it that is not known, for [`PipelineView::unknown_statuses`].
+    /// Not part of the view model.
     #[serde(skip)]
     unknown_status: Option<String>,
+    /// [`bridge::Lane::explained`]. Not part of the view model.
+    #[serde(skip)]
+    explained: bool,
+    /// [`bridge::Lane::unread`]. Not part of the view model.
+    #[serde(skip)]
+    unread: bool,
+}
+
+impl BridgeView {
+    /// Whether everything from here down has a status that this build knows.
+    fn known(&self) -> bool {
+        self.unknown_status.is_none()
+            && self.jobs.iter().all(|j| j.class != JobClass::Unknown)
+            && self.bridges.iter().all(Self::known)
+    }
 }
 
 /// One pipeline, as the GUI draws it and as a Rhai verdict script receives it.
@@ -446,18 +467,15 @@ impl Snapshot {
 }
 
 /// What was read of a bridge's child: its jobs, `None` when it was not walked
-/// into, and its own bridges, which are there only with `dive.depth` above 1.
+/// into, and its own bridges, `None` when they were not asked for.
 fn child_lists<'a>(
     bridge: &Bridge,
     detail: &'a PipelineDetail,
-) -> (Option<&'a [Job]>, &'a [Bridge]) {
+) -> (Option<&'a [Job]>, Option<&'a [Bridge]>) {
     let id = bridge.downstream_pipeline.as_ref().map(|d| d.id);
     let jobs = id.and_then(|id| detail.child_jobs.get(&id));
     let bridges = id.and_then(|id| detail.child_bridges.get(&id));
-    (
-        jobs.map(Vec::as_slice),
-        bridges.map(Vec::as_slice).unwrap_or_default(),
-    )
+    (jobs.map(Vec::as_slice), bridges.map(Vec::as_slice))
 }
 
 /// Resolve one level of the bridge tree, deepest first.
@@ -485,7 +503,9 @@ fn resolve_bridges(
         // walked again: ids are unique, so a repeat means a cycle, and a cycle
         // here would recurse until the stack ran out.
         let deeper = match child_id {
-            Some(id) if seen.insert(id) => resolve_bridges(child_bridges, detail, rules, seen),
+            Some(id) if seen.insert(id) => {
+                resolve_bridges(child_bridges.unwrap_or_default(), detail, rules, seen)
+            }
             _ => Vec::new(),
         };
         let nested: Vec<(String, BridgeVerdict)> = deeper
@@ -493,12 +513,8 @@ fn resolve_bridges(
             .map(|(v, view)| (view.name.clone(), v.clone()))
             .collect();
 
-        let verdict = bridge::verdict(b, child_jobs, child_bridges, &nested, rules);
-        // ⛔ Also when the child says enough by itself, that it failed or still
-        // runs: nothing around a trigger job in such a status is green.
-        let unknown = matches!(b.status, Status::Unknown(_))
-            || matches!(verdict, BridgeVerdict::Unknown { .. });
-        let unexplained = bridge::unexplained(b, child_jobs, child_bridges, rules);
+        let known = deeper.iter().all(|(_, view)| view.known());
+        let lane = bridge::lane(b, child_jobs, child_bridges, &nested, known, rules);
         let jobs = child_jobs
             .map(|js| {
                 js.iter()
@@ -512,8 +528,8 @@ fn resolve_bridges(
         let view = BridgeView {
             name: b.name.clone(),
             status: b.status.to_string(),
-            verdict: verdict.word().to_string(),
-            verdict_jobs: verdict.jobs().to_vec(),
+            verdict: lane.verdict.word().to_string(),
+            verdict_jobs: lane.verdict.jobs().to_vec(),
             child_id,
             child_url: b
                 .downstream_pipeline
@@ -525,9 +541,12 @@ fn resolve_bridges(
             bridges: deeper.into_iter().map(|(_, v)| v).collect(),
             web_url: b.web_url.clone(),
             order: (b.started_at.clone(), b.id),
-            unknown_status: unexplained.filter(|_| unknown).map(str::to_string),
+            live: lane.live,
+            unknown_status: lane.unknown.map(str::to_string),
+            explained: lane.explained,
+            unread: lane.unread,
         };
-        out.push((verdict, view));
+        out.push((lane.verdict, view));
     }
     out
 }
@@ -723,24 +742,7 @@ pub fn evaluate_pipeline(
         // over a child that was cancelled, or a child that says that it failed and
         // has no job that did). It is still a failure to report, whatever else
         // failed after the marker in the parent or another lane.
-        //
-        // ⛔ Not when the marker's own child failed because of something that
-        // `ignore` or `warning` takes out. Its trigger job failed with it, and the
-        // user has said what that is worth.
-        let taken_out = lane.len() == 1
-            && detail.bridges.iter().any(|b| {
-                let (jobs, bridges) = child_lists(b, detail);
-                b.downstream_pipeline.as_ref().is_some_and(|child| {
-                    lane.first() == Some(&child.id)
-                        && child.status.is_failed()
-                        && !bridge::failed_itself(&child.status, jobs.unwrap_or_default(), bridges)
-                })
-            });
-        if carrier.verdict == "failed"
-            && broke.before.is_empty()
-            && broke.after.is_empty()
-            && !taken_out
-        {
+        if carrier.verdict == "failed" && broke.before.is_empty() && broke.after.is_empty() {
             if carrier.verdict_jobs.is_empty() {
                 broke.before.push(carrier.name.clone());
             } else {
@@ -768,16 +770,19 @@ pub fn evaluate_pipeline(
         .map(|b| b.name.clone())
         .collect();
 
-    // Neither list holds anything. Read from the RAW lists, not the classified
-    // ones: a pipeline whose jobs were all hidden by `ignore` was still read,
-    // and the user has said what those jobs are worth.
-    let nothing_fetched = detail.jobs.is_empty() && detail.bridges.is_empty();
-
     let parent_failures: Vec<String> = parent_classified
         .iter()
         .filter(|(c, _)| c.is_blocking_failure())
         .map(|(_, j)| j.name.clone())
         .collect();
+    // The pipeline's own status, by the rule a child has ([`bridge::explained`]).
+    // One thing more explains a word that is not known: a trigger job that has it
+    // too, when it came up from the child and is explained there. That is a commit
+    // on GitHub, which has the status of one of its runs.
+    let own = &detail.pipeline.status;
+    let came_up = |b: &BridgeView| b.explained && b.status == own.as_str();
+    let explained = bridge::explained(own, &detail.jobs, &detail.bridges, rules)
+        || matches!(own, Status::Unknown(_)) && bridges.iter().any(came_up);
     // ⛔ A pipeline that says that it failed and has nothing on its lists that is
     // why. One that failed before it had a single job is the plainest: a
     // `.gitlab-ci.yml` that does not parse, a GitHub run that ended
@@ -787,7 +792,8 @@ pub fn evaluate_pipeline(
     // `blocking_failure`. Only when its own lists were read: an empty or an old one
     // does not show what failed, and the row is `unknown` for that already.
     let failed_itself = matches!(source, DetailSource::Fetched | DetailSource::Partial)
-        && bridge::failed_itself(&detail.pipeline.status, &detail.jobs, &detail.bridges);
+        && own.is_failed()
+        && !explained;
     // A parent job that failed AFTER the marker succeeded is a post-deploy
     // failure and takes that policy. Counting it here as well would let rule 1
     // fire first, so `post_deploy_failure = "downgrade"` could never apply to a
@@ -876,8 +882,8 @@ pub fn evaluate_pipeline(
         // where README rule 8 promises the hourglass.
         all_bridges.iter().any(|b| b.verdict == "awaiting_gate")
             || parent_classified.iter().any(|(c, _)| c.is_gate())
-            // ⛔ And a pipeline whose own status is the gate, when there are no
-            // jobs to read it from. GitHub's `conclusion: action_required` is
+            // ⛔ And a pipeline whose own status is the gate, unless a job that is
+            // ignored is why. GitHub's `conclusion: action_required` is
             // exactly that shape: a fork pull request waiting for a
             // maintainer's approval arrives SETTLED, with a non-success
             // conclusion and a job list of length zero, and it was 13% of all
@@ -885,7 +891,7 @@ pub fn evaluate_pipeline(
             // falls through every rule to `succeeded_no_deploy` and an
             // unapproved run reads green. The list row is all there is, so it is
             // what answers.
-            || (nothing_fetched && detail.pipeline.status.is_gate());
+            || (own.is_gate() && !explained);
 
     // A pipeline is live when a job or a bridge is actually in flight. Its own
     // `running` is not enough by itself: a parent sits `running` for as long as a
@@ -897,10 +903,8 @@ pub fn evaluate_pipeline(
     // can be between two jobs there, the next of them not listed yet, and it
     // read green.
     let anything_live = parent_classified.iter().any(|(c, _)| c.is_live())
-        || all_bridges.iter().any(|b| b.verdict == "running")
-        || (detail.pipeline.status.is_live()
-            && !awaiting_gate
-            && !bridge::ignored_has(&detail.jobs, &detail.bridges, rules, Status::is_live));
+        || all_bridges.iter().any(|b| b.live)
+        || (own.is_live() && !awaiting_gate && !explained);
 
     // ⛔ A status this build does not know may be one that says "failed". With
     // one of those anywhere, nothing says that nothing failed.
@@ -915,28 +919,11 @@ pub fn evaluate_pipeline(
         let child = b.unknown_status.iter();
         unknown_statuses.extend(child.map(|status| format!("{} ({status})", b.name)));
     }
-    // ⛔ The pipeline's own is explained by the SAME word on something of its own
-    // that `ignore` takes out. Another word there says nothing about it, and
-    // neither does a job further down by itself: a child that passed may hold one
-    // with this very word. It does only where the word came up from it, through a
-    // child and a trigger job that both have it and are explained. That is a commit
-    // on GitHub, which has the status of one of its runs.
-    let own = &detail.pipeline.status;
-    let same = |status: &Status| status == own;
-    let came_up = |b: &Bridge| {
-        let (jobs, bridges) = child_lists(b, detail);
-        same(&b.status)
-            && b.downstream_pipeline
-                .as_ref()
-                .is_some_and(|child| same(&child.status))
-            && bridge::unexplained(b, jobs, bridges, rules).is_none()
-    };
-    if matches!(own, Status::Unknown(_))
-        && !bridge::ignored_has(&detail.jobs, &detail.bridges, rules, same)
-        && !detail.bridges.iter().any(came_up)
-    {
+    if matches!(own, Status::Unknown(_)) && !explained {
         unknown_statuses.push(format!("the pipeline ({own})"));
     }
+
+    let unread = all_bridges.iter().any(|b| b.unread);
 
     let facts = PipelineFacts {
         deploy: &outcome,
@@ -950,7 +937,12 @@ pub fn evaluate_pipeline(
         detail_unavailable: source == DetailSource::Unavailable,
         anything_live,
         awaiting_gate,
-        parent_not_built: detail.pipeline.status.is_not_built(),
+        // ⛔ And a child that was cancelled or skipped under a trigger job that did
+        // not wait for it: that one is green, and so is the parent.
+        parent_not_built: own.is_not_built()
+            || all_bridges.iter().any(|b| {
+                b.status == "success" && matches!(b.verdict.as_str(), "canceled" | "skipped")
+            }),
         any_blocking_failure: !failures.is_empty(),
         sibling_policy: watch.sibling_failure,
         post_deploy_policy: watch.post_deploy_failure,
@@ -958,8 +950,9 @@ pub fn evaluate_pipeline(
 
     // A script is asked about such a status like about any other: it sees the raw
     // word, and what it answers is what the user wants it to mean.
-    let whole =
-        source == DetailSource::Fetched && (unknown_statuses.is_empty() || script.is_some());
+    let whole = source == DetailSource::Fetched
+        && !unread
+        && (unknown_statuses.is_empty() || script.is_some());
     let state = match icon::state(&facts) {
         state if !whole && !state.holds_when_incomplete() => IconState::Unknown,
         state => state,

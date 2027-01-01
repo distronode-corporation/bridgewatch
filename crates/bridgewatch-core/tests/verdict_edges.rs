@@ -155,6 +155,7 @@ mod bridges {
     #[test]
     fn a_child_that_says_it_failed_is_failed_whatever_its_trigger_says() {
         let passed = [job(1, "build", "success")];
+        let left = [job(1, "build", "success"), job(2, "extra", "created")];
         for status in [
             "success",
             "running",
@@ -164,7 +165,7 @@ mod bridges {
             "manual",
             "brand_new",
         ] {
-            for jobs in [None, Some(&passed[..0]), Some(&passed[..])] {
+            for jobs in [None, Some(&passed[..0]), Some(&passed[..]), Some(&left[..])] {
                 let v = bridge::verdict(
                     &trigger("trigger:web", status, Some("failed")),
                     jobs,
@@ -222,8 +223,10 @@ mod bridges {
         assert_eq!(read(&[], &[]), BridgeVerdict::Running);
         assert_eq!(
             read(&[job(1, "lint", "failed"), job(2, "build", "running")], &[]),
-            BridgeVerdict::Running,
-            "as under `strategy: depend`, the child is still in flight"
+            BridgeVerdict::Failed {
+                jobs: vec!["lint".into()]
+            },
+            "what failed has failed, whatever still runs"
         );
         // Nothing in it can move without a person: parked, not running.
         assert_eq!(
@@ -252,26 +255,28 @@ mod bridges {
         );
     }
 
-    /// The child has not settled, but nothing it holds is left to run and one of
-    /// its jobs has failed for good. That is `failed`, and it is the same answer
-    /// whether the trigger job waits for its child or not.
+    /// The child has not settled, but one of its jobs has failed. That is `failed`,
+    /// whether the trigger job waits for its child or not, and whether anything is
+    /// left to run or not.
     #[test]
-    fn a_live_child_with_nothing_left_but_a_failure_is_failed_under_either_trigger() {
+    fn a_live_child_with_a_failure_is_failed_under_either_trigger() {
         for status in ["running", "success"] {
-            let v = bridge::verdict(
-                &trigger("trigger:web", status, Some("running")),
-                Some(&[job(1, "lint", "failed"), job(2, "build", "skipped")]),
-                &[],
-                &[],
-                &rules(""),
-            );
-            assert_eq!(
-                v,
-                BridgeVerdict::Failed {
-                    jobs: vec!["lint".into()]
-                },
-                "trigger {status}"
-            );
+            for rest in ["skipped", "running"] {
+                let v = bridge::verdict(
+                    &trigger("trigger:web", status, Some("running")),
+                    Some(&[job(1, "lint", "failed"), job(2, "build", rest)]),
+                    &[],
+                    &[],
+                    &rules(""),
+                );
+                assert_eq!(
+                    v,
+                    BridgeVerdict::Failed {
+                        jobs: vec!["lint".into()]
+                    },
+                    "trigger {status}, build {rest}"
+                );
+            }
         }
     }
 

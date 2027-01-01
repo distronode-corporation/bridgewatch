@@ -2376,3 +2376,100 @@ async fn a_rate_limited_annotation_is_owed_and_asked_for_again() {
     poller.tick().await;
     assert_eq!(transport.count("/annotations"), 2, "asked again next tick");
 }
+
+/// ⛔ A job that failed is run again. GitHub keeps the run and its id, counts one more
+/// attempt and lists the jobs of that one, so nothing has failed any more, for a run
+/// that is a row and for one of a commit group. The alarm was raised while the first
+/// attempt still ran, and is not raised again when it ends. When the second one
+/// passes, "fixed again" is said once. A restart at any point changes neither.
+#[tokio::test]
+async fn a_failed_job_of_an_earlier_attempt_is_no_failure_and_its_pass_is_said_once() {
+    let (from, to) = ("2026-09-18T09:00:10Z", "2026-09-18T09:02:00Z");
+    // The run's conclusion, the job's id and conclusion and that of the other one,
+    // empty while it runs, and then what the row says, whether it is live and what is
+    // announced.
+    type Step = (
+        &'static str,
+        (u64, &'static str),
+        &'static str,
+        &'static str,
+        bool,
+        &'static [&'static str],
+    );
+    const STEPS: [Step; 5] = [
+        (
+            "",
+            (9301, "failure"),
+            "",
+            "failed",
+            true,
+            &["blocking_failure"],
+        ),
+        (
+            "failure",
+            (9301, "failure"),
+            "success",
+            "failed",
+            false,
+            &[],
+        ),
+        ("", (9303, ""), "success", "running", true, &[]),
+        (
+            "success",
+            (9303, "success"),
+            "success",
+            "succeeded_no_deploy",
+            false,
+            &["recovered"],
+        ),
+        (
+            "success",
+            (9303, "success"),
+            "success",
+            "succeeded_no_deploy",
+            false,
+            &[],
+        ),
+    ];
+    for restart_before in 0..STEPS.len() {
+        for grouped in [true, false] {
+            let case = format!("group {grouped}, restart {restart_before}");
+            let config = match grouped {
+                true => group_config(""),
+                false => config("sources = [\"push\"]\n"),
+            };
+            let transport = Routed::new();
+            transport.on(&list_path("push"), Reply::ok(runs_page(&[])));
+            for (run, lint, build, ..) in STEPS {
+                let run = Run::push(4101, "CI", "2026-09-18T09:00:00Z", run);
+                let jobs = [
+                    job(lint.0, "lint", lint.1, from, to),
+                    job(9302, "build", build, from, to),
+                ];
+                transport
+                    .on(&list_path("push"), Reply::ok(runs_page(&[run])))
+                    .on(&jobs_path(4101), Reply::ok(jobs_page(&jobs)));
+            }
+            let file = std::env::temp_dir().join(format!(
+                "bw-group-retry-{}-{grouped}-{restart_before}",
+                std::process::id()
+            ));
+            let start = || poller_for(&config, transport.clone()).with_ledger(file.clone());
+            let mut poller = start();
+            poller.tick().await;
+            for (step, (.., state, live, news)) in STEPS.into_iter().enumerate() {
+                if step == restart_before {
+                    poller = start();
+                }
+                let tick = poller.tick().await;
+                let case = format!("{case}, step {step}");
+                let row = &tick.snapshot.watches[0].rows[0];
+                assert_eq!((row.state.as_str(), row.live), (state, live), "{case}");
+                let said: Vec<&str> = tick.notifications.iter().map(|n| n.kind.as_str()).collect();
+                assert_eq!(said, news, "{case}");
+            }
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(file.with_extension("lock"));
+        }
+    }
+}

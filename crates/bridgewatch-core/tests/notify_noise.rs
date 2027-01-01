@@ -474,6 +474,67 @@ fn a_failure_that_settles_under_a_running_push_is_still_a_failure() {
     assert!(notifications_for(&w, &view(&w, fixed), &mut ledger).is_empty());
 }
 
+/// ⛔ A failure that showed while its pipeline still ran was announced, so what undoes
+/// it is too: a job of the same pipeline that is run again and passes. Once, in place
+/// of the deploy and finish of that push.
+#[test]
+fn a_failure_that_a_retry_undoes_before_the_pipeline_ends_is_said_to_be_fixed_once() {
+    let w = watch();
+    let green = row(95, "deployed", "live", false, &[]);
+    let tick = |ledger: &mut NotifyLedger, now: PipelineView| {
+        let rows = vec![now, green.clone()];
+        kinds(&notifications_for(&w, &view(&w, rows), ledger))
+    };
+    let red = || row(96, "failed", "absent", true, &["lint"]);
+    let again = || row(96, "running", "in_progress", true, &[]);
+
+    let mut ledger = baselined(&w);
+    tick(&mut ledger, green.clone());
+    assert_eq!(tick(&mut ledger, red()), ["blocking_failure"]);
+    assert!(
+        is_failing(&ledger, &w),
+        "it has failed, whatever still runs"
+    );
+    assert!(tick(&mut ledger, again()).is_empty());
+    // The deploy is held for the fix, as on any watch that is failing.
+    let deployed = |live| row(96, "deployed", "live", live, &[]);
+    assert!(tick(&mut ledger, deployed(true)).is_empty());
+    assert_eq!(tick(&mut ledger, deployed(false)), ["recovered"]);
+    assert!(!is_failing(&ledger, &w));
+    assert!(tick(&mut ledger, deployed(false)).is_empty());
+
+    // It fails again: that was said. And the push after it is the fix.
+    let mut ledger = baselined(&w);
+    tick(&mut ledger, red());
+    tick(&mut ledger, again());
+    assert!(tick(&mut ledger, row(96, "failed", "absent", false, &["lint"])).is_empty());
+    let next = tick(&mut ledger, row(97, "deployed", "live", false, &[]));
+    assert_eq!(next, ["recovered"]);
+
+    // A launch learns it silently, and the fix is said.
+    let mut ledger = NotifyLedger::default();
+    assert!(tick(&mut ledger, red()).is_empty());
+    assert!(is_failing(&ledger, &w));
+    assert_eq!(tick(&mut ledger, deployed(false)), ["recovered"]);
+}
+
+/// A deploy beside a failure that its own pipeline still shows is said at once, as it
+/// is when that pipeline has ended: nothing is waited for to replace it.
+#[test]
+fn a_deploy_beside_a_failure_of_its_own_pipeline_is_said_at_once() {
+    let w = watch();
+    let both = || row(98, "deployed_with_failure", "live", true, &["fuzz"]);
+    let mut ledger = baselined(&w);
+    let out = notifications_for(&w, &view(&w, vec![both()]), &mut ledger);
+    assert_eq!(kinds(&out), ["deployed", "blocking_failure"]);
+
+    let mut ledger = baselined(&w);
+    let failed = row(98, "failed", "absent", true, &["fuzz"]);
+    notifications_for(&w, &view(&w, vec![failed]), &mut ledger);
+    let out = notifications_for(&w, &view(&w, vec![both()]), &mut ledger);
+    assert_eq!(kinds(&out), ["deployed"]);
+}
+
 /// ⛔ The same when the newer push could not be read whole: it still runs, so it
 /// has not fixed the failure, and what is not known of it hides none.
 #[test]

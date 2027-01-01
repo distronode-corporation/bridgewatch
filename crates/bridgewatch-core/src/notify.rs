@@ -619,6 +619,17 @@ pub fn notifications_for(
         }
         _ => None,
     };
+    // A failure that shows while its pipeline still runs is one too. A retry in that
+    // pipeline can undo it, and that is then its fix.
+    //
+    // ⛔ After the row above: a pipeline that still runs has not fixed anything.
+    let burning = view
+        .rows
+        .iter()
+        .filter(|r| r.live && is_failing_state(r.state));
+    if let Some(id) = burning.map(|r| r.id).max() {
+        ledger.set_failing(screen_key, ledger.failed_on(screen_key).max(Some(id)));
+    }
 
     for row in &view.rows {
         // `finished` is decided last. It overlaps every other kind by
@@ -641,12 +652,20 @@ pub fn notifications_for(
         // replaces it; red, and it fires then beside the failure. A gate is
         // not live, so a parked row never holds it.
         //
+        // Nor does a failure of the row's own that it still shows: the two are said
+        // beside each other.
+        //
         // ⛔ A row that was not read whole holds it too: another marker may be
         // in the list that is missing, failed or still waiting. The deploy is
         // said on the tick that reads all of it.
+        let own_failure =
+            is_failing_state(row.state) && ledger.failed_on(screen_key) == Some(row.id);
         let hold_deploy = !baselining
             && (is_unread(row)
-                || (watch.notify.recovered && row.live && ledger.is_failing(screen_key)));
+                || (watch.notify.recovered
+                    && row.live
+                    && !own_failure
+                    && ledger.is_failing(screen_key)));
         let mut events = candidate_events(watch, row);
         if hold_deploy {
             events.retain(|(kind, _)| *kind != NotifyKind::Deployed);

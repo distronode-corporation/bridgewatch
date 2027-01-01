@@ -68,7 +68,7 @@ Accounts of both providers can sit in one file:
 | `poll.idle_secs` | Interval when everything has settled [60; the wizard writes 120 for GitHub]. |
 | `dive.bridges` | Glob over trigger-job names to walk into, or over workflow names on a GitHub commit group; `""` walks none [`*`]. |
 | `dive.exclude` | Trigger-job (or workflow) name globs to skip [`[]`]. |
-| `dive.depth` | Levels of child pipeline to walk [1]. GitLab only: GitHub runs do not nest. |
+| `dive.depth` | Levels of child pipeline to walk [1]. GitLab only: GitHub runs do not nest. A child on the last level costs one more request when it failed and `[watches.jobs]` takes out every job in it that did: its own trigger jobs are then asked for, once. |
 | `dive.only_when` | Walk only into bridges in this status, e.g. `"failed"` [unset]. |
 | `deploy_markers` | Job names or `re:` patterns whose success means "deployed". With several, a success counts only once none of the others is still in flight; config order then decides which success is reported [`[]`]. |
 | `sibling_failure` | What a failed or dead bridge of the parent does to a deploy, except the one a marker in a child pipeline is under: `downgrade`, `fail` or `ignore` [`downgrade`]. |

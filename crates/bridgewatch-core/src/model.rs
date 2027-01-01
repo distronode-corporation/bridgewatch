@@ -322,9 +322,11 @@ pub struct PipelineDetail {
     pub child_jobs: std::collections::BTreeMap<u64, Vec<Job>>,
     /// Trigger jobs of each dived child, keyed by child pipeline id.
     ///
-    /// Only populated when `dive.depth` is greater than 1: at depth 1 a child's
-    /// own bridges are never asked for, so an absent entry means "not looked
-    /// at" rather than "this child triggers nothing".
+    /// Only populated when `dive.depth` is greater than 1. On the last level a
+    /// child's own bridges are not asked for, so an absent entry means "not looked
+    /// at" rather than "this child triggers nothing". Except for a child that
+    /// failed and whose failed jobs are all taken out by `[watches.jobs]`: its
+    /// entry holds those of them that failed, or whose status is not known.
     #[serde(default)]
     pub child_bridges: std::collections::BTreeMap<u64, Vec<Bridge>>,
 }
