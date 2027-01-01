@@ -16,8 +16,8 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 ### Security
 
 - On Linux, a message with an unknown header field could cut bridgewatch off from D-Bus, which it
-  uses for notifications and saved tokens (RUSTSEC-2026-0724). `zbus` is now 5.19.1, which ignores
-  such fields.
+  uses for notifications and saved tokens (RUSTSEC-2026-0724). `zbus` is now 5.19.3, which ignores
+  such fields. It also has the repair of a deadlock in D-Bus services (RUSTSEC-2026-0752).
 
 ## [2.4.0] - 2026-12-28
 
