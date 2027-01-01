@@ -1848,6 +1848,18 @@ fn an_atomic_write_passes_over_a_temporary_file_that_is_not_its_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The temporary file's name is longer than the file's own. Where the file system takes
+/// the one and not the other, the write ends with that error and leaves nothing.
+#[test]
+fn an_atomic_write_whose_temporary_file_cannot_be_made_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("bw-atomic-long-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wrote = config::write_atomic(&dir.join("n".repeat(250)), "x");
+    assert!(wrote.is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The one atomic write (config.toml, the notification ledger, the ETA
 /// history): a symlinked file stays a symlink and the real file is replaced,
 /// its mode survives, nothing temporary is left, and a missing directory is

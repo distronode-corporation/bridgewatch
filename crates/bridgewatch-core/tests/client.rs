@@ -330,6 +330,22 @@ async fn a_bad_body_is_a_decode_error() {
     assert!(path.contains("/pipelines/7"), "{path}");
 }
 
+/// A page with something else where its list belongs says which answer, and what was
+/// expected in it.
+#[tokio::test]
+async fn a_page_that_holds_no_list_is_a_decode_error() {
+    let body = r#"{"message":"down for maintenance"}"#;
+    let transport = Canned::new(vec![(200, body.into(), None)]);
+    let (client, _) = client_with(transport, AuthHeader::PrivateToken);
+    let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await;
+    let said = jobs.unwrap_err().to_string();
+    assert!(said.contains("/projects/1/pipelines/42/jobs"), "{said}");
+    assert!(
+        said.contains("invalid type: map, expected a list"),
+        "{said}"
+    );
+}
+
 /// A status GitLab adds tomorrow must not break a poll.
 #[tokio::test]
 async fn an_unknown_status_decodes_instead_of_failing() {

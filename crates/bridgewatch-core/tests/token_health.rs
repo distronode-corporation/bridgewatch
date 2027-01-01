@@ -1060,10 +1060,10 @@ async fn a_user_refusal_survives_the_expiry_lookups_ignored_401() {
 // here rather than across binaries.
 // ---------------------------------------------------------------------------
 
-/// One tick over a watch with no account, a refused account, and a deploy
-/// that teaches a sample, saving to a ledger and a history that cannot be
-/// written, with a subscriber listening: every error is said, nothing is
-/// written, and the sample is still learned in memory.
+/// One tick over a watch with no account, a refused account, a pipeline that
+/// cannot be read whole, and a deploy that teaches a sample, saving to a ledger
+/// and a history that cannot be written, with a subscriber listening: every
+/// error is said, nothing is written, and the sample is still learned in memory.
 #[tokio::test]
 async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_files() {
     const RAW: &str = r#"
@@ -1091,6 +1091,12 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
         account = "ghost"
         project = 3
         role = "secondary"
+
+        [[watches]]
+        id = "part"
+        account = "lab"
+        project = 4
+        role = "secondary"
         "#;
     let t = Arc::new(ScriptTransport::new());
     t.reply(
@@ -1109,6 +1115,13 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
         r#"[{"id":70,"name":"deploy","stage":"deploy","status":"success","allow_failure":false,"started_at":"2026-11-01T10:05:00Z","finished_at":"2026-11-01T10:10:00Z"}]"#,
     );
     t.reply("/pipelines/7/bridges", 200, "[]");
+    t.reply(
+        "/projects/4/pipelines?",
+        200,
+        r#"[{"id":8,"iid":8,"project_id":4,"sha":"89abcdef0123456789abcdef0123456789abcdef","ref":"main","status":"success","source":"push","created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:10:00Z"}]"#,
+    );
+    t.reply("/pipelines/8/jobs", 200, "[]");
+    t.reply("/pipelines/8/bridges", 404, "{}");
     let blocker =
         std::env::temp_dir().join(format!("bw-token-health-blocker-{}", std::process::id()));
     std::fs::write(&blocker, "not a directory").unwrap();
@@ -1134,6 +1147,14 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
             .starts_with("account own:")
     );
     assert_eq!(error("lost").as_deref(), Some("unknown account \"ghost\""));
+    let part = error("part").unwrap_or_default();
+    assert!(part.contains("/projects/4/pipelines/8/bridges"), "{part}");
+    let unread: Vec<_> = tick
+        .row_errors
+        .iter()
+        .map(|(watch, rows)| (watch.as_str(), rows.keys().copied().collect::<Vec<_>>()))
+        .collect();
+    assert_eq!(unread, [("part", vec![8])]);
     assert_eq!(
         poller
             .eta_history()

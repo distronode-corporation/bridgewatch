@@ -961,14 +961,37 @@ show = { settled = 1 }
                 "poll = { live_secs = 1, idle_secs = 1 }",
             );
             let ended = wait(&mut poller, &plan()).await;
-            let Ended::Refused(why) = &ended else {
-                panic!("{status}: {ended:?}");
-            };
+            let (_, why, code) = finish(&plan(), &ended, false);
+            let why = why.expect("it says why");
+            assert!(why.starts_with("account gitlab: "), "{status}: {why}");
             assert!(why.contains("/projects/2/pipelines/12/jobs"), "{why}");
             assert!(why.ends_with("(HTTP 404)"), "{why}");
-            assert_eq!(ended.code(), crate::exit::UNKNOWN);
+            assert_eq!(code, crate::exit::UNKNOWN);
             assert_eq!(requests_to(&script, TICK), polls, "{status}");
         }
+    }
+
+    /// ⛔ A child could not be read, and on the next look the list could not: the row
+    /// from before is still shown, `unknown`. That is no answer, and the wait goes on
+    /// until both are read.
+    #[tokio::test]
+    async fn a_row_from_before_is_no_answer_while_the_list_cannot_be_read() {
+        let script = Arc::new(ScriptTransport::new());
+        script.reply(TICK, 200, &list(&[pipeline(10, A, "success")]));
+        script.reply(TICK, 503, "");
+        with_child_elsewhere(&script, "success");
+        script.reply("projects/2/pipelines/12/jobs", 503, "");
+        always(&script, "projects/2/pipelines/12/jobs", 200, "[]");
+        always(&script, "projects/2/pipelines/12/bridges", 200, "[]");
+        let mut poller = poller_full(
+            &script,
+            "rate_limit_backoff = { max_secs = 1 }",
+            "poll = { live_secs = 1, idle_secs = 1 }",
+        );
+        let ended = wait(&mut poller, &plan()).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.state.as_str(), "succeeded_no_deploy");
+        assert_eq!(requests_to(&script, TICK), 3);
     }
 
     /// A GitLab on loopback with pipeline 10 of [`A`], whose answer to every
@@ -1033,11 +1056,10 @@ show = { settled = 1 }
             let ended = tokio::time::timeout(Duration::from_secs(20), wait(&mut poller, &plan))
                 .await
                 .expect("the wait ends by itself");
-            let Ended::Refused(why) = &ended else {
-                panic!("{long}: {ended:?}");
-            };
+            let (_, why, code) = finish(&plan, &ended, false);
+            let why = why.expect("it says why");
             assert!(why.contains("is longer than 16 MiB"), "{long}: {why}");
-            assert_eq!(ended.code(), crate::exit::UNKNOWN, "{long}");
+            assert_eq!(code, crate::exit::UNKNOWN, "{long}");
         }
     }
 
@@ -1140,8 +1162,8 @@ show = { settled = 1 }
             always(&script, "pipelines/10/jobs", 200, &list(&jobs));
             always(&script, "pipelines/10/bridges", 200, "[]");
             let ended = wait(&mut poller_with(&script, settings), &plan()).await;
-            let case = format!("{own}, approve {beside}, {settings:?}");
-            let row = verdict_of(&ended).unwrap_or_else(|| panic!("{case}: {ended:?}"));
+            let case = format!("{own}, approve {beside}, {settings:?}: {ended:?}");
+            let row = verdict_of(&ended).expect(&case);
             assert_eq!((row.state.as_str(), row.live), (state, false), "{case}");
             assert_eq!(ended.code(), code, "{case}");
         }
@@ -1162,9 +1184,10 @@ show = { settled = 1 }
                 {"id":2,"name":"deploy","status":"created"}]"#;
             always(&script, "pipelines/12/jobs", 200, jobs);
             let ended = wait(&mut poller_with(&script, settings), &plan()).await;
-            let row = verdict_of(&ended).unwrap_or_else(|| panic!("{settings:?}: {ended:?}"));
+            let case = format!("{settings:?}: {ended:?}");
+            let row = verdict_of(&ended).expect(&case);
             assert_eq!((row.state.as_str(), row.live), ("parked_gate", false));
-            assert_eq!(ended.code(), crate::exit::PENDING, "{settings:?}");
+            assert_eq!(ended.code(), crate::exit::PENDING, "{case}");
         }
     }
 
@@ -1196,15 +1219,37 @@ show = { settled = 1 }
             };
             let mut poller = poller_with(&script, r#"deploy_markers = ["deploy"]"#);
             let ended = wait(&mut poller, &plan).await;
-            let Ended::TimedOut(Some(row)) = &ended else {
-                panic!("{trigger}: {ended:?}");
-            };
-            assert_eq!(
-                (row.state.as_str(), row.live),
-                ("running", true),
-                "{trigger}"
-            );
+            let said = said_at_the_time_limit(&plan, &ended);
+            assert_eq!(said, ("running".into(), true.into()), "{trigger}");
         }
+    }
+
+    /// The state and `live` of the pipeline a wait that ran out of time saw last.
+    fn said_at_the_time_limit(
+        plan: &Plan,
+        ended: &Ended,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let (out, _, code) = finish(plan, ended, true);
+        assert_eq!(code, crate::exit::TIMEOUT, "{ended:?}");
+        let mut out: serde_json::Value = serde_json::from_str(&out.expect("JSON")).expect("JSON");
+        (out["state"].take(), out["pipeline"]["live"].take())
+    }
+
+    /// A verdict script has the last word. While it says `running`, also of a pipeline
+    /// that has ended, there is no answer, and the wait ends by its time limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_script_that_says_running_keeps_a_wait_going() {
+        let script = Arc::new(ScriptTransport::new());
+        always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        empty_detail(&script, 10);
+        let plan = Plan {
+            timeout: Some(Duration::from_secs(60)),
+            ..plan()
+        };
+        let says = "[verdict]\nscript_source = '\"running\"'";
+        let ended = wait(&mut poller_with(&script, says), &plan).await;
+        let said = said_at_the_time_limit(&plan, &ended);
+        assert_eq!(said, ("running".into(), false.into()));
     }
 
     /// ⛔ A job in a status this build does not know is not green, and asking
@@ -1456,7 +1501,9 @@ show = { settled = 1 }
     #[test]
     fn a_sha_is_seven_to_sixty_four_hex_digits() {
         assert_eq!(normalise_sha(" 4CFACED\n").unwrap(), "4cfaced");
-        for raw in ["4cface", "main", "4cfaced9z", ""] {
+        let longest = "a".repeat(64);
+        assert_eq!(normalise_sha(&longest).unwrap(), longest);
+        for raw in ["4cface", "main", "4cfaced9z", "", &"a".repeat(65)] {
             assert!(normalise_sha(raw).is_err(), "{raw:?}");
         }
     }

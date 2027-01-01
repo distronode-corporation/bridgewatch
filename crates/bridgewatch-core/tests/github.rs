@@ -1974,6 +1974,28 @@ async fn a_page_with_too_many_entries_is_refused_before_it_is_decoded() {
     );
 }
 
+/// An answer that is no object, or has something else where its list belongs, says what
+/// was expected.
+#[tokio::test]
+async fn a_page_that_holds_no_list_is_a_decode_error() {
+    for (body, expected) in [
+        (
+            "[]",
+            "invalid type: sequence, expected an answer with a list named jobs",
+        ),
+        (
+            r#"{"total_count":0,"jobs":null}"#,
+            "invalid type: null, expected a list",
+        ),
+    ] {
+        let (client, _) = github_client(Scripted::new(vec![Reply::ok(body)]));
+        let jobs = client.pipeline_jobs(&repo(), 4001).await;
+        let said = jobs.unwrap_err().to_string();
+        assert!(said.contains("/actions/runs/4001/jobs"), "{said}");
+        assert!(said.contains(expected), "{said}");
+    }
+}
+
 /// A page with more jobs than a list may have is an error, whatever its place.
 #[tokio::test]
 async fn a_run_with_more_jobs_than_a_list_may_have_is_an_error() {
