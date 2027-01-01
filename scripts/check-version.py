@@ -239,16 +239,38 @@ def self_test() -> int:
         else:
             print(f"self-test: ok {name}")
 
+    # `check` prints the versions it read to stdout, so an empty stdout shows
+    # that it never ran.
+    usage_cases = (["--help"], ["-h"], ["--self-test", "extra"], ["1.2.3", "extra"])
+    for args in usage_cases:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = main(["check-version.py", *args])
+        name = f"{' '.join(args)} prints usage"
+        if code != 2 or stdout.getvalue() or stderr.getvalue() != f"{__doc__}\n":
+            failures += 1
+            print(
+                f"self-test: FAIL {name}: exit {code}, wanted 2 and only the usage "
+                f"on stderr, got: {(stdout.getvalue() + stderr.getvalue()).strip()}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"self-test: ok {name}")
+
+    total = len(cases) + len(usage_cases)
     if failures:
-        print(f"self-test: {failures} of {len(cases)} cases failed", file=sys.stderr)
+        print(f"self-test: {failures} of {total} cases failed", file=sys.stderr)
         return 1
-    print(f"self-test: ok ({len(cases)} cases)")
+    print(f"self-test: ok ({total} cases)")
     return 0
 
 
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--self-test"]:
         return self_test()
+    if len(argv) > 2 or (len(argv) == 2 and argv[1].startswith("-")):
+        print(__doc__, file=sys.stderr)
+        return 2
     return check(ROOT, argv[1] if len(argv) > 1 else None)
 
 
