@@ -52,6 +52,7 @@ fn get(path: &str) -> HttpRequest {
         headers: Vec::new(),
         body: None,
         anonymous: false,
+        reach: Default::default(),
         tail_bytes: None,
     }
 }

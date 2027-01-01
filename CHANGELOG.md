@@ -112,11 +112,20 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   the runs that were missing. That costs a request per further page, and only for such a push.
 - **A verdict script can be up to 256 KiB long.** A longer one, which was accepted before, is now
   an error in the configuration, and the watches do not start until it is shorter.
+- **The address of a job's log is checked before the log is read.** GitHub, and GitLab for an older
+  log, answer with the address of a log store. On gitlab.com, github.com and `*.ghe.com` that has to
+  be a public address. A server of your own may keep its logs anywhere in your network, but not at a
+  loopback address of this computer or at a link-local one, unless the server is there too. Otherwise
+  the log is not read, and the message says where it is kept. Proxies are used as before. The proxy
+  looks the name up then, so bridgewatch checks only an address that is written as one. Some VPN and
+  proxy apps answer every name with an address of their own, which is not a public one:
+  [docs/app.md](docs/app.md) says what to do then.
 - The tools that package and publish the VS Code extension use minimatch 11.0.25.
 - For anyone building on `bridgewatch-core`: `NotifyLedger::is_failing` takes the watch's
   `notify::screen_key` instead of its id, `verdict::bridge::verdict` takes the child's own bridges
-  too, `DetailSource` gains `Partial` and `Stale`, and `PipelineView` gains `incomplete` and
-  `unknown_statuses`.
+  too, `DetailSource` gains `Partial` and `Stale`, `PipelineView` gains `incomplete` and
+  `unknown_statuses`, and `HttpRequest` and `client::log::follow` say with a `Reach` where the
+  address of a request may be.
 
 ### Fixed
 

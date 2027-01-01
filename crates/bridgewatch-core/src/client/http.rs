@@ -22,6 +22,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde::{Deserialize, Serialize};
 
 use super::ClientError;
+use super::reach::{self, Reach};
 
 /// What a `Debug` rendering prints in place of a header value.
 ///
@@ -70,6 +71,10 @@ pub struct HttpRequest {
     /// with no credential header; this flag is what stops a layer below from
     /// adding one.
     pub anonymous: bool,
+    /// Where the address may be that this request connects to. Anywhere for
+    /// every request to the account's own server, and less for a log's address,
+    /// which the server gave. [`ReqwestTransport`] holds it to that.
+    pub reach: Reach,
     /// Keep only the last this-many bytes of the body, however long it is.
     ///
     /// ⚠️ A job log can run to tens of megabytes and only its end is wanted,
@@ -99,6 +104,7 @@ impl std::fmt::Debug for HttpRequest {
             )
             .field("body", &self.body.as_ref().map(|_| REDACTED))
             .field("anonymous", &self.anonymous)
+            .field("reach", &self.reach)
             .field("tail_bytes", &self.tail_bytes)
             .finish()
     }
@@ -600,6 +606,7 @@ impl Conn {
             headers: vec![(self.header_name.to_string(), self.header_value.clone())],
             body: None,
             anonymous: false,
+            reach: Reach::Anywhere,
             tail_bytes: None,
         }
     }
@@ -724,6 +731,7 @@ impl Conn {
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    timeout: std::time::Duration,
 }
 
 impl ReqwestTransport {
@@ -740,35 +748,88 @@ impl ReqwestTransport {
     /// error names the status, and [`super::ClientError::Redirect`] says what to
     /// do about it.
     pub fn new(timeout: std::time::Duration) -> Result<Self, ClientError> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("bridgewatch/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| ClientError::Transport(describe(&e)))?;
-        Ok(Self { client })
+        let client = build(client_builder(timeout))?;
+        Ok(Self { client, timeout })
     }
+
+    /// The client for a request whose address may not be just anywhere.
+    ///
+    /// Its own one, because what a name is held to goes with the request. Only a log
+    /// needs it, which is read when somebody asks for it and never by the poller. In
+    /// every other way it is the client of all other requests, proxies included.
+    async fn held(&self, request: &HttpRequest) -> Result<reqwest::Client, ClientError> {
+        let url = reqwest::Url::parse(&request.url).ok();
+        let Some(host) = url.as_ref().and_then(reach::bare_host) else {
+            return Err(ClientError::Unsupported {
+                message: format!("{} is not the address of a log", request.path),
+            });
+        };
+        // The HTTP client looks up no address that is written as one.
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            let found = [ip];
+            let check = request.reach.check(host, &found);
+            match tokio::time::timeout(self.timeout, check).await {
+                Ok(Ok(())) => {}
+                Ok(Err(refused)) => return Err(refusal(&refused)),
+                Err(late) => return Err(ClientError::Transport(late.to_string())),
+            }
+        }
+        build(client_builder(self.timeout).dns_resolver(reach::Checked {
+            host: host.to_string(),
+            reach: request.reach.clone(),
+        }))
+    }
+}
+
+fn client_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("bridgewatch/", env!("CARGO_PKG_VERSION")))
+}
+
+fn build(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ClientError> {
+    builder
+        .build()
+        .map_err(|e| ClientError::Transport(describe(&e)))
+}
+
+/// An address that is refused is a decision, and the next try gets the same one.
+fn refusal(refused: &reach::Refused) -> ClientError {
+    ClientError::Unsupported {
+        message: refused.to_string(),
+    }
+}
+
+/// What a request that never completed failed with.
+fn not_sent(error: &reqwest::Error) -> ClientError {
+    let first: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(first), |e| e.source())
+        .find_map(|e| e.downcast_ref::<reach::Refused>())
+        .map(refusal)
+        .unwrap_or_else(|| ClientError::Transport(describe(error)))
 }
 
 #[async_trait::async_trait]
 impl Transport for ReqwestTransport {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ClientError> {
+        let held = match request.reach {
+            Reach::Anywhere => None,
+            _ => Some(self.held(&request).await?),
+        };
+        let client = held.as_ref().unwrap_or(&self.client);
         // The OAuth endpoints post a form and the job actions post nothing;
         // everything else is a GET exactly as before.
         let mut builder = match request.method {
-            "POST" => self
-                .client
+            "POST" => client
                 .post(&request.url)
                 .body(request.body.clone().unwrap_or_default()),
-            _ => self.client.get(&request.url),
+            _ => client.get(&request.url),
         };
         for (name, value) in &request.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        let response = builder
-            .send()
-            .await
-            .map_err(|e| ClientError::Transport(describe(&e)))?;
+        let response = builder.send().await.map_err(|e| not_sent(&e))?;
 
         let status = response.status().as_u16();
         let header = |name: &str| -> Option<String> {

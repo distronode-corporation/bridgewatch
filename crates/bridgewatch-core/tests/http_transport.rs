@@ -8,11 +8,12 @@
 
 use std::io::{BufRead as _, Write as _};
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bridgewatch_core::client::http::MAX_BODY_BYTES;
 use bridgewatch_core::client::{
-    ClientError, HttpRequest, InFlight, RequestLog, RequestRing, ReqwestTransport, Transport,
+    ClientError, HttpRequest, InFlight, Reach, RequestLog, RequestRing, ReqwestTransport, Transport,
 };
 
 /// A loopback server that reads one request head and writes `response`
@@ -33,6 +34,193 @@ fn serve(response: impl AsRef<[u8]> + Send + 'static) -> String {
         }
     });
     base
+}
+
+/// [`serve`] that keeps the first line of every request, and the port it is on. It
+/// answers 200 with `log`, and a `CONNECT` with a refusal, as a proxy may.
+fn serve_lines() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().unwrap().port();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = lines.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let answer = if first.starts_with("CONNECT") {
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nlog"
+            };
+            kept.lock().unwrap().push(first.trim_end().to_string());
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    (port, lines)
+}
+
+fn held(url: String, reach: Reach) -> HttpRequest {
+    HttpRequest {
+        reach,
+        headers: Vec::new(),
+        anonymous: true,
+        ..get(url, Some(4096))
+    }
+}
+
+/// ⛔ What a log's address may not be is never connected to, written as an address
+/// or as a name that is looked up, and it is refused for good. Where the server is
+/// on this computer too, as in a test setup, its log is read.
+#[tokio::test]
+async fn a_log_kept_on_this_computer_is_asked_for_only_when_the_server_is_there() {
+    let (port, lines) = serve_lines();
+    let own = |server: &str| Reach::NotHere {
+        server: server.into(),
+    };
+    for host in [
+        "127.0.0.1",
+        "127.1",
+        "0x7f000001",
+        "[::ffff:127.0.0.1]",
+        "localhost",
+    ] {
+        for reach in [Reach::Public, own("10.0.0.5")] {
+            let request = held(format!("http://{host}:{port}/log"), reach.clone());
+            let error = transport().execute(request).await.unwrap_err();
+            let ClientError::Unsupported { message } = error else {
+                panic!("{host}, {reach:?}: {error:?}");
+            };
+            assert!(message.starts_with("the log is kept at "), "{message}");
+        }
+    }
+    assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
+
+    for host in ["127.0.0.1", "localhost"] {
+        for server in ["127.0.0.1", "localhost"] {
+            let request = held(format!("http://{host}:{port}/log"), own(server));
+            let response = transport().execute(request).await.unwrap();
+            assert_eq!(response.body, "log", "{host}, {server}");
+        }
+    }
+    assert_eq!(lines.lock().unwrap().len(), 4);
+
+    let error = transport()
+        .execute(held("no address".into(), Reach::Public))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ClientError::Unsupported { .. }),
+        "{error:?}"
+    );
+}
+
+/// ⛔ The same with the name in another spelling: in capitals, or with the dot at the
+/// end that says it is complete. Not every system has an address for the one with the
+/// dot, and then it is not found, which connects to nothing either.
+#[tokio::test]
+async fn a_log_on_this_computer_is_refused_however_its_name_is_spelled() {
+    use std::net::ToSocketAddrs as _;
+    let (port, lines) = serve_lines();
+    for host in ["LOCALHOST", "localhost.", "LocalHost."] {
+        let known = (host, port).to_socket_addrs().is_ok();
+        let own = Reach::NotHere {
+            server: "10.0.0.5".into(),
+        };
+        for reach in [Reach::Public, own] {
+            let request = held(format!("http://{host}:{port}/log"), reach.clone());
+            match transport().execute(request).await.unwrap_err() {
+                ClientError::Unsupported { message } => {
+                    assert!(message.starts_with("the log is kept at "), "{message}");
+                }
+                error => assert!(!known, "{host}, {reach:?}: {error:?}"),
+            }
+        }
+    }
+    assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
+}
+
+/// The server's own name is looked up too where that decides, within the time a request
+/// has. When there is no answer by then, the log is not asked for.
+#[test]
+fn a_server_whose_name_is_not_looked_up_in_time_ends_the_request() {
+    let (port, lines) = serve_lines();
+    // A name is looked up on a thread for what blocks. Here is one, and it is taken.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (free, taken) = std::sync::mpsc::channel::<()>();
+    runtime.spawn_blocking(move || taken.recv());
+    let own = Reach::NotHere {
+        server: "localhost".into(),
+    };
+    let request = held(format!("http://127.0.0.1:{port}/log"), own);
+    let transport = ReqwestTransport::new(Duration::from_millis(50)).unwrap();
+    let error = runtime.block_on(transport.execute(request)).unwrap_err();
+    drop(free);
+    assert!(matches!(error, ClientError::Transport(_)), "{error:?}");
+    assert!(lines.lock().unwrap().is_empty(), "nothing was asked");
+}
+
+/// A proxy looks the log's name up and connects to it, so the name is given to it
+/// unread, whichever variable names the proxy, and the proxy's own address, which
+/// the user chose, is held to nothing. An address that is written as one is still
+/// refused, and `NO_PROXY` takes the name back here. Run in a child process for
+/// each, because the variables are read from the environment.
+#[test]
+fn a_log_behind_a_proxy_goes_through_it() {
+    const NAME: &str = "a_log_behind_a_proxy_goes_through_it";
+    if let Ok(port) = std::env::var("BW_PROXY_CHILD") {
+        let send = |host: &str| {
+            let request = held(format!("https://{host}/log"), Reach::Public);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(transport().execute(request))
+                .unwrap_err()
+        };
+        // The proxy answers 403 to it: see what it was asked below.
+        let error = send("logs.example");
+        assert!(matches!(error, ClientError::Transport(_)), "{error:?}");
+        for refused in ["10.0.0.1".to_string(), format!("localhost:{port}")] {
+            let error = send(&refused);
+            let unsent = matches!(error, ClientError::Unsupported { .. });
+            assert!(unsent, "{refused}: {error:?}");
+        }
+        return;
+    }
+
+    const VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+    for variable in VARIABLES {
+        let (port, lines) = serve_lines();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        for other in VARIABLES
+            .iter()
+            .chain(&["NO_PROXY", "no_proxy", "REQUEST_METHOD"])
+        {
+            child.env_remove(other);
+        }
+        let out = child
+            .args(["--exact", NAME, "--nocapture"])
+            .env(variable, format!("http://localhost:{port}"))
+            .env("NO_PROXY", "localhost")
+            .env("BW_PROXY_CHILD", port.to_string())
+            .output()
+            .expect("the test binary runs");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{variable}: {said}");
+        assert!(said.contains("1 passed"), "{variable}: {said}");
+        let asked = lines.lock().unwrap().clone();
+        assert_eq!(asked, ["CONNECT logs.example:443 HTTP/1.1"], "{variable}");
+    }
 }
 
 /// [`serve`] for one answer with a body of `len` bytes, sent without a length.
@@ -126,6 +314,7 @@ fn get(url: String, tail_bytes: Option<usize>) -> HttpRequest {
         headers: vec![("private-token".into(), "glpat-loopback".into())],
         body: None,
         anonymous: false,
+        reach: Default::default(),
         tail_bytes,
     }
 }
