@@ -86,7 +86,7 @@ SPDX-License-Identifier: Apache-2.0
 </script>
 
 {#each watches as watch, index (String(watch.id ?? index))}
-  {@const id = String(watch.id ?? "")}
+  {const id = $derived(String(watch.id ?? ""))}
   <section class="watch mb-4" aria-label={`Watch ${id || "(no id)"}`}>
     <header class="bg-muted/60 flex items-center gap-2 rounded-xl px-2 py-1.5">
       <button
@@ -127,7 +127,7 @@ SPDX-License-Identifier: Apache-2.0
         {#each grouped as { group, entries } (group)}
           <Section title={group} collapsible open={group === "Source"}>
             {#each entries as entry (entry.path)}
-              {@const path = concretePath(entry.path, index)}
+              {const path = $derived(concretePath(entry.path, index))}
               <Field
                 {entry}
                 {path}

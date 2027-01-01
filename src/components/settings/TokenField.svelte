@@ -583,7 +583,7 @@ SPDX-License-Identifier: Apache-2.0
           }}
         />
         {#if status && oauth}
-          {@const api = oauth}
+          {const api = $derived(oauth)}
           <Button variant="ghost" size="sm" class="sign-out" onclick={() => signOut(api)}>Sign out</Button>
         {/if}
       {:else if kind === "keyring"}

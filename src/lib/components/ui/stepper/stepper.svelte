@@ -46,9 +46,9 @@ SPDX-License-Identifier: Apache-2.0
 <nav aria-label={label} class={cn("w-full", className)} data-slot="stepper">
 	<ol class="flex items-center gap-1.5">
 		{#each steps as step, index (step.id)}
-			{@const done = index < current}
-			{@const active = index === current}
-			{@const last = index === steps.length - 1}
+			{const done = $derived(index < current)}
+			{const active = $derived(index === current)}
+			{const last = $derived(index === steps.length - 1)}
 			<li
 				class={cn("flex items-center gap-1.5", last ? "flex-none" : "flex-1")}
 				data-slot="stepper-item"

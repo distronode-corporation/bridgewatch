@@ -74,8 +74,8 @@ SPDX-License-Identifier: Apache-2.0
         This account has no {noun} yet. Choose Next to type one instead.
       </p>
     {:else}
-      {@const rows = view.rows}
-      {@const count = countOf(rows)}
+      {const rows = $derived(view.rows)}
+      {const count = $derived(countOf(rows))}
       <p class="text-muted-foreground m-0 text-xs">
         The {rows.length} most recently active, newest first. The top three are ticked; untick any you do not want, or choose
         Next to set up one {one} in detail.
@@ -83,7 +83,7 @@ SPDX-License-Identifier: Apache-2.0
       <fieldset class="flex flex-col gap-0.5 rounded-lg border p-1" aria-describedby="wizard-quick-msg">
         <legend class="sr-only">Recent {noun}</legend>
         {#each rows as row (row.id)}
-          {@const label = activeLabel(row, now)}
+          {const label = $derived(activeLabel(row, now))}
           <label
             class="hover:bg-muted flex min-w-0 items-center gap-2 rounded-md px-2 py-1"
             data-slot="quick-row"
