@@ -846,12 +846,14 @@ fn a_marker_in_two_children_resolves_to_the_one_that_ran_first() {
         JobScope {
             pipeline_id: 2,
             pipeline_live: false,
+            starts_jobs: false,
             gated: false,
             jobs: &eu,
         },
         JobScope {
             pipeline_id: 3,
             pipeline_live: false,
+            starts_jobs: false,
             gated: false,
             jobs: &apac,
         },
@@ -955,6 +957,7 @@ fn a_failure_that_never_started_is_in_the_marker_s_scope_not_after_it() {
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: false,
+        starts_jobs: false,
         gated: false,
         jobs: &jobs,
     }];
@@ -1043,6 +1046,7 @@ fn a_passed_marker_does_not_read_live_while_another_configured_marker_is_still_q
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: true,
+        starts_jobs: true,
         gated: false,
         jobs: &jobs,
     }];
@@ -1079,12 +1083,14 @@ fn a_marker_left_created_in_a_settled_pipeline_does_not_hold_back_a_passed_one()
             JobScope {
                 pipeline_id: 2,
                 pipeline_live: false,
+                starts_jobs: false,
                 gated: false,
                 jobs: &marketing,
             },
             JobScope {
                 pipeline_id: 3,
                 pipeline_live: origins_live,
+                starts_jobs: origins_live,
                 gated: false,
                 jobs: &origins,
             },
@@ -1127,6 +1133,7 @@ fn a_passed_marker_does_not_read_live_beside_an_unreadable_marker_in_a_live_pipe
     let live = [JobScope {
         pipeline_id: 2,
         pipeline_live: true,
+        starts_jobs: true,
         gated: false,
         jobs: &jobs,
     }];
@@ -1139,6 +1146,7 @@ fn a_passed_marker_does_not_read_live_beside_an_unreadable_marker_in_a_live_pipe
     let settled = [JobScope {
         pipeline_id: 2,
         pipeline_live: false,
+        starts_jobs: false,
         gated: false,
         jobs: &jobs,
     }];
@@ -1166,6 +1174,7 @@ fn a_passed_marker_does_not_read_live_while_a_bridge_that_could_carry_one_is_unr
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: false,
+        starts_jobs: false,
         gated: false,
         jobs: &jobs,
     }];
@@ -1209,6 +1218,7 @@ fn once_every_marker_is_settled_config_order_still_picks_the_reported_one() {
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: true,
+        starts_jobs: true,
         gated: false,
         jobs: &jobs,
     }];

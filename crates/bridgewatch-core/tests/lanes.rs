@@ -237,7 +237,7 @@ const NO_RULE: &[Rule] = &[Rule::None];
 
 #[rustfmt::skip] // one status of the child, one line
 const TABLE: [Block; 21] = [
-    (NO_RULE, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED], [
+    (NO_RULE, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED, LEFT_CREATED], [
         "RRfRRRQ", // live
         "RGFCGW?", // success
         "fFFFFFF", // failed
@@ -264,7 +264,7 @@ const TABLE: [Block; 21] = [
         "fFFFFFF", // manual
         "fFFFFFF", // neutral
     ]),
-    (NO_RULE, &[LEFT_CREATED, LEFT_RUNNING], [
+    (NO_RULE, &[LEFT_RUNNING], [
         "RRfRRRQ", // live
         "RGFCGW?", // success
         "fFFFFFF", // failed
@@ -327,7 +327,7 @@ const TABLE: [Block; 21] = [
         "??F????", // manual
         "Q?F????", // neutral
     ]),
-    (MAY, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED], [
+    (MAY, &[NOT_READ, NEVER_READ, NONE, PASSED, MAY_FAIL, STOPPED, LEFT_CREATED], [
         "RRRRRRQ", // live
         "RGGCGW?", // success
         "fFGFFFF", // failed
@@ -354,7 +354,7 @@ const TABLE: [Block; 21] = [
         "fFwFFFF", // manual
         "fFuFFFF", // neutral
     ]),
-    (MAY, &[LEFT_CREATED, LEFT_RUNNING], [
+    (MAY, &[LEFT_RUNNING], [
         "RRRRRRQ", // live
         "RGGCGW?", // success
         "fFGFFFF", // failed

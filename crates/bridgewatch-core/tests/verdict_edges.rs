@@ -391,6 +391,7 @@ mod deploys {
         JobScope {
             pipeline_id: 5,
             pipeline_live: false,
+            starts_jobs: false,
             gated: false,
             jobs,
         }

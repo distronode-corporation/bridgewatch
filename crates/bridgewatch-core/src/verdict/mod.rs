@@ -562,14 +562,14 @@ fn resolve_bridges(
     out
 }
 
-/// Every pipeline the dive actually read jobs for, with whether it is still
-/// live, walking the bridge tree to whatever depth was fetched.
+/// Every pipeline the dive actually read jobs for, with its trigger job, walking the
+/// bridge tree to whatever depth was fetched.
 fn dived_pipelines<'a>(
     bridges: &'a [Bridge],
     detail: &'a PipelineDetail,
     rules: &WatchRules,
     seen: &mut std::collections::HashSet<u64>,
-    out: &mut Vec<(&'a DownstreamPipeline, bool)>,
+    out: &mut Vec<(&'a DownstreamPipeline, &'a Bridge)>,
 ) {
     for b in bridges {
         if bridge::own_class(b, rules) == JobClass::Ignored {
@@ -582,7 +582,7 @@ fn dived_pipelines<'a>(
             continue;
         }
         if detail.child_jobs.contains_key(&down.id) {
-            out.push((down, down.status.is_live() || b.status.is_live()));
+            out.push((down, b));
         }
         if let Some(nested) = detail.child_bridges.get(&down.id) {
             dived_pipelines(nested, detail, rules, seen, out);
@@ -711,17 +711,21 @@ pub fn evaluate_pipeline(
     let mut scopes = vec![deploy::JobScope {
         pipeline_id: parent.id,
         pipeline_live: parent.status.is_live(),
+        starts_jobs: parent.status.is_live(),
         gated: gated(&parent.status, &detail.jobs, &detail.bridges),
         jobs: &detail.jobs,
     }];
-    for (child, live) in &dived {
+    for (child, trigger) in &dived {
         // `dived_pipelines` lists only the children whose jobs are held.
         let jobs = &detail.child_jobs[&child.id];
         let bridges = detail.child_bridges.get(&child.id).map(Vec::as_slice);
+        let bridges = bridges.unwrap_or_default();
+        let explained = bridge::explained(&child.status, jobs, bridges, rules);
         scopes.push(deploy::JobScope {
             pipeline_id: child.id,
-            pipeline_live: *live,
-            gated: gated(&child.status, jobs, bridges.unwrap_or_default()),
+            pipeline_live: child.status.is_live() || trigger.status.is_live(),
+            starts_jobs: bridge::starts_jobs(&trigger.status, &child.status, explained),
+            gated: gated(&child.status, jobs, bridges),
             jobs,
         });
     }

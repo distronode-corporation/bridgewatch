@@ -41,7 +41,8 @@ verdict:
    then, and keeps being checked until the child settles. A job that is run again does not
    count as failed while the new attempt runs or after it passed.
 2. `running` while the child or the trigger job still goes, even when the parent pipeline
-   finished long before, or `awaiting_gate` when all that is left is a manual job.
+   finished long before, or `awaiting_gate` when all that is left is a manual job and the
+   jobs that come after it.
 3. `canceled`, `skipped` or `awaiting_gate` when the trigger job says so.
 4. `unknown` when the trigger job or the child is in a status that is not known.
 5. `awaiting_gate`, `canceled` or `skipped` when the child says so.

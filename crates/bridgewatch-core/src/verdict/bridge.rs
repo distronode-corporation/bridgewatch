@@ -14,6 +14,7 @@ use crate::config::WatchRules;
 use crate::model::{Bridge, Job};
 use crate::status::{JobClass, Status};
 
+use super::deploy::is_left;
 use super::job::{classify, classify_parts};
 
 /// What a bridge resolved to.
@@ -155,6 +156,16 @@ pub(crate) fn excused(status: &Status, jobs: &[Job], rules: &WatchRules) -> bool
             .any(|j| classify(j, rules).is_blocking_failure())
 }
 
+/// Whether jobs of a child may still start without a person: it runs, or its trigger job
+/// does.
+///
+/// ⛔ Not when the child says that it waits for a person. Its trigger job runs all the same
+/// when it has `strategy: depend`, for as long as nobody comes. What the child waits for
+/// counts only when the user did not take it out (`explained`, see [`explained`]).
+pub(super) fn starts_jobs(trigger: &Status, child: &Status, explained: bool) -> bool {
+    child.is_live() || trigger.is_live() && (explained || !child.is_gate())
+}
+
 /// What became of one lane: a trigger job, its child pipeline, and what is in it.
 pub(super) struct Lane<'a> {
     pub verdict: BridgeVerdict,
@@ -289,7 +300,11 @@ pub(super) fn lane<'a>(
     let moving = bridge.status.is_live() || child.status.is_live();
     let nested_live = nested.iter().any(|(_, v)| v.is_live());
     let waits = !gates.is_empty() || child.status.is_gate() && !child_explained;
-    let any_live = nested_live || classified.iter().any(|(c, _)| c.is_live());
+    let starts = starts_jobs(&bridge.status, &child.status, child_explained);
+    let any_live = nested_live
+        || classified
+            .iter()
+            .any(|(c, j)| c.is_live() && !is_left(j, starts));
     let live = nested_live || moving && (any_live || !waits);
 
     let unknown = match (&bridge.status, &child.status) {

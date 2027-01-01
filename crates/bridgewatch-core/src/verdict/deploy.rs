@@ -120,8 +120,11 @@ impl DeployOutcome {
 pub struct JobScope<'a> {
     /// The pipeline id these jobs belong to.
     pub pipeline_id: u64,
-    /// Whether that pipeline is itself still live.
+    /// Whether that pipeline is itself still live, or the trigger job over it.
     pub pipeline_live: bool,
+    /// Whether a job in it may still start without a person. Not in a child that waits
+    /// for one, also when its trigger job runs.
+    pub starts_jobs: bool,
     /// Whether something in that pipeline waits for a person: a manual job or trigger
     /// job, or the pipeline says so itself.
     pub gated: bool,
@@ -135,7 +138,7 @@ impl JobScope<'_> {
         let left = |job: &Job| {
             rules.is_deploy_marker(&job.name)
                 && classify(job, rules) != JobClass::Ignored
-                && is_left(job, self.pipeline_live)
+                && is_left(job, self.starts_jobs)
         };
         self.gated && self.jobs.iter().any(left)
     }
@@ -147,8 +150,10 @@ impl JobScope<'_> {
 ///
 /// Of no other status: a job that says that it runs in a pipeline that has ended was
 /// started again since the pipeline was listed.
-pub(super) fn is_left(job: &Job, pipeline_live: bool) -> bool {
-    job.status == Status::Created && !pipeline_live
+///
+/// `starts_jobs` is [`JobScope::starts_jobs`].
+pub(super) fn is_left(job: &Job, starts_jobs: bool) -> bool {
+    job.status == Status::Created && !starts_jobs
 }
 
 /// Work out the deploy outcome over every scope that was fetched.
@@ -187,7 +192,7 @@ pub fn outcome(
             }
             let class = match classify(job, rules) {
                 JobClass::Ignored => continue,
-                _ if is_left(job, scope.pipeline_live) => left,
+                _ if is_left(job, scope.starts_jobs) => left,
                 class => class,
             };
             found.push((

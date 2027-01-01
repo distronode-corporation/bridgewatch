@@ -1147,6 +1147,27 @@ show = { settled = 1 }
         }
     }
 
+    /// The same in a child that waits for a person. Its trigger job waits for the child,
+    /// so it runs on, and so does the pipeline.
+    #[tokio::test(start_paused = true)]
+    async fn a_child_that_waits_for_a_person_ends_a_wait_while_its_trigger_job_runs() {
+        for settings in ["", r#"deploy_markers = ["deploy"]"#] {
+            let script = Arc::new(ScriptTransport::new());
+            always(&script, TICK, 200, &list(&[pipeline(10, A, "running")]));
+            always(&script, "pipelines/10/jobs", 200, "[]");
+            let child = r#"[{"id":11,"name":"trigger:child","status":"running",
+                "downstream_pipeline":{"id":12,"project_id":1,"status":"manual"}}]"#;
+            always(&script, "pipelines/10/bridges", 200, child);
+            let jobs = r#"[{"id":1,"name":"approve","status":"manual"},
+                {"id":2,"name":"deploy","status":"created"}]"#;
+            always(&script, "pipelines/12/jobs", 200, jobs);
+            let ended = wait(&mut poller_with(&script, settings), &plan()).await;
+            let row = verdict_of(&ended).unwrap_or_else(|| panic!("{settings:?}: {ended:?}"));
+            assert_eq!((row.state.as_str(), row.live), ("parked_gate", false));
+            assert_eq!(ended.code(), crate::exit::PENDING, "{settings:?}");
+        }
+    }
+
     /// A child that never ends keeps its row live, whatever its trigger job says: one
     /// that failed and may, or that was cancelled. So does one that cannot be read,
     /// beside a deploy that is out. The wait ends by its time limit.
