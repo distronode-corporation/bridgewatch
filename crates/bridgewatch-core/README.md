@@ -113,7 +113,8 @@ This is the whole contract; the GUI renders exactly this and computes nothing.
   "watches": [{
     "id": "main-push",
     "role": "primary",                     // "primary" | "secondary"
-    "icon_state": "deployed_with_failure", // null for a secondary watch, always
+    "icon_state": "deployed_with_failure", // null for a secondary watch, always, and for a
+                                           // primary one that matched no pipeline
     "error": null,
     "jobs": "all",                         // show.jobs, else ui.jobs: "all" | "failures".
                                            // Presentation only; rows carry every job either way
@@ -139,6 +140,9 @@ This is the whole contract; the GUI renders exactly this and computes nothing.
       // Only on a row still on its way to a deploy, once the watch has 3 samples,
       // and while elapsed <= 2 x typical; absent (not null) otherwise:
       // "eta": { "typical_secs": 660, "elapsed_secs": 390 },
+      // Only on a row that could not be read whole this tick, or has a status in it
+      // that this version does not know; absent otherwise:
+      // "incomplete": true,
       "parent_jobs": [{ "id": 1, "name": "secret_detection", "class": "passed",
                         "status": "success", "allow_failure": true,
                         "stage": "security", "web_url": "...",

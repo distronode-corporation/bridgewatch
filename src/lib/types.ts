@@ -125,6 +125,13 @@ export interface PipelineView {
    * time; absent everywhere else, so older recordings type-check unchanged.
    */
   eta?: Eta | null;
+  /**
+   * Part of the pipeline could not be read this tick, or is in a status the core does not
+   * know. Absent when all of it was read.
+   */
+  incomplete?: boolean;
+  /** What is in a status the core does not know, with that status: `lint (neutral)`. */
+  unknown_statuses?: string[];
 }
 
 /** `bridgewatch_core::eta::Eta`. Both in whole seconds. */

@@ -16,7 +16,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use bridgewatch_core::client::http::{HttpRequest, Transport};
+use bridgewatch_core::client::http::{HttpRequest, MAX_LIST_BYTES, MAX_LIST_ITEMS, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, GitLabClient, ListQuery, RequestRing};
 use bridgewatch_core::config::{Account, AuthHeader, ProjectRef, Provider};
 use bridgewatch_core::status::Status;
@@ -111,23 +111,168 @@ async fn jobs_paginate_on_x_next_page() {
     assert!(paths[1].contains("page=2"), "{paths:?}");
 }
 
-/// An instance that echoes the current page back must not loop forever.
+/// A next page that is not the one after this one says nothing about where the
+/// list ends, so it is an error and never the pages read so far: the same page
+/// again (which must not loop forever either), an earlier one, one further on,
+/// and one that is no number.
 #[tokio::test]
-async fn pagination_stops_when_the_next_page_does_not_advance() {
+async fn a_next_page_that_does_not_follow_is_an_error_not_the_end_of_the_list() {
     let body = r#"[{"id":1,"name":"a","status":"success"}]"#.to_string();
-    let transport = Canned::new(vec![
-        (200, body.clone(), Some("1".into())),
-        (200, body, Some("1".into())),
-    ]);
-    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+    let page = |next: &str| (200, body.clone(), Some(next.to_string()));
+    for (pages, asked) in [
+        (vec![page("1")], 1),
+        (vec![page("3")], 1),
+        (vec![page("two")], 1),
+        // What a header that is not text comes to, and one that came twice.
+        (vec![page("2\u{fffd}")], 1),
+        (vec![page("2, 2")], 1),
+        (vec![page("-2")], 1),
+        (vec![page("99999999999999999999")], 1),
+        (vec![page("2"), page("1")], 2),
+        (vec![page("2"), page("2")], 2),
+    ] {
+        let named = pages.last().and_then(|p| p.2.clone()).unwrap();
+        let transport = Canned::new(pages.clone());
+        let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+        let error = client
+            .pipeline_jobs(&ProjectRef::Id(1), 42)
+            .await
+            .expect_err("jobs");
+        assert!(error.to_string().contains(&format!("{named:?}")), "{error}");
+        assert_eq!(transport.paths().len(), asked, "{:?}", transport.paths());
 
+        let transport = Canned::new(pages);
+        let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+        let error = client
+            .pipeline_bridges(&ProjectRef::Id(1), 42)
+            .await
+            .expect_err("bridges");
+        assert!(error.to_string().contains(&format!("{named:?}")), "{error}");
+        assert_eq!(transport.paths().len(), asked);
+    }
+}
+
+/// An empty `x-next-page` is how GitLab says that there is no further page.
+#[tokio::test]
+async fn an_empty_next_page_is_the_end_of_the_list() {
+    let body = r#"[{"id":1,"name":"a","status":"success"}]"#.to_string();
+    let transport = Canned::new(vec![(200, body, Some(String::new()))]);
+    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
     let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await.unwrap();
     assert_eq!(jobs.len(), 1);
-    assert_eq!(
-        transport.paths().len(),
-        1,
-        "one request, not an infinite loop"
+    assert_eq!(transport.paths().len(), 1);
+}
+
+/// A list of jobs that never ends is an error, not the jobs read so far.
+#[tokio::test]
+async fn a_list_that_does_not_end_is_refused_after_a_hundred_pages() {
+    let page = |n: u32| {
+        let body = format!(r#"[{{"id":{n},"name":"a","status":"success"}}]"#);
+        (200, body, Some((n + 1).to_string()))
+    };
+    let transport = Canned::new((1..=101).map(page).collect());
+    let (client, _) = client_with(transport.clone(), AuthHeader::PrivateToken);
+
+    let error = client
+        .pipeline_jobs(&ProjectRef::Id(1), 42)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("/projects/1/pipelines/42/jobs has more than 100 pages of 100"),
+        "{error}"
     );
+    assert_eq!(transport.paths().len(), 100);
+}
+
+/// A list may have 10,000 entries over all its pages, however many a page
+/// holds. One more is an error, not the entries read so far.
+#[tokio::test]
+async fn a_list_of_more_than_ten_thousand_entries_is_an_error() {
+    let entries = |n: usize| {
+        format!(
+            "[{}]",
+            vec![r#"{"id":1,"name":"a","status":"success"}"#; n].join(",")
+        )
+    };
+    for (last, whole) in [(MAX_LIST_ITEMS - 1, true), (MAX_LIST_ITEMS, false)] {
+        let transport = Canned::new(vec![
+            (200, entries(1), Some("2".into())),
+            (200, entries(last), None),
+        ]);
+        let (client, _) = client_with(transport, AuthHeader::PrivateToken);
+        let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await;
+        match jobs {
+            Ok(jobs) => assert!(whole && jobs.len() == MAX_LIST_ITEMS, "{}", jobs.len()),
+            Err(error) => assert_eq!(
+                (whole, error.to_string().as_str()),
+                (
+                    false,
+                    "the list /projects/1/pipelines/42/jobs has more than 10000 entries"
+                )
+            ),
+        }
+    }
+}
+
+/// ⛔ The entries are counted before one of them is built: a page of very small
+/// ones takes many times its length in memory once it is a list of jobs. These
+/// are no jobs at all, so decoding the page first says that instead.
+#[tokio::test]
+async fn a_page_with_too_many_entries_is_refused_before_it_is_decoded() {
+    let zeros = format!("[{}]", vec!["0"; MAX_LIST_ITEMS + 1].join(","));
+    let said = |error: ClientError| {
+        (
+            matches!(error, ClientError::Incomplete { .. }),
+            error.to_string(),
+        )
+    };
+    let list = |name: &str| {
+        (
+            true,
+            format!("the list /projects/1/{name} has more than 10000 entries"),
+        )
+    };
+    let answer = || vec![(200, zeros.clone(), None)];
+
+    let (client, _) = client_with(Canned::new(answer()), AuthHeader::PrivateToken);
+    let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await;
+    assert_eq!(said(jobs.unwrap_err()), list("pipelines/42/jobs"));
+
+    let (client, _) = client_with(Canned::new(answer()), AuthHeader::PrivateToken);
+    let rows = client
+        .list_pipelines(&ProjectRef::Id(1), &ListQuery::scan(30))
+        .await;
+    assert_eq!(said(rows.unwrap_err()), list("pipelines"));
+}
+
+/// The pages of one list may have 32 MiB together, each of them within the limit
+/// of one answer. One byte more is an error.
+#[tokio::test]
+async fn a_list_of_more_than_32_mib_is_an_error() {
+    let entry = r#"[{"id":1,"name":"a","status":"success"}"#;
+    let page = |bytes: usize| format!("{entry}{}]", " ".repeat(bytes - entry.len() - 1));
+    let quarter = MAX_LIST_BYTES / 4;
+    for (last, whole) in [(quarter, true), (quarter + 1, false)] {
+        let transport = Canned::new(vec![
+            (200, page(quarter), Some("2".into())),
+            (200, page(quarter), Some("3".into())),
+            (200, page(quarter), Some("4".into())),
+            (200, page(last), None),
+        ]);
+        let (client, _) = client_with(transport, AuthHeader::PrivateToken);
+        match client.pipeline_bridges(&ProjectRef::Id(1), 42).await {
+            Ok(bridges) => assert!(whole && bridges.len() == 4, "{}", bridges.len()),
+            Err(error) => assert_eq!(
+                (whole, error.to_string().as_str()),
+                (
+                    false,
+                    "the list /projects/1/pipelines/42/bridges has more than 32 MiB"
+                )
+            ),
+        }
+    }
 }
 
 /// Statuses map to the error the poller reacts to.
@@ -183,6 +328,22 @@ async fn a_bad_body_is_a_decode_error() {
         panic!("expected Decode, got {err:?}");
     };
     assert!(path.contains("/pipelines/7"), "{path}");
+}
+
+/// A page with something else where its list belongs says which answer, and what was
+/// expected in it.
+#[tokio::test]
+async fn a_page_that_holds_no_list_is_a_decode_error() {
+    let body = r#"{"message":"down for maintenance"}"#;
+    let transport = Canned::new(vec![(200, body.into(), None)]);
+    let (client, _) = client_with(transport, AuthHeader::PrivateToken);
+    let jobs = client.pipeline_jobs(&ProjectRef::Id(1), 42).await;
+    let said = jobs.unwrap_err().to_string();
+    assert!(said.contains("/projects/1/pipelines/42/jobs"), "{said}");
+    assert!(
+        said.contains("invalid type: map, expected a list"),
+        "{said}"
+    );
 }
 
 /// A status GitLab adds tomorrow must not break a poll.

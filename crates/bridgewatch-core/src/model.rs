@@ -274,12 +274,11 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// True while the child exists and has not settled, whatever the trigger
-    /// job's own status says. See [`Self::status`] for why the two differ.
-    pub fn child_is_live(&self) -> bool {
-        self.downstream_pipeline
-            .as_ref()
-            .is_some_and(|down| down.status.is_live())
+    /// True while the trigger job is on its way, or its child exists and has not
+    /// settled. See [`Self::status`] for why the two differ.
+    pub fn moves(&self) -> bool {
+        let child = self.downstream_pipeline.as_ref();
+        self.status.is_under_way() || child.is_some_and(|down| down.status.is_live())
     }
 }
 
@@ -302,6 +301,10 @@ pub struct DownstreamPipeline {
     pub ref_name: Option<String>,
     /// The child's status.
     pub status: Status,
+    /// Last change to the child. A child that was run again and ended the same way
+    /// has the same id and status, and only this says that its jobs are others.
+    #[serde(default)]
+    pub updated_at: Option<String>,
     /// Link to the child pipeline in the GitLab UI.
     #[serde(default)]
     pub web_url: Option<String>,
@@ -322,9 +325,11 @@ pub struct PipelineDetail {
     pub child_jobs: std::collections::BTreeMap<u64, Vec<Job>>,
     /// Trigger jobs of each dived child, keyed by child pipeline id.
     ///
-    /// Only populated when `dive.depth` is greater than 1: at depth 1 a child's
-    /// own bridges are never asked for, so an absent entry means "not looked
-    /// at" rather than "this child triggers nothing".
+    /// Only populated when `dive.depth` is greater than 1. On the last level a
+    /// child's own bridges are not asked for, so an absent entry means "not looked
+    /// at" rather than "this child triggers nothing". Except for a child that
+    /// failed and whose failed jobs are all taken out by `[watches.jobs]`: its
+    /// entry holds those of them that failed, or whose status is not known.
     #[serde(default)]
     pub child_bridges: std::collections::BTreeMap<u64, Vec<Bridge>>,
 }
@@ -349,11 +354,16 @@ impl PipelineDetail {
 
     /// True while any child read here has not settled, at whatever level. The
     /// parent may have: a trigger job without `strategy: depend` does not wait.
+    ///
+    /// ⛔ Nor has one with a job that is under way, whatever it said itself: it was
+    /// asked first, and the job was started before its jobs were read.
     pub fn has_live_child(&self) -> bool {
-        self.bridges
-            .iter()
-            .chain(self.child_bridges.values().flatten())
-            .any(Bridge::child_is_live)
+        let mut bridges = self.bridges.iter();
+        let mut below = self.child_bridges.values().flatten();
+        let mut jobs = self.child_jobs.values().flatten();
+        bridges.any(Bridge::moves)
+            || below.any(Bridge::moves)
+            || jobs.any(|job| job.status.is_under_way())
     }
 }
 

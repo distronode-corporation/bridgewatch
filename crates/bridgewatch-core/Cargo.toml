@@ -71,6 +71,9 @@ security-framework = "3.7.0"
 secret-service = { version = "5.1.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
+# Packs the answer of a test server, for the limit on what an answer is once it is
+# unpacked. reqwest's `gzip` brings it in already.
+flate2 = "1.1.10"
 # Test-only: a scoped subscriber, so the tests can assert what each log LEVEL
 # carries (and that a request line never carries the token) without installing
 # anything globally.

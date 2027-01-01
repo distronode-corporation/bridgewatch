@@ -21,7 +21,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use bridgewatch_core::client::http::{HttpRequest, HttpResponse, Transport};
+use bridgewatch_core::client::http::{HttpRequest, HttpResponse, MAX_LIST_ITEMS, Transport};
 use bridgewatch_core::client::{CiClient, ClientError, GitHubClient, ListQuery, RequestRing};
 use bridgewatch_core::config::{Account, AuthHeader, Config, ProjectRef, Provider};
 use bridgewatch_core::poll::Poller;
@@ -1765,17 +1765,11 @@ async fn a_redirect_and_an_unlisted_status_are_errors_of_their_own() {
     ));
 }
 
-/// The jobs pagination stops at its cap and says so, rather than reading
-/// forever; and a next link naming only the origin is the API root.
+/// The jobs pagination stops at its cap with an error, rather than reading
+/// forever or handing back the jobs read so far; a list that ends on the last
+/// page is whole; and a next link naming only the origin is the API root.
 #[tokio::test]
 async fn jobs_pagination_stops_at_its_cap_and_follows_a_bare_origin() {
-    // A listening subscriber, so the warning's fields are evaluated.
-    let _log = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .with_test_writer()
-            .finish(),
-    );
     let next =
         "<https://api.github.com/repositories/1/actions/runs/4001/jobs?page=2>; rel=\"next\"";
     let page = jobs_body(&[job_body(
@@ -1788,9 +1782,21 @@ async fn jobs_pagination_stops_at_its_cap_and_follows_a_bare_origin() {
     let pages = bridgewatch_core::client::github::JOB_PAGES as usize;
     let transport = Scripted::new((0..pages).map(|_| Reply::ok(&page).link(next)).collect());
     let (client, _) = github_client(transport.clone());
-    let jobs = client.pipeline_jobs(&repo(), 4001).await.unwrap();
-    assert_eq!(jobs.len(), pages);
+    let error = client.pipeline_jobs(&repo(), 4001).await.unwrap_err();
+    assert!(error.to_string().contains("run 4001"), "{error}");
     assert_eq!(transport.paths().len(), pages, "no page past the cap");
+
+    let transport = Scripted::new(
+        (1..=pages)
+            .map(|n| match n == pages {
+                true => Reply::ok(&page),
+                false => Reply::ok(&page).link(next),
+            })
+            .collect(),
+    );
+    let (client, _) = github_client(transport.clone());
+    let jobs = client.pipeline_jobs(&repo(), 4001).await.unwrap();
+    assert_eq!(jobs.len(), pages, "ten pages and no eleventh are the list");
 
     let transport = Scripted::new(vec![
         Reply::ok(&page).link("<https://api.github.com>; rel=\"next\""),
@@ -1799,6 +1805,214 @@ async fn jobs_pagination_stops_at_its_cap_and_follows_a_bare_origin() {
     let (client, _) = github_client(transport.clone());
     assert_eq!(client.pipeline_jobs(&repo(), 4001).await.unwrap().len(), 1);
     assert_eq!(transport.paths()[1], "");
+}
+
+/// ⛔ A `Link` header that is there and cannot be read is an error: it used to
+/// pass for the end of the list, and the job that failed can be on the page it
+/// names. The jobs of a run and the runs of a commit group alike.
+#[tokio::test]
+async fn a_link_header_that_cannot_be_read_is_an_error_not_the_end_of_the_list() {
+    let page = jobs_body(&[job_body(
+        1,
+        "build",
+        "success",
+        "2026-09-18T09:00:30Z",
+        "2026-09-18T09:01:00Z",
+    )]);
+    let to =
+        |n: u32| format!("<https://api.github.com/repositories/1/actions/runs/4001/jobs?page={n}>");
+    for (link, why) in [
+        ("page 2".to_string(), "is not a list of links"),
+        ("\u{fffd}".to_string(), "is not a list of links"),
+        (
+            to(2).replace('>', "; rel=\"next\""),
+            "is not a list of links",
+        ),
+        (
+            format!("{}; rel=\"prev\", page 3", to(1)),
+            "is not a list of links",
+        ),
+        (to(2), "has a link that does not say what it is"),
+        (
+            format!("{}; title=\"example; rel=next; example\"", to(2)),
+            "has a link that does not say what it is",
+        ),
+        (
+            format!("{}; rel=\"prev, {}; rel=next", to(1), to(2)),
+            "has a quote that does not end",
+        ),
+        (
+            format!("{}; title=\"a\\\"; rel=next", to(2)),
+            "has a quote that does not end",
+        ),
+        (
+            format!("{}; rel=\"prev\"; rel=\"next\"", to(2)),
+            "has a link with more than one relation",
+        ),
+        (
+            format!("{}; rel=\"\"", to(2)),
+            "has a link that does not say what it is",
+        ),
+        (
+            format!("{}; rel=\"ne\u{fffd}t\"", to(2)),
+            "has a link that does not say what it is",
+        ),
+        (
+            format!("{}\u{fffd}>; rel=\"next\"", to(2).trim_end_matches('>')),
+            "does not name one next page",
+        ),
+        (
+            format!("{}; rel=\"next\", {}; rel=\"next\"", to(2), to(3)),
+            "does not name one next page",
+        ),
+    ] {
+        let transport = Scripted::new(vec![Reply::ok(&page).link(&link)]);
+        let (client, _) = github_client(transport.clone());
+        let error = client.pipeline_jobs(&repo(), 4001).await.expect_err(&link);
+        assert!(matches!(error, ClientError::Incomplete { .. }), "{error:?}");
+        let error = error.to_string();
+        assert!(error.contains(why), "{link}: {error}");
+        assert!(error.contains("/actions/runs/4001/jobs"), "{error}");
+        assert_eq!(transport.paths().len(), 1);
+
+        let transport = Scripted::new(vec![
+            Reply::ok(&runs_body("completed", "success")).link(&link),
+        ]);
+        let (client, _) = github_client(transport);
+        let query = ListQuery::exact("main", None, 5).in_commit_groups(Some(90));
+        let error = client
+            .list_pipelines(&repo(), &query)
+            .await
+            .expect_err(&link);
+        assert!(error.to_string().contains(why), "{link}: {error}");
+    }
+}
+
+/// The next page is found wherever the header names it: after another link,
+/// which is also how a second `Link` header arrives, among several relations,
+/// in any case, without quotes, and past a comma inside a link or whatever a
+/// quoted parameter holds.
+#[tokio::test]
+async fn the_next_page_is_found_wherever_the_link_header_names_it() {
+    let page = jobs_body(&[job_body(
+        1,
+        "build",
+        "success",
+        "2026-09-18T09:00:30Z",
+        "2026-09-18T09:01:00Z",
+    )]);
+    let to =
+        |n: u32| format!("<https://api.github.com/repositories/1/actions/runs/4001/jobs?page={n}>");
+    let first = |rest: &str| format!("{}; rel=\"first\", {rest}", to(1));
+    for (link, more) in [
+        (first(&format!("{}; rel=\"next\"", to(2))), true),
+        (first(&format!("{}; title=\"a, b\"; REL=Next", to(2))), true),
+        (
+            first(&format!(
+                "{}; title=\"example; rel=prev; example\"; rel=\"next\"",
+                to(2)
+            )),
+            true,
+        ),
+        (
+            first(&format!(
+                "{}; title=\"a\\\"; rel=prev, b\"; rel=\"next\"",
+                to(2)
+            )),
+            true,
+        ),
+        (first(&format!("{}; rel=\"next last\"", to(2))), true),
+        (
+            first(&format!("{0}; rel=next, {0}; rel=\"next\"", to(2))),
+            true,
+        ),
+        (
+            first(
+                "<https://api.github.com/repositories/1/actions/runs/4001/jobs?a=1,2&page=2>; rel=\"next\",",
+            ),
+            true,
+        ),
+        (first(&format!("{}; rel=\"last\"", to(1))), false),
+    ] {
+        let mut replies = vec![Reply::ok(&page).link(&link)];
+        replies.extend(more.then(|| Reply::ok(&page)));
+        let transport = Scripted::new(replies);
+        let (client, _) = github_client(transport.clone());
+        let jobs = client.pipeline_jobs(&repo(), 4001).await.expect(&link);
+        assert_eq!(jobs.len(), if more { 2 } else { 1 }, "{link}");
+        let last = transport.paths().pop().unwrap();
+        assert_eq!(last.ends_with("page=2"), more, "{link}: {last}");
+    }
+}
+
+/// ⛔ The jobs of a page are counted before one of them is built, and so are
+/// the runs. These are no jobs and no runs at all, so decoding the page first
+/// says that instead.
+#[tokio::test]
+async fn a_page_with_too_many_entries_is_refused_before_it_is_decoded() {
+    let zeros = vec!["0"; MAX_LIST_ITEMS + 1].join(",");
+    let answer = |list: &str| {
+        Scripted::new(vec![Reply::ok(&format!(
+            r#"{{"total_count":1,"{list}":[{zeros}]}}"#
+        ))])
+    };
+    let (client, _) = github_client(answer("jobs"));
+    let error = client.pipeline_jobs(&repo(), 4001).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the list /repos/acme-corp/monorepo/actions/runs/4001/jobs has more than 10000 entries"
+    );
+
+    let (client, _) = github_client(answer("workflow_runs"));
+    let error = client
+        .list_pipelines(&repo(), &ListQuery::exact("main", None, 5))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the list /repos/acme-corp/monorepo/actions/runs has more than 10000 entries"
+    );
+}
+
+/// An answer that is no object, or has something else where its list belongs, says what
+/// was expected.
+#[tokio::test]
+async fn a_page_that_holds_no_list_is_a_decode_error() {
+    for (body, expected) in [
+        (
+            "[]",
+            "invalid type: sequence, expected an answer with a list named jobs",
+        ),
+        (
+            r#"{"total_count":0,"jobs":null}"#,
+            "invalid type: null, expected a list",
+        ),
+    ] {
+        let (client, _) = github_client(Scripted::new(vec![Reply::ok(body)]));
+        let jobs = client.pipeline_jobs(&repo(), 4001).await;
+        let said = jobs.unwrap_err().to_string();
+        assert!(said.contains("/actions/runs/4001/jobs"), "{said}");
+        assert!(said.contains(expected), "{said}");
+    }
+}
+
+/// A page with more jobs than a list may have is an error, whatever its place.
+#[tokio::test]
+async fn a_run_with_more_jobs_than_a_list_may_have_is_an_error() {
+    let job = job_body(
+        1,
+        "build",
+        "success",
+        "2026-09-18T09:00:30Z",
+        "2026-09-18T09:01:00Z",
+    );
+    let transport = Scripted::new(vec![Reply::ok(&jobs_body(&vec![job; MAX_LIST_ITEMS + 1]))]);
+    let (client, _) = github_client(transport);
+    let error = client.pipeline_jobs(&repo(), 4001).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the list /repos/acme-corp/monorepo/actions/runs/4001/jobs has more than 10000 entries"
+    );
 }
 
 /// A job that did not fail, or a project that is not `owner/repo`, costs no

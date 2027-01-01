@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use bridgewatch_core::client::ClientError;
+use bridgewatch_core::client::log::printable_line;
 use bridgewatch_core::config::Config;
 use bridgewatch_core::poll::{CommitLookup, Poller, Tick};
 use bridgewatch_core::verdict::{IconState, PipelineView, Snapshot};
@@ -208,6 +209,20 @@ fn settled(row: &PipelineView) -> bool {
     !row.live && !matches!(row.state, IconState::Running | IconState::Unknown)
 }
 
+/// Whether a pipeline that has ended stays `unknown`: everything there is of it
+/// was read, on this tick or before.
+///
+/// ⛔ A job in a status this build does not know, or a verdict script that cannot
+/// say, is the same on the next poll, and a wait without a `--timeout` never
+/// ended. What could not be read is asked for again.
+fn stays_unknown(tick: &Tick, watch: &str, row: &PipelineView) -> bool {
+    let unread = tick.row_errors.get(watch);
+    !row.live
+        && row.state == IconState::Unknown
+        && may_look_up(tick, watch)
+        && unread.is_none_or(|rows| !rows.contains_key(&row.id))
+}
+
 fn report(
     plan: &Plan,
     row: Option<&PipelineView>,
@@ -221,7 +236,8 @@ fn report(
         "state": row.map(|r| r.state.as_str()),
         "exit": code,
         "timed_out": timed_out,
-        // Why there is no verdict: skipped, no pipeline, a refused request.
+        // Why there is no verdict: skipped, no pipeline, a refused request, a
+        // status that is not known.
         "reason": reason,
         "pipeline": row,
     });
@@ -306,13 +322,18 @@ impl Ended {
 }
 
 /// An answer no retry will change: the token is refused or has to be signed
-/// in again, or the project is not there. A 429, a 5xx or a dropped
-/// connection is not one, and keeps the poller's backoff.
+/// in again, the project is not there, a list or an answer is longer than is
+/// read, or a request is one bridgewatch does not send (a next page on another
+/// host). A 429, a 5xx or a dropped connection is not one, and keeps the
+/// poller's backoff.
 fn refusal(plan: &Plan, error: &ClientError, text: Option<&str>) -> Option<String> {
     let status = match error {
         ClientError::Auth { status, .. } => format!(" (HTTP {status})"),
         ClientError::NotFound { .. } => " (HTTP 404)".to_string(),
-        ClientError::SignInAgain { .. } | ClientError::Token { .. } => String::new(),
+        ClientError::SignInAgain { .. }
+        | ClientError::Token { .. }
+        | ClientError::Unsupported { .. }
+        | ClientError::Incomplete { .. } => String::new(),
         _ => return None,
     };
     let text = text.map_or_else(|| error.to_string(), str::to_string);
@@ -364,7 +385,7 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
         println!("{out}");
     }
     if let Some(err) = err {
-        eprintln!("{err}");
+        eprintln!("{}", printable_line(&err));
     }
     poller.save_pending();
     Ok(code)
@@ -388,11 +409,15 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
     let code = ended.code();
     let (row, reason) = match ended {
         Ended::Verdict(row) => {
+            // An `unknown` that no retry changes says which status it is about.
+            let why = row
+                .unknown_status()
+                .filter(|_| row.state == IconState::Unknown);
             let out = match json {
-                true => report(plan, Some(row), code, false, None),
-                false => line(plan.label(), row),
+                true => report(plan, Some(row), code, false, why.as_deref()),
+                false => printable_line(&line(plan.label(), row)),
             };
-            return (Some(out), None, code);
+            return (Some(out), why, code);
         }
         Ended::Interrupted(_) => return (None, None, code),
         Ended::Skipped => (None, format!("pipeline for {} was skipped", plan.sha7())),
@@ -421,6 +446,20 @@ fn finish(plan: &Plan, ended: &Ended, json: bool) -> (Option<String>, Option<Str
     let timed_out = matches!(ended, Ended::TimedOut(_));
     let out = json.then(|| report(plan, row, code, timed_out, Some(&reason)));
     (out, Some(reason), code)
+}
+
+/// Why nothing will say how this pipeline ended, when it has: one of its lists
+/// can never be read.
+///
+/// ⛔ Its row stays `unknown` then, which is not settled, and the wait would go
+/// on for ever over a child in a project the token cannot see. While anything
+/// still runs it does go on: a failure to come is a verdict all the same.
+fn unreadable(plan: &Plan, tick: &Tick, row: &PipelineView) -> Option<String> {
+    let errors = tick.row_errors.get(&plan.watch)?.get(&row.id)?;
+    match row.live {
+        true => None,
+        false => errors.iter().find_map(|e| refusal(plan, e, None)),
+    }
 }
 
 /// Whether this tick may be followed by a direct lookup for `watch`: its list
@@ -458,6 +497,9 @@ where
     };
     tokio::pin!(expired);
     let mut last: Option<PipelineView> = None;
+    // Since when the commit has had no pipeline: from the start, and again from
+    // the first look that no longer finds the one there was.
+    let mut absent_since = Some(started);
     let mut said = String::new();
     let mut wake = bridgewatch_core::poll::WakeWatch::new();
 
@@ -496,16 +538,25 @@ where
         }
 
         if let Some(r) = &row {
+            absent_since = None;
             // A watch whose every match was skipped still shows the newest one,
             // as `canceled`; for a wait it is the same answer as the lookup's.
             if r.status == "skipped" {
                 return Ended::Skipped;
             }
-            if settled(r) {
+            if settled(r) || stays_unknown(&tick, &plan.watch, r) {
                 return Ended::Verdict(Box::new(r.clone()));
             }
-        } else if none_yet && last.is_none() && started.elapsed() >= plan.grace {
-            return Ended::NoPipeline;
+            if let Some(why) = unreadable(plan, &tick, r) {
+                return Ended::Refused(why);
+            }
+        } else if none_yet {
+            // ⛔ One that was seen and then deleted never comes back, and only its
+            // first absence was measured: such a wait had no end.
+            let since = absent_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() >= plan.grace {
+                return Ended::NoPipeline;
+            }
         }
 
         // Progress goes to stderr, once per change, so stdout carries only
@@ -521,7 +572,7 @@ where
             ),
         };
         if now != said {
-            eprintln!("{now}");
+            eprintln!("{}", printable_line(&now));
             said = now;
         }
         if row.is_some() {
@@ -550,7 +601,7 @@ mod tests {
     use std::time::Duration;
 
     use bridgewatch_core::client::script::ScriptTransport;
-    use bridgewatch_core::client::{RequestRing, client_for};
+    use bridgewatch_core::client::{ClientError, RequestRing, ReqwestTransport, client_for};
     use bridgewatch_core::config::parse_str;
     use bridgewatch_core::poll::Poller;
     use bridgewatch_core::token::Secret;
@@ -678,10 +729,16 @@ show = { settled = 1 }
         always(script, &format!("pipelines/{id}/bridges"), 200, "[]");
     }
 
+    /// ⛔ A wait that never ends fails its own test and does not hang the run,
+    /// also when its plan has no timeout: two hours are longer than the timeout
+    /// of every plan here, and pass at once on a paused clock.
     async fn wait(poller: &mut Poller, plan: &Plan) -> Ended {
         let never = std::future::pending::<()>();
         tokio::pin!(never);
-        wait_for(poller, plan, never).await
+        let ended = wait_for(poller, plan, never);
+        tokio::time::timeout(Duration::from_secs(2 * 3600), ended)
+            .await
+            .expect("the wait ends by itself")
     }
 
     /// The verdict a wait ended in, if it ended in one.
@@ -873,6 +930,447 @@ show = { settled = 1 }
         assert_eq!(requests_to(&script, TICK), 2);
     }
 
+    /// Pipeline 10 of [`A`], ended green, with a trigger job whose child
+    /// pipeline 12 is in another project, and 10's one job in `status`.
+    fn with_child_elsewhere(script: &ScriptTransport, status: &str) {
+        always(script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        let job = format!(r#"[{{"id":1,"name":"build","status":"{status}"}}]"#);
+        script.reply("pipelines/10/jobs", 200, &job);
+        always(script, "pipelines/10/jobs", 200, "[]");
+        always(
+            script,
+            "pipelines/10/bridges",
+            200,
+            r#"[{"id":11,"name":"trigger:other","status":"success",
+                 "downstream_pipeline":{"id":12,"project_id":2,"status":"success"}}]"#,
+        );
+    }
+
+    /// ⛔ A child the token can never read leaves its pipeline `unknown`, and
+    /// asking again changes nothing: the wait ends once the pipeline has, and
+    /// says which request was refused. While a job still runs it goes on.
+    #[tokio::test]
+    async fn a_child_that_can_never_be_read_ends_the_wait_once_the_pipeline_has() {
+        for (status, polls) in [("success", 1), ("running", 2)] {
+            let script = Arc::new(ScriptTransport::new());
+            with_child_elsewhere(&script, status);
+            always(&script, "projects/2/pipelines/12/jobs", 404, "{}");
+            let mut poller = poller_full(
+                &script,
+                "rate_limit_backoff = { max_secs = 1 }",
+                "poll = { live_secs = 1, idle_secs = 1 }",
+            );
+            let ended = wait(&mut poller, &plan()).await;
+            let (_, why, code) = finish(&plan(), &ended, false);
+            let why = why.expect("it says why");
+            assert!(why.starts_with("account gitlab: "), "{status}: {why}");
+            assert!(why.contains("/projects/2/pipelines/12/jobs"), "{why}");
+            assert!(why.ends_with("(HTTP 404)"), "{why}");
+            assert_eq!(code, crate::exit::UNKNOWN);
+            assert_eq!(requests_to(&script, TICK), polls, "{status}");
+        }
+    }
+
+    /// ⛔ A child could not be read, and on the next look the list could not: the row
+    /// from before is still shown, `unknown`. That is no answer, and the wait goes on
+    /// until both are read.
+    #[tokio::test]
+    async fn a_row_from_before_is_no_answer_while_the_list_cannot_be_read() {
+        let script = Arc::new(ScriptTransport::new());
+        script.reply(TICK, 200, &list(&[pipeline(10, A, "success")]));
+        script.reply(TICK, 503, "");
+        with_child_elsewhere(&script, "success");
+        script.reply("projects/2/pipelines/12/jobs", 503, "");
+        always(&script, "projects/2/pipelines/12/jobs", 200, "[]");
+        always(&script, "projects/2/pipelines/12/bridges", 200, "[]");
+        let mut poller = poller_full(
+            &script,
+            "rate_limit_backoff = { max_secs = 1 }",
+            "poll = { live_secs = 1, idle_secs = 1 }",
+        );
+        let ended = wait(&mut poller, &plan()).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.state.as_str(), "succeeded_no_deploy");
+        assert_eq!(requests_to(&script, TICK), 3);
+    }
+
+    /// A GitLab on loopback with pipeline 10 of [`A`], whose answer to every
+    /// request with `long` in it is one byte longer than is read.
+    fn answers_too_much(long: &'static str) -> String {
+        use std::io::{BufRead as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut asked = String::new();
+                let mut request = std::io::BufReader::new(&stream);
+                while request.read_line(&mut asked).is_ok_and(|n| n > 2) {}
+                let first = asked.lines().next().unwrap_or_default();
+                let body = if first.contains(long) {
+                    " ".repeat(bridgewatch_core::client::http::MAX_BODY_BYTES + 1)
+                } else if first.contains("/pipelines?") {
+                    list(&[pipeline(10, A, "success")])
+                } else {
+                    "[]".to_string()
+                };
+                let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+                // The client hangs up once it has read enough.
+                let _ = (&stream).write_all(format!("{head}{body}").as_bytes());
+            }
+        });
+        base
+    }
+
+    /// ⛔ An answer that is longer than is read is as long the next time. The
+    /// wait has no `--timeout`, and ends: with `unknown`, and the reason.
+    #[tokio::test]
+    async fn an_answer_that_is_too_long_ends_a_wait_that_has_no_timeout() {
+        for long in ["/pipelines?", "/pipelines/10/jobs"] {
+            let raw = format!(
+                "[accounts.gitlab]\nbase_url = \"{}\"\n\
+                 token = {{ env = \"BRIDGEWATCH_TEST_TOKEN_NEVER_SET\" }}\n\
+                 rate_limit_backoff = {{ max_secs = 1 }}\n\
+                 [[watches]]\nid = \"main-push\"\naccount = \"gitlab\"\nproject = 1\n\
+                 ref = \"main\"\npoll = {{ live_secs = 1, idle_secs = 1 }}\n",
+                answers_too_much(long)
+            );
+            let config = parse_str(&raw, Path::new("wait.toml"))
+                .expect("config")
+                .config;
+            let ring = RequestRing::default();
+            let transport = ReqwestTransport::new(Duration::from_secs(30)).expect("a transport");
+            let client = client_for(
+                &config.accounts["gitlab"],
+                &Secret::new("t"),
+                Arc::new(transport),
+                ring.clone(),
+            )
+            .expect("client");
+            let clients = BTreeMap::from([("gitlab".to_string(), client)]);
+            let mut poller = Poller::with_clients(&config, clients, ring).expect("poller");
+
+            let plan = Plan {
+                timeout: None,
+                ..plan()
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(20), wait(&mut poller, &plan))
+                .await
+                .expect("the wait ends by itself");
+            let (_, why, code) = finish(&plan, &ended, false);
+            let why = why.expect("it says why");
+            assert!(why.contains("is longer than 16 MiB"), "{long}: {why}");
+            assert_eq!(code, crate::exit::UNKNOWN, "{long}");
+        }
+    }
+
+    /// A list that is over a limit, or that says it goes on somewhere it is not
+    /// followed to, says the same next time: `unknown` at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_is_never_read_to_its_end_ends_a_wait_that_has_no_timeout() {
+        let too_long = list(&vec![pipeline(10, A, "success"); 10_001]);
+        let script = Arc::new(ScriptTransport::new());
+        always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        script.reply("pipelines/10/jobs", 200, &too_long);
+        always(&script, "pipelines/10/bridges", 200, "[]");
+        let plan = Plan {
+            timeout: None,
+            ..plan()
+        };
+        let ended = wait(&mut poller(&script), &plan).await;
+        assert!(
+            matches!(&ended, Ended::Refused(why) if why.contains("more than 10000 entries")),
+            "{ended:?}"
+        );
+        assert_eq!(ended.code(), crate::exit::UNKNOWN);
+
+        let elsewhere = ClientError::Unsupported {
+            message: "a next page on another host".into(),
+        };
+        assert_eq!(
+            refusal(&plan, &elsewhere, None).as_deref(),
+            Some("account gitlab: a next page on another host")
+        );
+    }
+
+    /// ⛔ Every job that is listed has passed and the pipeline still runs: the
+    /// next job may not be listed yet, and it is the one that fails.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_between_two_jobs_is_waited_for() {
+        let script = Arc::new(ScriptTransport::new());
+        let build = r#"{"id":1,"name":"build","status":"success"}"#;
+        script.reply(TICK, 200, &list(&[pipeline(10, A, "running")]));
+        script.reply("pipelines/10/jobs", 200, &format!("[{build}]"));
+        script.reply(TICK, 200, &list(&[pipeline(10, A, "failed")]));
+        script.reply(
+            "pipelines/10/jobs",
+            200,
+            &format!(r#"[{build},{{"id":2,"name":"test","status":"failed"}}]"#),
+        );
+        always(&script, "pipelines/10/bridges", 200, "[]");
+        let ended = wait(&mut poller(&script), &plan()).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.failures, ["test"]);
+        assert_eq!(ended.code(), crate::exit::FAILED);
+    }
+
+    /// ⛔ A pipeline has ended and one of its jobs is still `created`: it needs an optional
+    /// manual job that nobody pressed, and GitLab leaves it like that for good. It does
+    /// not run any more, and the wait for it had no end. When that job is the deploy,
+    /// there was none.
+    #[tokio::test(start_paused = true)]
+    async fn a_job_that_is_left_created_does_not_keep_a_wait_going() {
+        let job = |id: u64, name: &str, status: &str| {
+            format!(r#"{{"id":{id},"name":"{name}","status":"{status}","allow_failure":true}}"#)
+        };
+        let marker = r#"deploy_markers = ["deploy"]"#;
+        for (own, beside, settings, state, code) in [
+            (
+                "success",
+                "success",
+                "",
+                "succeeded_no_deploy",
+                crate::exit::OK,
+            ),
+            ("success", "manual", "", "parked_gate", crate::exit::PENDING),
+            (
+                "success",
+                "success",
+                marker,
+                "canceled",
+                crate::exit::PENDING,
+            ),
+            (
+                "success",
+                "manual",
+                marker,
+                "parked_gate",
+                crate::exit::PENDING,
+            ),
+            // It stands at a manual job that is not optional.
+            ("manual", "manual", "", "parked_gate", crate::exit::PENDING),
+            (
+                "manual",
+                "manual",
+                marker,
+                "parked_gate",
+                crate::exit::PENDING,
+            ),
+        ] {
+            let script = Arc::new(ScriptTransport::new());
+            always(&script, TICK, 200, &list(&[pipeline(10, A, own)]));
+            let jobs = [job(1, "approve", beside), job(2, "deploy", "created")];
+            always(&script, "pipelines/10/jobs", 200, &list(&jobs));
+            always(&script, "pipelines/10/bridges", 200, "[]");
+            let ended = wait(&mut poller_with(&script, settings), &plan()).await;
+            let case = format!("{own}, approve {beside}, {settings:?}: {ended:?}");
+            let row = verdict_of(&ended).expect(&case);
+            assert_eq!((row.state.as_str(), row.live), (state, false), "{case}");
+            assert_eq!(ended.code(), code, "{case}");
+        }
+    }
+
+    /// The same in a child that waits for a person. Its trigger job waits for the child,
+    /// so it runs on, and so does the pipeline.
+    #[tokio::test(start_paused = true)]
+    async fn a_child_that_waits_for_a_person_ends_a_wait_while_its_trigger_job_runs() {
+        for settings in ["", r#"deploy_markers = ["deploy"]"#] {
+            let script = Arc::new(ScriptTransport::new());
+            always(&script, TICK, 200, &list(&[pipeline(10, A, "running")]));
+            always(&script, "pipelines/10/jobs", 200, "[]");
+            let child = r#"[{"id":11,"name":"trigger:child","status":"running",
+                "downstream_pipeline":{"id":12,"project_id":1,"status":"manual"}}]"#;
+            always(&script, "pipelines/10/bridges", 200, child);
+            let jobs = r#"[{"id":1,"name":"approve","status":"manual"},
+                {"id":2,"name":"deploy","status":"created"}]"#;
+            always(&script, "pipelines/12/jobs", 200, jobs);
+            let ended = wait(&mut poller_with(&script, settings), &plan()).await;
+            let case = format!("{settings:?}: {ended:?}");
+            let row = verdict_of(&ended).expect(&case);
+            assert_eq!((row.state.as_str(), row.live), ("parked_gate", false));
+            assert_eq!(ended.code(), crate::exit::PENDING, "{case}");
+        }
+    }
+
+    /// A child that never ends keeps its row live, whatever its trigger job says: one
+    /// that failed and may, or that was cancelled. So does one that cannot be read,
+    /// beside a deploy that is out. The wait ends by its time limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_child_that_never_ends_is_waited_for_until_the_time_limit() {
+        for (trigger, own, answer) in [
+            ("failed", "success", 200),
+            ("canceled", "canceled", 200),
+            ("success", "success", 503),
+        ] {
+            let script = Arc::new(ScriptTransport::new());
+            always(&script, TICK, 200, &list(&[pipeline(10, A, own)]));
+            let deploy = r#"[{"id":2,"name":"deploy","status":"success"}]"#;
+            let jobs = if answer == 200 { "[]" } else { deploy };
+            always(&script, "pipelines/10/jobs", 200, jobs);
+            let child = format!(
+                r#"[{{"id":11,"name":"trigger:child","status":"{trigger}","allow_failure":true,
+                     "downstream_pipeline":{{"id":12,"project_id":1,"status":"running"}}}}]"#
+            );
+            always(&script, "pipelines/10/bridges", 200, &child);
+            let build = r#"[{"id":1,"name":"build","status":"running"}]"#;
+            always(&script, "pipelines/12/jobs", answer, build);
+            let plan = Plan {
+                timeout: Some(Duration::from_secs(60)),
+                ..plan()
+            };
+            let mut poller = poller_with(&script, r#"deploy_markers = ["deploy"]"#);
+            let ended = wait(&mut poller, &plan).await;
+            let said = said_at_the_time_limit(&plan, &ended);
+            assert_eq!(said, ("running".into(), true.into()), "{trigger}");
+        }
+    }
+
+    /// The state and `live` of the pipeline a wait that ran out of time saw last.
+    fn said_at_the_time_limit(
+        plan: &Plan,
+        ended: &Ended,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let (out, _, code) = finish(plan, ended, true);
+        assert_eq!(code, crate::exit::TIMEOUT, "{ended:?}");
+        let mut out: serde_json::Value = serde_json::from_str(&out.expect("JSON")).expect("JSON");
+        (out["state"].take(), out["pipeline"]["live"].take())
+    }
+
+    /// A verdict script has the last word. While it says `running`, also of a pipeline
+    /// that has ended, there is no answer, and the wait ends by its time limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_script_that_says_running_keeps_a_wait_going() {
+        let script = Arc::new(ScriptTransport::new());
+        always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        empty_detail(&script, 10);
+        let plan = Plan {
+            timeout: Some(Duration::from_secs(60)),
+            ..plan()
+        };
+        let says = "[verdict]\nscript_source = '\"running\"'";
+        let ended = wait(&mut poller_with(&script, says), &plan).await;
+        let said = said_at_the_time_limit(&plan, &ended);
+        assert_eq!(said, ("running".into(), false.into()));
+    }
+
+    /// ⛔ A job in a status this build does not know is not green, and asking
+    /// again does not make it known: the wait ends, with the code of `unknown`.
+    #[tokio::test(start_paused = true)]
+    async fn a_status_this_build_does_not_know_ends_a_wait_that_has_no_timeout() {
+        let script = Arc::new(ScriptTransport::new());
+        always(&script, TICK, 200, &list(&[pipeline(10, A, "success")]));
+        let odd = r#"[{"id":1,"name":"build","status":"brand_new"}]"#;
+        always(&script, "pipelines/10/jobs", 200, odd);
+        always(&script, "pipelines/10/bridges", 200, "[]");
+        let plan = Plan {
+            timeout: None,
+            ..plan()
+        };
+        let ended = wait(&mut poller(&script), &plan).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.state.as_str(), "unknown");
+        assert_eq!(ended.code(), crate::exit::UNKNOWN);
+        for json in [false, true] {
+            let (out, err, _) = finish(&plan, &ended, json);
+            let why = err.expect("it says why");
+            assert!(why.contains("build (brand_new)"), "{why}");
+            assert!(why.contains("\"ignore\" under [watches.jobs]"), "{why}");
+            assert_eq!(
+                out.expect("a verdict").contains("\"reason\":\"a status"),
+                json
+            );
+        }
+    }
+
+    /// ⛔ The pipeline ran when its jobs were last read, has ended since, and its
+    /// jobs can never be read again: `unknown` and the reason, not a wait for the
+    /// end of a job that was running then. A failure that was seen is the verdict.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_that_ended_does_not_run_on_in_what_was_read_before() {
+        let running = r#"{"id":1,"name":"build","status":"running"}"#;
+        let red = format!(r#"[{running},{{"id":2,"name":"lint","status":"failed"}}]"#);
+        for (jobs, code) in [
+            (format!("[{running}]"), crate::exit::UNKNOWN),
+            (red, crate::exit::FAILED),
+        ] {
+            let script = Arc::new(ScriptTransport::new());
+            script.reply(TICK, 200, &list(&[pipeline(10, A, "running")]));
+            always(&script, TICK, 200, &list(&[pipeline(10, A, "failed")]));
+            script.reply("pipelines/10/jobs", 200, &jobs);
+            let too_long = list(&vec![pipeline(10, A, "success"); 10_001]);
+            script.reply("pipelines/10/jobs", 200, &too_long);
+            always(&script, "pipelines/10/bridges", 200, "[]");
+            let plan = Plan {
+                timeout: None,
+                ..plan()
+            };
+            let ended = wait(&mut poller(&script), &plan).await;
+            assert_eq!(ended.code(), code, "{ended:?}");
+            if code == crate::exit::UNKNOWN {
+                let why = matches!(&ended, Ended::Refused(why) if why.contains("10000 entries"));
+                assert!(why, "{ended:?}");
+            }
+            assert_eq!(requests_to(&script, TICK), 2);
+        }
+    }
+
+    /// ⛔ The pipeline was there and has been deleted. The wait has no timeout,
+    /// and ends once the commit has had none for as long as at the start.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_that_is_deleted_ends_the_wait_after_the_grace() {
+        let script = Arc::new(ScriptTransport::new());
+        let running = r#"[{"id":1,"name":"build","status":"running"}]"#;
+        for _ in 0..30 {
+            script.reply(TICK, 200, &list(&[pipeline(10, A, "running")]));
+            script.reply("pipelines/10/jobs", 200, running);
+            script.reply("pipelines/10/bridges", 200, "[]");
+        }
+        always(&script, TICK, 200, "[]");
+        always(&script, LOOKUP, 200, "[]");
+        let plan = Plan {
+            timeout: None,
+            grace: Duration::from_secs(120),
+            ..plan()
+        };
+        let started = tokio::time::Instant::now();
+        let mut poller = poller(&script);
+        let ended = wait(&mut poller, &plan).await;
+        assert!(matches!(ended, Ended::NoPipeline), "{ended:?}");
+        assert_eq!(ended.code(), crate::exit::UNKNOWN);
+        assert!(
+            started.elapsed() > 2 * plan.grace,
+            "it ran for longer than the grace"
+        );
+        assert!(
+            requests_to(&script, LOOKUP) >= 2,
+            "a fresh grace, not one look"
+        );
+    }
+
+    /// A child that cannot be read for now is waited for: no verdict from the
+    /// rest, and the verdict of the whole once it answers.
+    #[tokio::test]
+    async fn a_child_that_cannot_be_read_yet_is_waited_for() {
+        let script = Arc::new(ScriptTransport::new());
+        with_child_elsewhere(&script, "success");
+        script.reply("projects/2/pipelines/12/jobs", 503, "");
+        always(
+            &script,
+            "projects/2/pipelines/12/jobs",
+            200,
+            r#"[{"id":2,"name":"test","status":"failed"}]"#,
+        );
+        let mut poller = poller_full(
+            &script,
+            "rate_limit_backoff = { max_secs = 1 }",
+            "poll = { live_secs = 1, idle_secs = 1 }",
+        );
+        let ended = wait(&mut poller, &plan()).await;
+        let row = verdict_of(&ended).expect("the wait ends in a verdict");
+        assert_eq!(row.failures, ["test"]);
+        assert_eq!(ended.code(), crate::exit::FAILED);
+        assert_eq!(requests_to(&script, TICK), 2);
+    }
+
     /// ⛔ Another pipeline whose jobs keep failing to load puts an error on
     /// the watch's view on every tick. It must not stop the lookup: the
     /// skipped answer and the grace are both still reached (Seer, #58).
@@ -1003,7 +1501,9 @@ show = { settled = 1 }
     #[test]
     fn a_sha_is_seven_to_sixty_four_hex_digits() {
         assert_eq!(normalise_sha(" 4CFACED\n").unwrap(), "4cfaced");
-        for raw in ["4cface", "main", "4cfaced9z", ""] {
+        let longest = "a".repeat(64);
+        assert_eq!(normalise_sha(&longest).unwrap(), longest);
+        for raw in ["4cface", "main", "4cfaced9z", "", &"a".repeat(65)] {
             assert!(normalise_sha(raw).is_err(), "{raw:?}");
         }
     }

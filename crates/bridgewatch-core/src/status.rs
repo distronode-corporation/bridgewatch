@@ -93,6 +93,13 @@ impl Status {
         )
     }
 
+    /// True for a job that is on its way: live, and not only `created`. A `created` one
+    /// waits for other jobs, and GitLab leaves it so for good when they never run. A delayed
+    /// one (`scheduled`) is on its way, its time comes without a person.
+    pub fn is_under_way(&self) -> bool {
+        self.is_live() && *self != Status::Created
+    }
+
     /// True for `canceled` and `skipped`: the work was never done, and that is
     /// not the same thing as having failed.
     pub fn is_not_built(&self) -> bool {

@@ -98,10 +98,17 @@ pub struct NotifyLedger {
     /// Watch ids whose first successful tick has happened.
     #[serde(default)]
     pub baselined: BTreeSet<String>,
-    /// Watch ids whose newest settled pipeline failed, which is what a later
-    /// green one is "fixed again" against. Persisted, so a restart between the
-    /// failure and the fix still says so; a ledger written before this field
-    /// existed reads as "nothing failing", which can cost one "fixed again".
+    /// The watches whose newest settled pipeline failed, which is what a later
+    /// green one is "fixed again" against: `<screen_key>|<pipeline id>`.
+    /// Persisted, so a restart between the failure and the fix still says so; a
+    /// ledger written before this field existed reads as "nothing failing",
+    /// which can cost one "fixed again".
+    ///
+    /// ⛔ An older version wrote the watch's id alone. That names neither the
+    /// pipeline that failed nor the branch it was on, so no green one can be told
+    /// to be its fix, and it never counts. A failure that is still there is
+    /// recorded anew by the tick that sees it, with its pipeline; the old record
+    /// goes on that tick without a word. Such a version passes over the new form.
     #[serde(default)]
     pub failing: BTreeSet<String>,
     /// Token-health warnings already delivered (F3), apart from `seen` so the
@@ -381,25 +388,44 @@ impl NotifyLedger {
         }
     }
 
-    /// Is this watch's newest settled pipeline a failed one?
-    pub fn is_failing(&self, watch: &str) -> bool {
-        self.failing.contains(watch)
+    /// Is the newest settled pipeline of what a watch shows under this
+    /// [`screen_key`] a failed one?
+    pub fn is_failing(&self, screen_key: &str) -> bool {
+        self.failed_on(screen_key).is_some()
     }
 
-    /// Record whether this watch's newest settled pipeline failed. Returns
-    /// whether it was failing before.
-    fn set_failing(&mut self, watch: &str, failing: bool) -> bool {
-        let was = self.failing.contains(watch);
-        if failing && !was {
-            self.failing.insert(watch.to_string());
-            self.synced.failing.remove(watch);
-            self.dirty = true;
-        } else if !failing && was {
-            self.failing.remove(watch);
+    /// The pipeline that failed and is not fixed yet.
+    fn failed_on(&self, screen_key: &str) -> Option<u64> {
+        let own = format!("{screen_key}|");
+        self.failing
+            .iter()
+            .filter_map(|k| k.strip_prefix(&own)?.parse().ok())
+            .max()
+    }
+
+    /// Drop the record an older version wrote for this watch, which names no
+    /// pipeline: see [`Self::failing`].
+    fn forget_unnamed_failure(&mut self, watch: &str) {
+        if self.failing.remove(watch) {
             self.synced.failing.insert(watch.to_string());
             self.dirty = true;
         }
-        was
+    }
+
+    /// Record which pipeline a watch is failing on, if any.
+    fn set_failing(&mut self, screen_key: &str, on: Option<u64>) {
+        let own = format!("{screen_key}|");
+        let before = self.failing.clone();
+        self.failing.retain(|k| !k.starts_with(&own));
+        self.failing.extend(on.map(|id| format!("{own}{id}")));
+        for key in before.symmetric_difference(&self.failing) {
+            if before.contains(key) {
+                self.synced.failing.insert(key.clone());
+            } else {
+                self.synced.failing.remove(key);
+            }
+            self.dirty = true;
+        }
     }
 
     /// Record a token warning under the account's own key, taking over the one
@@ -501,19 +527,32 @@ fn is_passing_state(state: IconState) -> bool {
     matches!(state, IconState::Deployed | IconState::SucceededNoDeploy)
 }
 
+/// Is there something about this pipeline that is not known? Then nothing about
+/// it is good news: it is not the fix of a failure, and no deploy is announced.
+fn is_unread(row: &PipelineView) -> bool {
+    row.incomplete || row.state == IconState::Unknown
+}
+
 /// The newest pipeline (by id) that has settled to a pass or a fail, and
 /// whether a pipeline newer than it is still running.
 ///
-/// Running, parked, cancelled and unknown rows say nothing about whether the
-/// watch is red: a cancelled push neither breaks nor fixes it.
+/// Running, parked and cancelled rows say nothing about whether the watch is
+/// red: a cancelled push neither breaks nor fixes it.
+///
+/// ⛔ A newer one that has ended and could not be read is no answer at all, not a
+/// row to pass over: how it ended is what counts, and it is not known. A failed
+/// pipeline whose jobs could not be read on one tick left the green one before it
+/// as the newest, and that read as the fix. One that still runs has not fixed
+/// anything yet, however little of it was read, so a failure under it counts.
 fn newest_settled(view: &WatchView) -> Option<(&PipelineView, bool)> {
     let settled = view
         .rows
         .iter()
         .filter(|r| !r.live && (is_failing_state(r.state) || is_passing_state(r.state)))
         .max_by_key(|r| r.id)?;
-    let newer_running = view.rows.iter().any(|r| r.live && r.id > settled.id);
-    Some((settled, newer_running))
+    let newer: Vec<&PipelineView> = view.rows.iter().filter(|r| r.id > settled.id).collect();
+    let unread = newer.iter().any(|r| !r.live && is_unread(r));
+    (!unread).then(|| (settled, newer.iter().any(|r| r.live)))
 }
 
 /// Build the notifications one watch's rows imply, recording each in the ledger.
@@ -547,6 +586,7 @@ pub fn notifications_for(
     // Before anything is recorded, so a row of this tick cannot be trimmed to
     // make room for another of its own keys.
     ledger.show(screen_key, view.rows.iter().map(|r| r.id).collect());
+    ledger.forget_unnamed_failure(&watch.id);
 
     let baselining = !ledger.is_baselined(&watch.id);
     let mut out = Vec::new();
@@ -562,20 +602,51 @@ pub fn notifications_for(
     // fix: "fixed again" for a pipeline that fixed nothing, and the retry's real
     // fix never said (Seer, #58). But a failure that settles while a newer push
     // runs is still a failure, and that push passing is still a fix (Seer, #61).
+    //
+    // ⛔ And only a pipeline as new as the one that failed is its fix. When the
+    // failed one is deleted, or has dropped off the page that is read, an older
+    // green one is the newest there is. The key holds what the watch shows, so
+    // one that is pointed at another branch does not hear that this one is fixed.
+    let failed_on = ledger.failed_on(screen_key);
     let recovered_row = match newest_settled(view) {
-        Some((row, false)) => {
-            let was_failing = ledger.set_failing(&watch.id, is_failing_state(row.state));
-            (was_failing && is_passing_state(row.state) && watch.notify.recovered && !baselining)
-                .then_some(row.id)
-        }
-        Some((row, true)) => {
-            if is_failing_state(row.state) {
-                ledger.set_failing(&watch.id, true);
-            }
+        Some((row, _)) if is_failing_state(row.state) => {
+            ledger.set_failing(screen_key, failed_on.max(Some(row.id)));
             None
         }
-        None => None,
+        Some((row, false)) if failed_on.is_some_and(|failed| row.id >= failed) => {
+            ledger.set_failing(screen_key, None);
+            (watch.notify.recovered && !baselining).then_some(row.id)
+        }
+        _ => None,
     };
+    // A failure that shows while its pipeline still runs is one too. A retry in that
+    // pipeline can undo it, and that is then its fix. Also one that shows beside a
+    // deploy that is still on its way, where the state is `running`: it is told. And
+    // one that only the state says: a job that failed after the deploy, below a trigger
+    // job that may fail, is no blocking failure of the row, and the deploy is announced
+    // as `deployed_with_failure`.
+    //
+    // ⛔ After the row above: a pipeline that still runs has not fixed anything.
+    //
+    // ⛔ And not when a newer pipeline has passed. The watch went green with that one,
+    // and it was said: the older one failing on set the watch on fire again, and the
+    // push after it was a second "fixed again" for the one failure.
+    let passed = view
+        .rows
+        .iter()
+        .filter(|r| !r.live && is_passing_state(r.state))
+        .map(|r| r.id)
+        .max();
+    let burning = view
+        .rows
+        .iter()
+        .filter(|r| r.live && Some(r.id) > passed)
+        .filter(|r| {
+            is_failing_state(r.state) || !is_passing_state(r.state) && !r.failures.is_empty()
+        });
+    if let Some(id) = burning.map(|r| r.id).max() {
+        ledger.set_failing(screen_key, ledger.failed_on(screen_key).max(Some(id)));
+    }
 
     for row in &view.rows {
         // `finished` is decided last. It overlaps every other kind by
@@ -597,11 +668,27 @@ pub fn notifications_for(
         // held, unrecorded, until the row settles: green, and "fixed again"
         // replaces it; red, and it fires then beside the failure. A gate is
         // not live, so a parked row never holds it.
-        let hold_deploy =
-            !baselining && watch.notify.recovered && row.live && ledger.is_failing(&watch.id);
+        //
+        // Nor does a failure of the row's own that it still shows: the two are said
+        // beside each other.
+        //
+        // ⛔ A row that was not read whole holds it too: another marker may be
+        // in the list that is missing, failed or still waiting. The deploy is
+        // said on the tick that reads all of it.
+        let own_failure =
+            is_failing_state(row.state) && ledger.failed_on(screen_key) == Some(row.id);
+        let hold_deploy = !baselining
+            && (is_unread(row)
+                || (watch.notify.recovered
+                    && row.live
+                    && !own_failure
+                    && ledger.is_failing(screen_key)));
         let mut events = candidate_events(watch, row);
         if hold_deploy {
             events.retain(|(kind, _)| *kind != NotifyKind::Deployed);
+        }
+        if baselining && is_unread(row) && !row.live {
+            events = settled_events();
         }
         if recovering {
             events.insert(0, (NotifyKind::Recovered, Vec::new()));
@@ -652,7 +739,7 @@ pub fn notifications_for(
                     // (Seer, #58). Put it back: the next tick sees the edge
                     // again, and says it once the template renders.
                     if kind == NotifyKind::Recovered {
-                        ledger.set_failing(&watch.id, true);
+                        ledger.set_failing(screen_key, failed_on);
                     }
                     template_failed(watch, &key, &e);
                 }
@@ -702,6 +789,32 @@ fn template_failed(watch: &Watch, key: &str, error: &minijinja::Error) {
     } else {
         tracing::debug!(watch = %watch.id, key, error = %error, "notification template failed");
     }
+}
+
+/// Everything a pipeline that has settled may turn out to say once it is read
+/// whole.
+///
+/// ⛔ For the baseline alone. A pipeline that had ended before the launch is not
+/// news, but one whose lists could not all be read on that first tick does not
+/// say how it ended, and what is recorded for it would leave out the rest: the
+/// next tick announced a deploy of yesterday as new.
+fn settled_events() -> Vec<(NotifyKind, Vec<String>)> {
+    let ends = [
+        IconState::Failed,
+        IconState::DeployedWithFailure,
+        IconState::Deployed,
+        IconState::Canceled,
+        IconState::SucceededNoDeploy,
+    ];
+    [
+        NotifyKind::Deployed,
+        NotifyKind::BlockingFailure,
+        NotifyKind::Recovered,
+    ]
+    .into_iter()
+    .map(|kind| (kind, Vec::new()))
+    .chain(ends.map(|end| (NotifyKind::Finished, vec![end.as_str().to_string()])))
+    .collect()
 }
 
 /// Which events this row would raise, before deduplication.
@@ -810,7 +923,9 @@ fn render(
         ID_TITLE => &default,
         own => own,
     };
-    let title = env.render_str(title, &context)?;
+    // A title is one line, and the branch or job in it is whatever its author
+    // typed.
+    let title = crate::client::log::printable_line(&env.render_str(title, &context)?);
     let body = env.render_str(&watch.notify.body, &context)?;
 
     Ok(Notification {
@@ -1173,13 +1288,13 @@ mod tests {
         let path = dir.join("notify-cli.json");
         let mut ours = NotifyLedger::default();
         ours.record_token("a", "a", "revoked");
-        ours.set_failing("red", true);
+        ours.set_failing("red", Some(1));
         ours.save(&path).expect("saves");
         let mut other = NotifyLedger::load(&path);
         other.forget_token("a|revoked");
         other.record_token("b", "b", "revoked");
-        other.set_failing("red", false);
-        other.set_failing("green", true);
+        other.set_failing("red", None);
+        other.set_failing("green", Some(2));
         other.save(&path).expect("saves");
 
         // Accepted and refused again; warned about and accepted again.
@@ -1187,16 +1302,16 @@ mod tests {
         assert!(ours.record_token("a", "a", "revoked"), "said again");
         ours.record_token("b", "b", "revoked");
         ours.forget_token("b|revoked");
-        ours.set_failing("red", false);
-        ours.set_failing("red", true);
-        ours.set_failing("green", true);
-        ours.set_failing("green", false);
+        ours.set_failing("red", None);
+        ours.set_failing("red", Some(1));
+        ours.set_failing("green", Some(2));
+        ours.set_failing("green", None);
         ours.save_if_changed(&path).expect("saves");
 
         let kept = NotifyLedger::load(&path);
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(kept.tokens, ["a|revoked".to_string()].into());
-        assert_eq!(kept.failing, ["red".to_string()].into());
+        assert_eq!(kept.failing, ["red|1".to_string()].into());
     }
 
     /// Two `watch` processes save the ledger they share at once: the second

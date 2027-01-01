@@ -68,7 +68,7 @@ Accounts of both providers can sit in one file:
 | `poll.idle_secs` | Interval when everything has settled [60; the wizard writes 120 for GitHub]. |
 | `dive.bridges` | Glob over trigger-job names to walk into, or over workflow names on a GitHub commit group; `""` walks none [`*`]. |
 | `dive.exclude` | Trigger-job (or workflow) name globs to skip [`[]`]. |
-| `dive.depth` | Levels of child pipeline to walk [1]. GitLab only: GitHub runs do not nest. |
+| `dive.depth` | Levels of child pipeline to walk [1]. GitLab only: GitHub runs do not nest. A child on the last level costs one more request when it failed and `[watches.jobs]` takes out every job in it that did: its own trigger jobs are then asked for, once. |
 | `dive.only_when` | Walk only into bridges in this status, e.g. `"failed"` [unset]. |
 | `deploy_markers` | Job names or `re:` patterns whose success means "deployed". With several, a success counts only once none of the others is still in flight; config order then decides which success is reported [`[]`]. |
 | `sibling_failure` | What a failed or dead bridge of the parent does to a deploy, except the one a marker in a child pipeline is under: `downgrade`, `fail` or `ignore` [`downgrade`]. |
@@ -76,7 +76,7 @@ Accounts of both providers can sit in one file:
 | `eta` | Learn how long this watch's deploys take and show it on a running row, see [Deploy ETA](app.md#deploy-eta) [true]. |
 | `[watches.jobs]` | Job-name pattern (literal or `re:`) to `gate`, `warning`, `blocking` or `ignore`. File order, first match wins. Applies to bridges too. On GitHub it is the only way to tolerate a failure. |
 | `notify.deployed`, `notify.blocking_failure`, `notify.finished` | Notify on these events [true]. A pipeline is reported failing once, see [Notifications and noise](notifications.md). |
-| `notify.recovered` | "Fixed again": the watch's newest settled pipeline passed where the one before it failed. It replaces that pipeline's other notifications [true]. |
+| `notify.recovered` | "Fixed again": the watch's newest settled pipeline passed where the one before it failed. An older one that passed does not count when the failed one is deleted. It replaces that pipeline's other notifications [true]. |
 | `notify.started`, `notify.gate_opened` | Notify on these events [false]. |
 | `notify.title`, `notify.body` | MiniJinja templates over the pipeline view (`watch.id`, `watch.name`, `kind`, `sha7`, `state`, `failures`, `failure_line`, `warnings`, `gates`, `ref`, `source`, `url`, ...). The default title starts with the watch's `name`, or its `id` when it has none (`{{watch.name \| default(watch.id)}}`; the older default, `{{watch.id}}` with the rest unchanged, reads as this one), and adds ", fixed again" when `kind` is `recovered`; the default body puts the first failing line (`failure_line`) under the failing job names. |
 | `notify.click` | `first_failure_or_pipeline`, `pipeline`, `marker_job` or `none`: what clicking the notification opens. See [Failure alerts](notifications.md#failure-alerts) for which desktops report a click. |
@@ -92,9 +92,11 @@ Accounts of both providers can sit in one file:
 **`[verdict]`**: `script`, a path to a [Rhai](https://rhai.rs) script (`~` expanded), or
 `script_source`, an inline script that takes precedence. The script receives each
 pipeline's view as `pipeline` and returns an icon-state name, replacing the built-in rules
-for every watch. Sandboxed: `import` cannot load files, `eval` is disabled, and operations
+for every watch. It can be up to 256 KiB long. Sandboxed: `import` cannot load files, `eval` is disabled, and operations
 and call depth are capped. A script that errors or returns an unknown name yields
-`unknown` and an error line, never a confident wrong colour.
+`unknown` and an error line, never a confident wrong colour. It is asked about pipelines
+that were read whole: one with a job list that could not be read is `unknown` without
+asking it.
 
 **`[ui]`**:
 

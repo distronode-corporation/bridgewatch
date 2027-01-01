@@ -10,6 +10,8 @@
 use crate::config::WatchRules;
 use crate::model::{Bridge, Pipeline};
 use crate::poll::cache::PipelineCache;
+use crate::status::JobClass;
+use crate::verdict::bridge::own_class;
 
 /// What one pipeline needs this tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +70,8 @@ pub const GITLAB_COM_FREE_PROPOSED_PER_MINUTE: usize = 100;
 /// pipeline costs its `/jobs` and `/bridges`; each child costs one `/jobs`.
 /// A live pipeline is re-fetched every tick, so for a live estate this is the
 /// steady state, not a cold-start spike. `dive.depth` above 1 adds a
-/// `/bridges` per walked child and is not modelled here.
+/// `/bridges` per walked child, and so does a child on the last level that failed
+/// for ignored jobs alone, once. Neither is modelled here.
 pub fn live_tick_requests(watches: &[&[usize]]) -> usize {
     watches
         .iter()
@@ -102,12 +105,29 @@ pub fn plan(rows: &[Pipeline], cache: &PipelineCache) -> Plan {
     Plan { pipelines, cached }
 }
 
+/// Whether the watch reads the child of this trigger job: `dive` selects it, and the
+/// user does not ignore it.
+///
+/// ⛔ Nothing in the child of an ignored trigger job counts for anything, a deploy in
+/// it included, so to ask for it can only do harm: one that the token cannot see
+/// leaves the row unread over something the user took out.
+pub(super) fn reads(bridge: &Bridge, rules: &WatchRules) -> bool {
+    own_class(bridge, rules) != JobClass::Ignored && rules.should_dive(&bridge.name, &bridge.status)
+}
+
 /// Which children to fetch jobs for, given this tick's bridges and the previous
 /// tick's.
 ///
-/// A child is fetched when the dive rules select it **and** either its status is
-/// live, or its status changed since the cached copy, or nothing is held for it
-/// at all. A settled child whose status has not moved cannot have new jobs.
+/// A child is fetched when the watch [`reads`] it **and** either its status is
+/// live, or it changed since the cached copy, or nothing is held for it at all. A
+/// settled child that has not changed cannot have new jobs.
+///
+/// ⛔ Changed is more than another status: a child that was run again between two
+/// ticks can have ended the same way, with the same id, for another reason. On
+/// both providers the time of its last change has moved then, the same that the
+/// cache goes by for a whole row ([`Pipeline::revision`]). Without it the jobs of
+/// the attempt before stood, and one the user ignores went on to excuse a run that
+/// had failed for something else.
 ///
 /// ⛔ `held` is the third condition and it is the one that makes a failed child
 /// request recoverable. A timeout or a 429 on `/pipelines/<child>/jobs` leaves
@@ -123,20 +143,19 @@ pub fn child_fetches(
 ) -> Vec<(u64, Option<u64>)> {
     let mut out = Vec::new();
     for bridge in bridges {
-        if !rules.should_dive(&bridge.name, &bridge.status) {
+        if !reads(bridge, rules) {
             continue;
         }
         let Some(down) = &bridge.downstream_pipeline else {
             continue;
         };
-        let changed = match previous.and_then(|p| p.iter().find(|b| b.name == bridge.name)) {
-            None => true,
-            Some(prev) => {
-                prev.status != bridge.status
-                    || prev.downstream_pipeline.as_ref().map(|d| (&d.status, d.id))
-                        != Some((&down.status, down.id))
-            }
+        let revision = |b: &Bridge| {
+            let child = b.downstream_pipeline.as_ref();
+            let child = child.map(|d| (d.id, d.status.clone(), d.updated_at.clone()));
+            (b.status.clone(), child)
         };
+        let before = previous.and_then(|p| p.iter().find(|b| b.name == bridge.name));
+        let changed = before.map(revision) != Some(revision(bridge));
         if bridge.status.is_live() || down.status.is_live() || changed || !held.contains(&down.id) {
             out.push((down.id, down.project_id));
         }

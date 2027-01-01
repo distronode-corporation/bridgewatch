@@ -199,6 +199,9 @@ pub struct DownstreamPipeline {
     pub ref_name: Option<String>,
     /// The child's status.
     pub status: Status,
+    /// Last change to the child.
+    #[serde(default)]
+    pub updated_at: Option<String>,
     /// Link to the child pipeline in the GitLab UI.
     #[serde(default)]
     pub web_url: Option<String>,
@@ -212,6 +215,7 @@ impl From<DownstreamPipeline> for model::DownstreamPipeline {
             sha: d.sha,
             ref_name: d.ref_name,
             status: d.status,
+            updated_at: d.updated_at,
             web_url: d.web_url,
         }
     }

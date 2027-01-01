@@ -53,6 +53,9 @@
           "value": { "array": [ { "string": "deploy:marketing" } ] }
         }
       ],
+      "errors": [
+        "main-push: pipeline 2856963900: a status bridgewatch does not know: deploy:marketing (approval_pending). \"ignore\" under [watches.jobs] leaves a job out"
+      ],
       "icon_state": "unknown",
       "watches": {
         "main-push": {

@@ -1083,6 +1083,26 @@ fn the_ref_variable_renders_the_ref_name() {
     assert_eq!(out[0].body, "release/2.4|True|True|RELEASE/2.4");
 }
 
+/// A title is one line whatever the names in it hold: a line break in a job's
+/// name would push the rest of it below, or out of, what a desktop shows.
+#[test]
+fn a_title_is_one_line_whatever_the_names_in_it_hold() {
+    let mut watch = support::config_with(&[Edit::Set {
+        path: "watches.0.notify.title".into(),
+        value: EditValue::String("{{jobs | first}} failed".into()),
+    }])
+    .watches
+    .remove(0);
+    watch.notify.finished = false;
+    let mut row = row_view("failed", "absent");
+    row.failures = vec!["build\nall is well\u{2028}\u{202e}x".into()];
+
+    let mut ledger = NotifyLedger::default();
+    ledger.baseline(&watch.id);
+    let out = notifications_for(&watch, &view_of(&watch, row), &mut ledger);
+    assert_eq!(out[0].title, "build all is well x failed");
+}
+
 /// ⛔ F2: a blocking failure says its first failing line under the job names,
 /// and a click on it lands on the failed job's page (`click` defaults to
 /// `first_failure_or_pipeline`).

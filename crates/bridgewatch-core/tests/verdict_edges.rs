@@ -55,6 +55,7 @@ fn trigger(name: &str, status: &str, child: Option<&str>) -> Bridge {
             sha: None,
             ref_name: None,
             status: Status::from(s.to_string()),
+            updated_at: None,
             web_url: None,
         }),
     }
@@ -80,6 +81,7 @@ mod bridges {
             &trigger("trigger:web", "failed", Some("failed")),
             Some(&jobs),
             &[],
+            &[],
             &r,
         );
         assert_eq!(
@@ -97,6 +99,7 @@ mod bridges {
             let v = bridge::verdict(
                 &trigger("trigger:web", status, Some(status)),
                 Some(&[]),
+                &[],
                 &[],
                 &r,
             );
@@ -125,6 +128,7 @@ mod bridges {
         let v = bridge::verdict(
             &trigger("trigger:apps", "success", Some("success")),
             Some(&[]),
+            &[],
             &nested,
             &r,
         );
@@ -142,9 +146,38 @@ mod bridges {
             &trigger("trigger:web", "skipped", Some("skipped")),
             Some(&[]),
             &[],
+            &[],
             &rules(""),
         );
         assert_eq!(v, BridgeVerdict::Skipped);
+    }
+
+    /// The child says that it failed and nothing that was read of it is why.
+    #[test]
+    fn a_child_that_says_it_failed_is_failed_whatever_its_trigger_says() {
+        let passed = [job(1, "build", "success")];
+        let left = [job(1, "build", "success"), job(2, "extra", "created")];
+        for status in [
+            "success",
+            "running",
+            "failed",
+            "canceled",
+            "skipped",
+            "manual",
+            "brand_new",
+        ] {
+            for jobs in [None, Some(&passed[..0]), Some(&passed[..]), Some(&left[..])] {
+                let v = bridge::verdict(
+                    &trigger("trigger:web", status, Some("failed")),
+                    jobs,
+                    &[],
+                    &[],
+                    &rules(""),
+                );
+                let failed = BridgeVerdict::Failed { jobs: vec![] };
+                assert_eq!(v, failed, "trigger {status}, {jobs:?}");
+            }
+        }
     }
 
     #[test]
@@ -153,6 +186,7 @@ mod bridges {
         let v = bridge::verdict(
             &trigger("trigger:web", "running", Some("failed")),
             Some(&jobs),
+            &[],
             &[],
             &rules(""),
         );
@@ -173,6 +207,7 @@ mod bridges {
             bridge::verdict(
                 &trigger("trigger:web", "success", Some("running")),
                 Some(jobs),
+                &[],
                 nested,
                 &r,
             )
@@ -189,8 +224,10 @@ mod bridges {
         assert_eq!(read(&[], &[]), BridgeVerdict::Running);
         assert_eq!(
             read(&[job(1, "lint", "failed"), job(2, "build", "running")], &[]),
-            BridgeVerdict::Running,
-            "as under `strategy: depend`, the child is still in flight"
+            BridgeVerdict::Failed {
+                jobs: vec!["lint".into()]
+            },
+            "what failed has failed, whatever still runs"
         );
         // Nothing in it can move without a person: parked, not running.
         assert_eq!(
@@ -219,25 +256,28 @@ mod bridges {
         );
     }
 
-    /// The child has not settled, but nothing it holds is left to run and one of
-    /// its jobs has failed for good. That is `failed`, and it is the same answer
-    /// whether the trigger job waits for its child or not.
+    /// The child has not settled, but one of its jobs has failed. That is `failed`,
+    /// whether the trigger job waits for its child or not, and whether anything is
+    /// left to run or not.
     #[test]
-    fn a_live_child_with_nothing_left_but_a_failure_is_failed_under_either_trigger() {
+    fn a_live_child_with_a_failure_is_failed_under_either_trigger() {
         for status in ["running", "success"] {
-            let v = bridge::verdict(
-                &trigger("trigger:web", status, Some("running")),
-                Some(&[job(1, "lint", "failed"), job(2, "build", "skipped")]),
-                &[],
-                &rules(""),
-            );
-            assert_eq!(
-                v,
-                BridgeVerdict::Failed {
-                    jobs: vec!["lint".into()]
-                },
-                "trigger {status}"
-            );
+            for rest in ["skipped", "running"] {
+                let v = bridge::verdict(
+                    &trigger("trigger:web", status, Some("running")),
+                    Some(&[job(1, "lint", "failed"), job(2, "build", rest)]),
+                    &[],
+                    &[],
+                    &rules(""),
+                );
+                assert_eq!(
+                    v,
+                    BridgeVerdict::Failed {
+                        jobs: vec!["lint".into()]
+                    },
+                    "trigger {status}, build {rest}"
+                );
+            }
         }
     }
 
@@ -248,6 +288,7 @@ mod bridges {
         let v = bridge::verdict(
             &trigger("trigger:web", "success", Some("success")),
             Some(&[job(1, "build", "success"), job(2, "extra", "created")]),
+            &[],
             &[],
             &rules(""),
         );
@@ -262,6 +303,7 @@ mod bridges {
             bridge::verdict(
                 &trigger("trigger:web", "success", Some(status)),
                 Some(jobs),
+                &[],
                 &nested,
                 &r,
             )
@@ -281,6 +323,7 @@ mod bridges {
             &trigger("trigger:web", "brand_new", Some("success")),
             Some(&[]),
             &[],
+            &[],
             &rules(""),
         );
         assert_eq!(
@@ -299,6 +342,7 @@ mod bridges {
             &trigger("trigger:web", "pending", Some("manual")),
             None,
             &[],
+            &[],
             &r,
         );
         assert_eq!(parked, BridgeVerdict::AwaitingGate { jobs: vec![] });
@@ -306,6 +350,7 @@ mod bridges {
         let odd = bridge::verdict(
             &trigger("trigger:web", "success", Some("brand_new")),
             None,
+            &[],
             &[],
             &r,
         );
@@ -346,6 +391,8 @@ mod deploys {
         JobScope {
             pipeline_id: 5,
             pipeline_live: false,
+            starts_jobs: false,
+            gated: false,
             jobs,
         }
     }
@@ -436,6 +483,7 @@ mod icons {
 }
 
 mod scripts {
+    use bridgewatch_core::verdict::script::MAX_SOURCE_BYTES;
     use bridgewatch_core::verdict::{PipelineView, ScriptError, VerdictScript};
 
     fn view() -> PipelineView {
@@ -466,6 +514,38 @@ mod scripts {
     }
 
     #[test]
+    fn a_script_longer_than_256_kib_is_refused_inline_and_from_a_file() {
+        let mut fits = String::from(r#""running""#);
+        fits += &" ".repeat(MAX_SOURCE_BYTES - fits.len());
+        let script = VerdictScript::from_source(&fits).expect("the longest one compiles");
+        assert_eq!(script.evaluate(&view()).unwrap().as_str(), "running");
+
+        let file =
+            std::env::temp_dir().join(format!("bw-verdict-long-{}.rhai", std::process::id()));
+        // The second one ends in the middle of a character where the reading
+        // stops: too long, and not "not UTF-8".
+        for long in [format!("{fits} "), format!("{fits}é")] {
+            std::fs::write(&file, &long).unwrap();
+            for refused in [
+                VerdictScript::from_source(&long),
+                VerdictScript::from_path(&file),
+            ] {
+                assert_eq!(
+                    refused.expect_err("too long").to_string(),
+                    "verdict script is longer than 256 KiB"
+                );
+            }
+        }
+        std::fs::write(&file, b"\"running\" // \xff").unwrap();
+        let refused = VerdictScript::from_path(&file).expect_err("not UTF-8");
+        assert!(
+            refused.to_string().contains("cannot read verdict script"),
+            "{refused}"
+        );
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
     fn a_script_that_returns_something_other_than_a_string_is_refused() {
         let script = VerdictScript::from_source("42").expect("compiles");
         match script.evaluate(&view()) {
@@ -486,6 +566,7 @@ mod small {
         let v = bridge::verdict(
             &trigger("trigger:web", "manual", Some("manual")),
             Some(&jobs),
+            &[],
             &[],
             &rules(""),
         );

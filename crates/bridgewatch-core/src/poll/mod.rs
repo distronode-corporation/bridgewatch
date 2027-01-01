@@ -27,9 +27,13 @@ use crate::notify::{
 };
 use crate::state;
 use crate::status::{JobClass, Status};
+use crate::verdict::bridge::excused;
 use crate::verdict::{
-    DetailSource, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
+    DetailSource, IconState, PipelineView, Snapshot, VerdictScript, WatchView, evaluate_pipeline,
 };
+
+/// What could not be read of a watch's pipelines on one tick, by pipeline id.
+pub type RowErrors = BTreeMap<u64, Vec<ClientError>>;
 
 /// The result of one tick.
 #[derive(Debug, Clone)]
@@ -45,6 +49,11 @@ pub struct Tick {
     /// display; this is for a caller that has to tell a refused token or a
     /// missing project (which no retry will fix) from a timeout or a 503.
     pub list_errors: BTreeMap<String, ClientError>,
+    /// Why each row that is [`PipelineView::incomplete`] is so, by watch id and
+    /// pipeline id: every request about it that failed this tick, as it was
+    /// raised. For the same caller as [`Self::list_errors`]: a child in a
+    /// project the token cannot see stays unread however often it is asked for.
+    pub row_errors: BTreeMap<String, RowErrors>,
     /// The watches whose list request was actually SENT this tick. Not one
     /// sitting out a backoff, and not one whose account is unknown. Whether
     /// it worked is [`Self::list_errors`].
@@ -85,11 +94,14 @@ struct WatchState {
     not_found_hint: Option<String>,
     /// The last view this watch produced.
     ///
-    /// ⛔ It is what a failed list request falls back to. Returning no rows
-    /// there drops the primary watch's icon to `unknown` for a doubled interval
-    /// over a single dropped connection, while the cache still holds every
-    /// detail the last tick built — an answer that is both wrong and available.
+    /// ⛔ It is what a failed list request falls back to, so that a failure
+    /// somebody has to look at does not leave the screen over a dropped
+    /// connection. Marked with [`WatchView::mark_unread`]: what was green in it
+    /// is `unknown` until a list is read again.
     last_view: Option<WatchView>,
+    /// A poll was begun whose view was never stored: the tick was dropped (its
+    /// future cancelled) before it ended. `last_view` is older than that poll.
+    unfinished: bool,
     /// What the deploy-time history knows this watch by
     /// ([`crate::eta::watch_key`]).
     key: String,
@@ -99,6 +111,32 @@ struct WatchState {
     /// is a commit known to have no title to show. Trimmed to this tick's rows.
     titles: HashMap<String, Option<String>>,
 }
+
+impl WatchState {
+    /// The watch when its pipelines were not listed, and why: the rows of the
+    /// last view, if there is one, as far as they still say anything.
+    fn unread(&self, error: String) -> WatchView {
+        let mut view = self.last_view.clone().unwrap_or_else(|| WatchView {
+            id: self.watch.id.clone(),
+            name: self.watch.display_name().map(str::to_string),
+            role: self.watch.role,
+            icon_state: None,
+            rows: Vec::new(),
+            error: None,
+            jobs: self.jobs_mode,
+            provider: self.provider,
+            actions: self.actions,
+        });
+        view.error = Some(error);
+        view.mark_unread();
+        view
+    }
+}
+
+/// Why a watch that waits after an error has nothing newer to show, when the
+/// tick that met the error was stopped before it could say so.
+const NOT_READ_YET: &str =
+    "the last request failed or was stopped; it is asked again after a pause";
 
 /// The most commit titles one watch asks for in one tick. On GitLab each is a
 /// request (`/repository/commits/{sha}`), answered once per commit and kept,
@@ -211,6 +249,7 @@ impl Poller {
                 cache: PipelineCache::new(),
                 last_bridges: HashMap::new(),
                 last_view: None,
+                unfinished: false,
                 titles: HashMap::new(),
             });
         }
@@ -551,6 +590,7 @@ impl Poller {
         let mut notifications = Vec::new();
         let mut errors = Vec::new();
         let mut list_errors = BTreeMap::new();
+        let mut row_errors = BTreeMap::new();
         let mut polled_ids = BTreeSet::new();
 
         // What each watch does this tick, decided before anything is sent.
@@ -688,38 +728,29 @@ impl Poller {
                     // As every watch's error is listed: a front end matches
                     // `<id>: <error>` to show the watch's name instead.
                     errors.push(format!("{}: {error}", state.watch.id));
-                    views.push(WatchView {
-                        id: state.watch.id.clone(),
-                        name: state.watch.display_name().map(str::to_string),
-                        role: state.watch.role,
-                        icon_state: None,
-                        rows: Vec::new(),
-                        error: Some(error),
-                        jobs: state.jobs_mode,
-                        provider: state.provider,
-                        actions: state.actions,
-                    });
+                    views.push(state.unread(error));
                 }
                 Turn::SitOut => {
-                    // ⚠ Usually the view the failing poll left, error and all.
-                    // A tick dropped mid-poll (its future cancelled) records the
-                    // failure in the policy but never stores the view, so the
-                    // watch may have none yet, or only an older one without the
-                    // error: shown as it is, never assumed.
-                    if let Some(view) = &state.last_view {
-                        if let Some(e) = &view.error {
-                            errors.push(format!("{}: {e}", state.watch.id));
-                        }
-                        // Nothing was fetched, but time still passed: the
-                        // elapsed half of an estimate is re-read.
-                        let mut view = view.clone();
-                        annotate_eta(&self.eta, state, &mut view, now);
-                        views.push(view);
-                    }
+                    // The view the failing poll left, error and all. ⛔ Unless
+                    // that poll never got to leave one: what there is from
+                    // before it does not say how the watch is doing now.
+                    let mut view = match &state.last_view {
+                        Some(view) if !state.unfinished => view.clone(),
+                        _ => state.unread(NOT_READ_YET.to_string()),
+                    };
+                    errors.extend(
+                        view.error
+                            .iter()
+                            .map(|e| format!("{}: {e}", state.watch.id)),
+                    );
+                    // Nothing was fetched, but time still passed: the elapsed
+                    // half of an estimate is re-read.
+                    annotate_eta(&self.eta, state, &mut view, now);
+                    views.push(view);
                 }
                 Turn::Poll => {
                     // A Poll turn is only given to a watch whose account has a client.
-                    let (mut view, list_error, sent) =
+                    let (mut view, list_error, sent, unread) =
                         polled.next().expect("one answer per polled watch");
                     // Only when the list request went out: a `mine` watch
                     // whose owner could not be read sent nothing.
@@ -728,6 +759,9 @@ impl Poller {
                     }
                     if let Some(e) = list_error {
                         list_errors.insert(state.watch.id.clone(), e);
+                    }
+                    if !unread.is_empty() {
+                        row_errors.insert(state.watch.id.clone(), unread);
                     }
                     // ⛔ Here, in configuration order, and never inside
                     // `poll_watch`: the history is shared by every watch, and
@@ -748,6 +782,7 @@ impl Poller {
                         &mut self.ledger,
                     ));
                     state.last_view = Some(view.clone());
+                    state.unfinished = false;
                     views.push(view);
                 }
             }
@@ -826,6 +861,7 @@ impl Poller {
             notifications,
             next_interval,
             list_errors,
+            row_errors,
             polled: polled_ids,
         }
     }
@@ -1067,7 +1103,8 @@ async fn poll_watch(
     script: Option<&VerdictScript>,
     owner: Option<Result<String, ClientError>>,
     titles: bool,
-) -> (WatchView, Option<ClientError>, bool) {
+) -> (WatchView, Option<ClientError>, bool, RowErrors) {
+    state.unfinished = true;
     let project = state.watch.project.clone();
     let query = list_query(&state.watch, &state.rules);
     // `owner` is `Some` for a `mine` watch only: who to hold the list to,
@@ -1094,28 +1131,9 @@ async fn poll_watch(
                 (ClientError::NotFound { .. }, Some(hint)) => format!("{e}. {hint}"),
                 _ => e.to_string(),
             };
-            // Keep the last frame rather than blanking the watch. The cache is
-            // intact, so the only thing this tick learned is that one request
-            // did not arrive, and the honest way to say that is an error
-            // alongside the rows — not `unknown` where a verdict already exists.
-            let view = match &state.last_view {
-                Some(previous) => WatchView {
-                    error: Some(message),
-                    ..previous.clone()
-                },
-                None => WatchView {
-                    id: state.watch.id.clone(),
-                    name: state.watch.display_name().map(str::to_string),
-                    role: state.watch.role,
-                    icon_state: None,
-                    rows: Vec::new(),
-                    error: Some(message),
-                    jobs: state.jobs_mode,
-                    provider: state.provider,
-                    actions: state.actions,
-                },
-            };
-            return (view, Some(e), sent);
+            // The rows are kept rather than blanked, so a failure stays on
+            // screen; what they say beyond that is no longer known.
+            return (state.unread(message), Some(e), sent, RowErrors::new());
         }
     };
     state.policy.on_success();
@@ -1123,6 +1141,12 @@ async fn poll_watch(
     let selected = select_rows(&rows, &state.watch, &state.rules);
     let plan = planner::plan(&selected, &state.cache);
     let mut error: Option<String> = None;
+    // The pipelines whose detail this tick did not get whole: a child's list
+    // failed, or the refresh of what is cached did. Every one of them is
+    // planned again next tick, so this is asked afresh each time.
+    let mut unread = RowErrors::new();
+    // Those of them of which nothing newer than the last good read is there.
+    let mut stale: HashSet<u64> = HashSet::new();
 
     // ⛔ Fetched side by side, then applied one at a time in the plan's order,
     // which is the order the sequential loop used. Nothing below may move into
@@ -1162,10 +1186,15 @@ async fn poll_watch(
                 let incomplete = !fetched.errors.is_empty() || fetched.annotations_owed;
                 state.last_bridges.insert(row.id, fetched.bridges);
                 state.cache.insert_partial(row, fetched.detail, incomplete);
+                if !fetched.errors.is_empty() {
+                    unread.insert(row.id, fetched.errors);
+                }
             }
             Err(e) => {
                 state.policy.on_error(&e);
                 error.get_or_insert_with(|| e.to_string());
+                unread.insert(row.id, vec![e]);
+                stale.insert(row.id);
             }
         }
     }
@@ -1177,18 +1206,48 @@ async fn poll_watch(
     let mut views: Vec<PipelineView> = Vec::new();
     for row in &selected {
         let (detail, detail_source) = match state.cache.get(row.id) {
+            Some(entry) if unread.contains_key(&row.id) => {
+                let mut detail = entry.detail.clone();
+                // The list was read: how the pipeline itself is doing is not old.
+                detail.pipeline = row.clone();
+                let old = stale.contains(&row.id);
+                let source = if old {
+                    DetailSource::Stale
+                } else {
+                    DetailSource::Partial
+                };
+                (detail, source)
+            }
             Some(entry) => (entry.detail.clone(), DetailSource::Fetched),
             // Every uncached row was planned, so one with nothing cached is one
             // whose own `/jobs` or `/bridges` failed this tick. Evaluating it
             // through the rules is B1: an empty job list reads as "nothing failed".
             None => (PipelineDetail::bare(row.clone()), DetailSource::Unavailable),
         };
-        let (view, script_error) =
+        let (mut view, script_error) =
             evaluate_pipeline(&detail, detail_source, &state.watch, &state.rules, script);
         if let Some(e) = script_error {
             error.get_or_insert(e);
         }
+        // ⛔ A job that ran on the last good read of a pipeline that has ended
+        // since does not run any more. Shown as running, a pipeline whose jobs can
+        // never be read again ran for ever, and a `wait` without a timeout with
+        // it. A failure that was seen stands.
+        if stale.contains(&row.id) && !row.status.is_live() {
+            view.live = false;
+            if view.state == IconState::Running {
+                view.state = IconState::Unknown;
+            }
+        }
         views.push(view);
+    }
+    // The newest row is the watch's state: a status that is not known is said
+    // where an error is, with the word as the provider sent it.
+    if let Some(newest) = views.iter().max_by_key(|v| v.id)
+        && newest.state == IconState::Unknown
+        && let Some(why) = newest.unknown_status()
+    {
+        error.get_or_insert_with(|| format!("pipeline {}: {why}", newest.id));
     }
     if titles {
         fill_titles(client, &project, state, &mut views).await;
@@ -1220,6 +1279,7 @@ async fn poll_watch(
         },
         None,
         true,
+        unread,
     )
 }
 
@@ -1302,9 +1362,12 @@ struct ChildFetch {
     project: ProjectRef,
     /// Its jobs are due: the planner says they may have moved.
     jobs: bool,
-    /// Its own bridges are wanted: the dive goes deeper, and they are due, were
-    /// never read, or named a child that was still live.
+    /// Its own bridges are due too, were never read, or named a child that was
+    /// still live. Asked for when the dive goes deeper, and where it ends for a
+    /// child that is [`excused`] by its jobs.
     bridges: bool,
+    /// How it is doing.
+    status: Status,
     /// Its bridges as of the previous tick, for the next level's planner.
     previous: Option<Vec<Bridge>>,
 }
@@ -1321,7 +1384,8 @@ struct ChildFetched {
 /// `depth = 1` is the parent plus its own children and costs one request per
 /// child. Each level past that costs one extra request per pipeline already
 /// walked (its `/bridges`) plus one per pipeline it reaches, which is why it is
-/// opt-in rather than the default.
+/// opt-in rather than the default. On the last level that one is sent only for a
+/// child that is [`excused`] by its jobs, once it has settled.
 async fn fetch_detail(
     client: &dyn CiClient,
     project: &ProjectRef,
@@ -1371,7 +1435,12 @@ async fn fetch_detail(
         // again straight away, which against a rate limit is the wrong reflex.
         let mut wanted: Vec<ChildFetch> = Vec::new();
         for (level_bridges, level_project, previous) in std::mem::take(&mut frontier) {
-            let held: HashSet<u64> = child_jobs.keys().copied().collect();
+            // ⛔ Not one with a job that was on its way: a child that said before that
+            // it has settled can say the same thing now, and the job has ended since.
+            let ended =
+                |jobs: &Vec<crate::model::Job>| !jobs.iter().any(|j| j.status.is_under_way());
+            let held = child_jobs.iter().filter(|(_, jobs)| ended(jobs));
+            let held: HashSet<u64> = held.map(|(id, _)| *id).collect();
             let due: HashSet<u64> =
                 planner::child_fetches(&level_bridges, previous.as_deref(), &held, &state.rules)
                     .into_iter()
@@ -1379,7 +1448,7 @@ async fn fetch_detail(
                     .collect();
 
             for bridge in &level_bridges {
-                if !state.rules.should_dive(&bridge.name, &bridge.status) {
+                if !planner::reads(bridge, &state.rules) {
                     continue;
                 }
                 let Some(down) = &bridge.downstream_pipeline else {
@@ -1396,7 +1465,7 @@ async fn fetch_detail(
                 // and only its own bridges say when that one does.
                 let nested_moves = nested_previous
                     .as_ref()
-                    .is_none_or(|bridges| bridges.iter().any(Bridge::child_is_live));
+                    .is_none_or(|bridges| bridges.iter().any(Bridge::moves));
                 let child_project = down
                     .project_id
                     .map(ProjectRef::Id)
@@ -1406,12 +1475,18 @@ async fn fetch_detail(
                     id: down.id,
                     project: child_project,
                     jobs: is_due,
-                    bridges: level < depth && (is_due || nested_moves),
+                    bridges: is_due || nested_moves,
+                    status: down.status.clone(),
                     previous: nested_previous,
                 });
             }
         }
 
+        let last = level == depth;
+        let held = &child_jobs;
+        let ends_here = &|child: &ChildFetch, jobs: Option<&Vec<crate::model::Job>>| {
+            last && !jobs.is_some_and(|jobs| excused(&child.status, jobs, &state.rules))
+        };
         let answers = in_order(wanted.iter().map(|child| async move {
             let jobs = match child.jobs {
                 true => Some(client.child_jobs(&child.project, child.id).await),
@@ -1419,11 +1494,13 @@ async fn fetch_detail(
             };
             // A child whose jobs could not be read is not walked any deeper
             // this tick, so its bridges are not asked for either.
-            let bridges = match (child.bridges, &jobs) {
-                (true, None | Some(Ok(_))) => {
-                    Some(client.pipeline_bridges(&child.project, child.id).await)
-                }
-                _ => None,
+            let read = match &jobs {
+                Some(answer) => answer.as_ref().ok(),
+                None => held.get(&child.id),
+            };
+            let bridges = match child.bridges && read.is_some() && !ends_here(child, read) {
+                true => Some(client.pipeline_bridges(&child.project, child.id).await),
+                false => None,
             };
             ChildFetched { jobs, bridges }
         }))
@@ -1451,11 +1528,19 @@ async fn fetch_detail(
                 None => {}
             }
 
-            if level >= depth {
+            if ends_here(&child, child_jobs.get(&child.id)) {
+                // Nor is what was asked for an excuse kept when it is none any more.
+                child_bridges.remove(&child.id);
                 continue;
             }
             match answer.bridges {
-                Some(Ok(nested)) => {
+                Some(Ok(mut nested)) => {
+                    if last {
+                        // Asked only to hear which of them failed, or may have.
+                        nested.retain(|b| {
+                            b.status.is_failed() || matches!(b.status, Status::Unknown(_))
+                        });
+                    }
                     child_bridges.insert(child.id, nested);
                 }
                 Some(Err(e)) => {
@@ -1465,6 +1550,9 @@ async fn fetch_detail(
                     continue;
                 }
                 None => {}
+            }
+            if last {
+                continue;
             }
             // Fetched just now, or cached when it was not due: either way held.
             let nested = child_bridges
@@ -1733,12 +1821,13 @@ impl crate::client::Transport for RefusedTransport {
 /// pipelines are listed by `updated_at` and filtered here. A single source is
 /// pushed too; several are not, because GitLab's `source` takes one value.
 ///
-/// ⚠️ The page is asked for once and is never paginated, so whatever it holds is
-/// all the watch can see. Where a filter has to run **here** rather than at the
-/// API, the page has to be big enough to survive it: `sources = ["push", "web"]`
-/// on an exact ref cannot be pushed, and a project whose recent pipelines are
-/// mostly hourly schedules would otherwise return a page of rows that all get
-/// discarded and a watch that shows nothing.
+/// ⚠️ The page is asked for once, so whatever it holds is all the watch can see
+/// (a commit group too long for it is the one exception, see
+/// [`crate::client::github::GROUP_PAGES`]). Where a filter has to run **here**
+/// rather than at the API, the page has to be big enough to survive it:
+/// `sources = ["push", "web"]` on an exact ref cannot be pushed, and a project
+/// whose recent pipelines are mostly hourly schedules would otherwise return a
+/// page of rows that all get discarded and a watch that shows nothing.
 pub fn list_query(watch: &Watch, rules: &WatchRules) -> ListQuery {
     let per_page = (watch.show.max_rows as u32 * 4).clamp(10, 100);
     let query = match rules.ref_matcher.exact() {

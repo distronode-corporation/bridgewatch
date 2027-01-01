@@ -577,9 +577,30 @@ fn strip_timestamp(line: &str, provider: Provider) -> (&str, bool) {
 }
 
 /// The Unicode bidirectional formatting characters: embeddings, overrides,
-/// isolates and the two marks.
+/// isolates and the three marks.
 fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// `text` as ONE line for a terminal or a notification: a line break of any
+/// kind and a tab are a space, and the characters that move the cursor, change
+/// colours or turn the reading direction are left out. Names of jobs, triggers
+/// and branches are whatever their authors typed, and one that holds a line
+/// break would otherwise print a line of its own.
+///
+/// ⚠️ For each line as it is built, never for a finished table: its own line
+/// breaks would go too.
+pub fn printable_line(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            '\n' | '\t' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(' '),
+            c if c.is_control() || is_bidi_control(c) => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// A line, cut to [`MAX_LINE_CHARS`] characters, its runs with it.

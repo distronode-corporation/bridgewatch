@@ -218,6 +218,7 @@ fn bridge(name: &str, status: &str, child: Option<(u64, &str)>) -> Bridge {
             sha: None,
             ref_name: None,
             status: Status::from(s.to_string()),
+            updated_at: None,
             web_url: None,
         }),
     }
@@ -381,9 +382,10 @@ async fn a_child_request_that_failed_is_retried_and_reported() {
 
 /// A list request that fails keeps the frame the cache already holds.
 ///
-/// Dropping the rows would put a primary watch on `unknown` for a doubled
-/// interval over one dropped connection, while every detail behind it is still
-/// in the cache. The honest report is the last verdict plus the error.
+/// Dropping the rows would take a failure somebody has to look at off the
+/// screen over one dropped connection. The honest report is what was seen to
+/// fail, plus the error. What was green does not stand: see
+/// `a_watch_whose_list_cannot_be_read_is_unknown_and_no_green_one_hides_it`.
 #[tokio::test]
 async fn a_failed_list_keeps_the_last_frame_and_says_why() {
     let dir = support::fixtures_dir().join("ca41ab28-deployed-with-failure");
@@ -406,6 +408,7 @@ async fn a_failed_list_keeps_the_last_frame_and_says_why() {
 
     let watch = &second.snapshot.watches[0];
     assert_eq!(watch.id, "main-push");
+    assert!(watch.rows[0].incomplete, "and say that they are not whole");
     assert_eq!(
         watch.rows.len(),
         1,

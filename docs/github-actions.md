@@ -157,7 +157,10 @@ minute, which is why a GitHub watch should poll more slowly than a GitLab one.
 
 What a tick costs, per GitHub watch: one request for the list of runs, plus one (`/jobs`)
 for each run that is live or changed and whose jobs are read. GitHub has no trigger jobs to
-fetch, and a commit group's bridges come from the list itself.
+fetch, and a commit group's bridges come from the list itself. Only a push that starts more
+workflow runs than one page of that list holds (four times `show.max_rows`, at least 10)
+costs another request per page, up to five pages: a push is shown once all of its runs have
+been read, never from a part of them.
 
 bridgewatch sends conditional requests to GitHub (`If-None-Match` with the ETag of the
 last answer), and GitHub does not count an authenticated `304 Not Modified` against the

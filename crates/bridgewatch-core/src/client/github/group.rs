@@ -151,23 +151,21 @@ struct Member {
     run: wire::WorkflowRun,
 }
 
-/// Fold one page of runs into commit groups, newest group first.
+/// Fold the newest runs of a list into commit groups, newest group first.
 ///
-/// `commit_url` turns a sha into the group's link. `page_full` says the list
-/// came back with as many runs as were asked for, so older runs may exist that
-/// were not returned.
+/// `commit_url` turns a sha into the group's link. `more` says that the list
+/// goes on, so older runs exist that are not in `runs`.
 ///
-/// ⛔ **On a full page the OLDEST groups may be cut in half, and a half group
-/// is a wrong verdict**: the missing run could be the failed one. So every
-/// group whose window reaches back to the oldest run on the page is dropped,
-/// unless that would drop every group, in which case a partial answer is kept
-/// rather than none (a primary watch with no rows reads `unknown`). The dropped
-/// groups are the oldest, which are the rows a watch shows last, if at all.
+/// ⛔ **Then the OLDEST groups may be cut in half, and a half group is a wrong
+/// verdict**: the missing run could be the failed one. So every group whose
+/// window reaches back to the oldest run given is dropped, even when that
+/// leaves none, which is the caller's to answer. The dropped groups are the
+/// oldest, which are the rows a watch shows last, if at all.
 pub(super) fn fold(
     runs: Vec<wire::WorkflowRun>,
     window_secs: u64,
     commit_url: &dyn Fn(&str) -> String,
-    page_full: bool,
+    more: bool,
     expect: &Expect<'_>,
 ) -> Vec<Group> {
     // Clamped, because the value is whatever the file says and an absurd one
@@ -176,7 +174,7 @@ pub(super) fn fold(
     // comparisons below measure the gap between two instants rather than
     // moving an instant by the window, so no instant can overflow.
     let window = SignedDuration::from_secs(window_secs.min(MAX_WINDOW_SECS) as i64);
-    let oldest_on_page = runs
+    let oldest_given = runs
         .iter()
         .filter_map(|r| parse(r.created_at.as_deref()))
         .min();
@@ -222,21 +220,12 @@ pub(super) fn fold(
         groups.push((anchor, build(current, window, commit_url, expect)));
     }
 
-    if page_full && let Some(oldest) = oldest_on_page {
-        let complete = |anchor: &Option<Timestamp>| match anchor {
+    if more && let Some(oldest) = oldest_given {
+        groups.retain(|(anchor, _)| match anchor {
             Some(newest) => newest.duration_since(oldest) > window,
             // A group of one with no readable time cannot have lost a member.
             None => true,
-        };
-        if groups.iter().any(|(anchor, _)| complete(anchor)) {
-            groups.retain(|(anchor, _)| complete(anchor));
-        } else {
-            tracing::debug!(
-                groups = groups.len(),
-                "every commit group on this page may be missing runs older than the page; \
-                 keeping them rather than showing nothing"
-            );
-        }
+        });
     }
 
     let mut out: Vec<Group> = groups.into_iter().map(|(_, g)| g).collect();
@@ -405,6 +394,7 @@ fn bridge_for(run: wire::WorkflowRun, status: Status) -> Bridge {
             sha: Some(run.head_sha),
             ref_name: run.head_branch,
             status,
+            updated_at: run.updated_at,
             web_url: run.html_url,
         }),
     }
