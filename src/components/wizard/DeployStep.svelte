@@ -89,7 +89,7 @@ SPDX-License-Identifier: Apache-2.0
       {/if}
 
       {#each names as name (name)}
-        {@const s = byName.get(name)}
+        {const s = $derived(byName.get(name))}
         <div class="flex items-start gap-2" data-marker={name}>
           <Checkbox
             id={`wizard-marker-${name}`}

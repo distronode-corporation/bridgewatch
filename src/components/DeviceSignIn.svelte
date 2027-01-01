@@ -140,7 +140,7 @@ SPDX-License-Identifier: Apache-2.0
 
 <div class="device-sign-in flex flex-col gap-2" data-slot="device-sign-in">
   {#if phase === "waiting" && started}
-    {@const waiting = started}
+    {const waiting = $derived(started)}
     <p class="m-0 text-[13px]/[18px]">
       Enter this code at <span class="font-mono">{shortUrl(started.verification_uri)}</span>:
     </p>
