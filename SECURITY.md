@@ -220,8 +220,8 @@ policy allows scripts from the app itself only.
 
 `[verdict].script` runs user-supplied [Rhai](https://rhai.rs). The module resolver is
 disabled so `import` cannot read a file, `eval` is disabled, and operations, call depth,
-expression depth, string, array and map sizes are capped. The script receives the
-pipeline view (no token, no HTTP client) and returns a state name.
+expression depth, string, array and map sizes are capped. A script can be up to 256 KiB
+long. It receives the pipeline view (no token, no HTTP client) and returns a state name.
 
 ### Fixtures carry no personal data
 

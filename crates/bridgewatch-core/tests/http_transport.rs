@@ -73,6 +73,32 @@ async fn an_answer_that_is_too_long_is_refused_and_a_log_is_not() {
     assert_eq!((log.body.as_str(), log.truncated), ("    ", true));
 }
 
+/// ⛔ The limit is for what an answer is once it is unpacked. The ones here are a few KiB on
+/// the way, and the longer one is refused for its last byte.
+#[tokio::test]
+async fn a_packed_answer_counts_with_what_it_is_unpacked() {
+    let whole = |len: usize| async move {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gzip.write_all(&vec![b' '; len]).unwrap();
+        let packed = gzip.finish().unwrap();
+        assert!(packed.len() < 64 * 1024, "{}", packed.len());
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n",
+            packed.len()
+        );
+        let base = serve([head.into_bytes(), packed].concat());
+        transport().execute(get(format!("{base}/x"), None)).await
+    };
+    let fits = whole(MAX_BODY_BYTES).await.unwrap();
+    assert_eq!(fits.body.len(), MAX_BODY_BYTES);
+
+    let ClientError::Incomplete { message } = whole(MAX_BODY_BYTES + 1).await.unwrap_err() else {
+        panic!("an answer that is not whole");
+    };
+    assert_eq!(message, "the answer to /x is longer than 16 MiB");
+}
+
 /// A proxy in between, say, that answers an error with the request it got.
 #[tokio::test]
 async fn a_refusal_that_repeats_the_credential_is_kept_without_it() {
