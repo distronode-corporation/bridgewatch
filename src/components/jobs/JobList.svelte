@@ -200,9 +200,9 @@ SPDX-License-Identifier: Apache-2.0
         </h4>
         <ul class="flex flex-col">
           {#each group.jobs as job (job.id)}
-            {@const tone = toneOf(job)}
-            {@const live = isLive(job)}
-            {@const seconds = elapsedSeconds(job, now)}
+            {const tone = $derived(toneOf(job))}
+            {const live = $derived(isLive(job))}
+            {const seconds = $derived(elapsedSeconds(job, now))}
             <!-- Columns: name (truncates) · tools · live · duration (right). -->
             <li
               class="group/job hover:bg-muted flex h-6 items-center gap-2 rounded-md px-1"

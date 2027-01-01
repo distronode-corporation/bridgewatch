@@ -27,7 +27,6 @@ use bridgewatch_core::notify::{Notification, NotifyKind};
 use bridgewatch_core::oauth::store::{self, TokenSet};
 use bridgewatch_core::poll::{Poller, Tick};
 use bridgewatch_core::token::{Secret, TokenError, TokenProvider};
-use bridgewatch_core::verdict::IconState;
 
 const HOUR: i64 = 3600;
 
@@ -1061,10 +1060,10 @@ async fn a_user_refusal_survives_the_expiry_lookups_ignored_401() {
 // here rather than across binaries.
 // ---------------------------------------------------------------------------
 
-/// One tick over a watch with no account, a refused account, and a deploy
-/// that teaches a sample, saving to a ledger and a history that cannot be
-/// written, with a subscriber listening: every error is said, nothing is
-/// written, and the sample is still learned in memory.
+/// One tick over a watch with no account, a refused account, a pipeline that
+/// cannot be read whole, and a deploy that teaches a sample, saving to a ledger
+/// and a history that cannot be written, with a subscriber listening: every
+/// error is said, nothing is written, and the sample is still learned in memory.
 #[tokio::test]
 async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_files() {
     const RAW: &str = r#"
@@ -1092,6 +1091,12 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
         account = "ghost"
         project = 3
         role = "secondary"
+
+        [[watches]]
+        id = "part"
+        account = "lab"
+        project = 4
+        role = "secondary"
         "#;
     let t = Arc::new(ScriptTransport::new());
     t.reply(
@@ -1110,6 +1115,13 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
         r#"[{"id":70,"name":"deploy","stage":"deploy","status":"success","allow_failure":false,"started_at":"2026-11-01T10:05:00Z","finished_at":"2026-11-01T10:10:00Z"}]"#,
     );
     t.reply("/pipelines/7/bridges", 200, "[]");
+    t.reply(
+        "/projects/4/pipelines?",
+        200,
+        r#"[{"id":8,"iid":8,"project_id":4,"sha":"89abcdef0123456789abcdef0123456789abcdef","ref":"main","status":"success","source":"push","created_at":"2026-11-01T10:00:00Z","updated_at":"2026-11-01T10:10:00Z"}]"#,
+    );
+    t.reply("/pipelines/8/jobs", 200, "[]");
+    t.reply("/pipelines/8/bridges", 404, "{}");
     let blocker =
         std::env::temp_dir().join(format!("bw-token-health-blocker-{}", std::process::id()));
     std::fs::write(&blocker, "not a directory").unwrap();
@@ -1135,6 +1147,14 @@ async fn one_tick_over_every_kind_of_watch_says_each_and_survives_unwritable_fil
             .starts_with("account own:")
     );
     assert_eq!(error("lost").as_deref(), Some("unknown account \"ghost\""));
+    let part = error("part").unwrap_or_default();
+    assert!(part.contains("/projects/4/pipelines/8/bridges"), "{part}");
+    let unread: Vec<_> = tick
+        .row_errors
+        .iter()
+        .map(|(watch, rows)| (watch.as_str(), rows.keys().copied().collect::<Vec<_>>()))
+        .collect();
+    assert_eq!(unread, [("part", vec![8])]);
     assert_eq!(
         poller
             .eta_history()
@@ -1185,11 +1205,11 @@ impl bridgewatch_core::client::Transport for Acting {
 
 /// ⛔ A tick whose future is dropped mid-poll records a watch's failure in
 /// its backoff but never stores the view it would have shown. The next tick
-/// defers that watch and must show what it has: an unknown with no rows for a
-/// watch never seen, the older view for one seen before, and no panic either
-/// way.
+/// defers that watch and must say that it was not read: a watch never seen was
+/// left out, and one seen before was shown as it had been, green and without a
+/// word of the failure.
 #[tokio::test]
-async fn a_tick_dropped_mid_poll_leaves_the_next_one_showing_what_it_has() {
+async fn a_tick_dropped_mid_poll_leaves_a_watch_that_says_it_was_not_read() {
     const RAW: &str = r#"
         [accounts.lab]
         token = { env = "TOK" }
@@ -1242,10 +1262,12 @@ async fn a_tick_dropped_mid_poll_leaves_the_next_one_showing_what_it_has() {
 
         let tick = poller.tick().await;
         let fails = tick.snapshot.watches.iter().find(|w| w.id == "fails");
-        let fails = fails.expect("a watch is never left out");
-        assert!(fails.rows.is_empty() && fails.error.is_none(), "{fails:?}");
-        assert_eq!(fails.unreadable, !seen_before);
-        assert_eq!(tick.snapshot.icon_state, IconState::Unknown);
+        let fails = fails.expect("every watch is in every snapshot");
+        assert_eq!(fails.icon_state.map(|s| s.as_str()), Some("unknown"));
+        let error = fails.error.clone().unwrap_or_default();
+        assert!(error.contains("asked again"), "{seen_before}: {error}");
+        assert!(tick.snapshot.errors.contains(&format!("fails: {error}")));
+        assert_eq!(tick.snapshot.icon_state.as_str(), "unknown");
         assert!(tick.snapshot.watches.iter().any(|w| w.id == "slow"));
     }
 }

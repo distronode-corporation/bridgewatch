@@ -140,7 +140,7 @@ SPDX-License-Identifier: Apache-2.0
   {/if}
 
   {#if log}
-    {@const pageUrl = job.web_url}
+    {const pageUrl = $derived(job.web_url)}
     <div class="flex flex-col gap-1" data-slot="job-log">
       {#if loaded.state === "loading"}
         <p class="text-muted-foreground" role="status" data-slot="job-log-loading">Loading the log…</p>

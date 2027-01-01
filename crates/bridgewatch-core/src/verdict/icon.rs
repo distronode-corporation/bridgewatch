@@ -18,7 +18,7 @@ use super::deploy::DeployOutcome;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IconState {
-    /// No data, or an error with nothing cached to fall back on.
+    /// No data, or not all of it and no failure in what there is.
     Unknown,
     /// Something that should have worked did not.
     Failed,
@@ -68,6 +68,18 @@ impl IconState {
         })
     }
 
+    /// Whether this state still stands when part of the pipeline was not read
+    /// ([`super::DetailSource::Partial`]), or has a status this build does not
+    /// know: a failure that was seen is one whatever the rest holds, and so is a
+    /// job that is running. Every other state says that nothing failed, which
+    /// only the whole pipeline can.
+    pub fn holds_when_incomplete(&self) -> bool {
+        matches!(
+            self,
+            IconState::Failed | IconState::DeployedWithFailure | IconState::Running
+        )
+    }
+
     /// How loudly this state should shout, lowest first.
     ///
     /// Used to pick one tray icon when several primary watches disagree: the
@@ -83,15 +95,6 @@ impl IconState {
             IconState::Unknown => 5,
             IconState::Deployed => 6,
             IconState::SucceededNoDeploy => 7,
-        }
-    }
-
-    /// The louder of the two, by [`Self::severity`].
-    pub fn louder(self, other: IconState) -> IconState {
-        if other.severity() < self.severity() {
-            other
-        } else {
-            self
         }
     }
 }
@@ -120,7 +123,8 @@ pub struct PipelineFacts<'a> {
     pub anything_live: bool,
     /// A bridge is waiting on a human.
     pub awaiting_gate: bool,
-    /// The parent pipeline is `canceled` or `skipped`.
+    /// The parent pipeline is `canceled` or `skipped`, or a child is whose trigger
+    /// job does not say so.
     pub parent_not_built: bool,
     /// Any blocking failure anywhere that was looked.
     pub any_blocking_failure: bool,

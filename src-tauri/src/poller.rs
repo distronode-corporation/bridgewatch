@@ -106,6 +106,11 @@ pub async fn run(app: AppHandle, state: Arc<AppState>) {
             tracing::error!(%message, "the poll loop crashed; restarting it");
             set_icon(&crash_app, IconState::Unknown);
             let mut snapshot = crash_state.lock().snapshot.clone();
+            // As the tray: nothing is read until the loop runs again.
+            snapshot.icon_state = IconState::Unknown;
+            for watch in &mut snapshot.watches {
+                watch.mark_unread();
+            }
             snapshot.errors.push(format!(
                 "the poll loop crashed and was restarted: {message}"
             ));

@@ -6,15 +6,21 @@ Notifications are for news, so bridgewatch says each thing once:
   after it notify.
 - **A pipeline is reported failing once.** More jobs failing in the same pipeline, and
   that pipeline settling red, say nothing more; the popover lists every failure. A new
-  push that fails is news again.
+  push that fails is news again. The same pipeline is not, when one of its jobs is run again
+  and fails after the pipeline was "fixed again": the icon turns red without a notification.
 - **"Fixed again"** (`notify.recovered`, on by default): when a watch whose newest
   settled pipeline failed gets a newer one that passes, that push says "deployed, fixed
   again" (or "succeeded_no_deploy, fixed again") instead of its usual deploy or finish
-  notification. On a failing watch, a deploy is announced when its pipeline finishes: as
-  "fixed again" if it passed, or as "deployed" with a "blocking failure" if it didn't.
-  Cancelled and parked pipelines neither break nor fix a watch. While a newer pipeline is
-  still running (a new push, or a failed one being retried), an older green pipeline
-  never counts as the fix, but a failure that settles meanwhile still counts.
+  notification. So does a pipeline that showed a failure while it still ran, or while its
+  deploy was still on its way, when the failed job is run again and passes. On a failing
+  watch, a deploy is announced when its pipeline finishes: as "fixed again" if it passed, or
+  as "deployed" with a "blocking failure" if it didn't. A deploy beside a failure that its own pipeline shows is announced at once.
+  Cancelled and parked pipelines neither break nor fix a watch. A green pipeline that is
+  older than the failed one never counts as the fix: not while a newer one is still running
+  (a new push, or the failed one being retried), and not after the failed one was deleted.
+  A failure that settles while a newer pipeline runs still counts, and one of a pipeline
+  that is older than the one that passed last does not: it is reported, but the watch is not
+  failing for it. When a newer one has ended and cannot be read, nothing counts until it is.
 - **A burst becomes one.** More than 3 notifications from one poll (a laptop waking up, a
   push fanning out across watches) are shown as one, "bridgewatch: 5 updates", quoting
   the first three. The CLI's `watch` still prints every one.
@@ -63,6 +69,13 @@ system that cannot lock files (some network mounts) it saves without the lock, a
 saves in the same few milliseconds can lose a record, which can be said again after a
 restart.
 
+A failure that is not fixed yet is remembered with its pipeline and with what the watch
+shows (its project, branch and the other settings that pick its pipelines). Only that
+pipeline or a newer one can fix it. A watch that you point at another branch starts a new
+failure history there: a green pipeline of the new branch does not fix the failure of the old
+one. It does not start silently, though. Pipelines of the new branch that ended before are new
+to the watch, and can be announced once.
+
 The ledger keeps about 2000 records and drops those of the oldest pipelines first, but none
 of a pipeline that a primary watch of any process last had on screen.
 
@@ -75,7 +88,11 @@ can hold a token: two accounts with the same name and server that run the same p
 with different arguments count as one.
 
 After an upgrade from 2.3.0 or older, whose ledgers name the account alone, a warning
-already given is not repeated, and the rest of the ledger is used as it is. Where two
+already given is not repeated, and the rest of the ledger is used as it is. One record is not
+carried over: up to 2.4.0 a ledger says that a watch is failing, but not which pipeline failed.
+No later pipeline can be told to be its fix, so the record is dropped. A pipeline that still
+fails on the first poll after the upgrade is remembered with its number, and its fix is
+announced. One that is fixed by then is not, so "fixed again" can be missed once. Where two
 configurations did share an account name, the first of them to have that warning takes the
 old record, so its own warning can be missed once in the notifications; the popover still
 shows it. An older version that reads the newer ledger ignores the newer records and may

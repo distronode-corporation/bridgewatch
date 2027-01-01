@@ -217,7 +217,8 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
 /// ⚠ A symlinked file (a dotfiles repository, typically) is resolved first and
 /// the REAL file is replaced; renaming over the link itself would swap it for a
 /// regular file and quietly detach the user's repository. The existing file's
-/// permissions are carried over, so a `0600` file stays `0600`.
+/// permissions are carried over, so a `0600` file stays `0600`. A new file is
+/// `0600` too: what is watched, and how it went, is nobody else's business.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     write_atomic_with(path, text, |temp, text| std::fs::write(temp, text))
 }
@@ -242,7 +243,7 @@ pub fn write_atomic_with(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "bridgewatch".into());
-    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let temp = new_sibling(dir, &name)?;
 
     let result = (|| {
         write(&temp, text)?;
@@ -255,6 +256,31 @@ pub fn write_atomic_with(
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+/// A new, empty file beside `name` that nothing else writes to.
+///
+/// ⛔ The number is what tells two writes of one process apart. With the process
+/// id alone, a second save of the same file took the first one's sibling for a
+/// leftover and removed it while it was being written. A name that is taken is
+/// passed over, never removed: it belongs to another write, or a process of the
+/// same id was killed before it could remove it.
+fn new_sibling(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        match new.open(&temp) {
+            Ok(_) => return Ok(temp),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Validate a configuration that is already in memory. Used by the tests, by

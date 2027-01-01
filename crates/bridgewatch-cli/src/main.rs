@@ -22,6 +22,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use bridgewatch_core::actions::{self, JobAction, JobTarget, PipelineAction, PipelineTarget};
 use bridgewatch_core::client::fixture::ScrubMode;
+use bridgewatch_core::client::log::printable_line;
 use bridgewatch_core::client::{
     CiClient, ClientError, FixtureTransport, LogView, RequestRing, ReqwestTransport, Transport,
     client_for,
@@ -54,10 +55,11 @@ mod exit {
     pub const DEPLOYED_WITH_FAILURE: i32 = 2;
     /// `check`/`watch`: still in flight, parked at a gate, or cancelled.
     pub const PENDING: i32 = 3;
-    /// `check`/`watch`: no verdict. Nothing matched, or a request failed with
-    /// nothing cached to fall back on; the errors are printed. `wait`: the
+    /// `check`/`watch`: no verdict. Nothing matched, or a request failed and
+    /// what is known shows no failure; the errors are printed. `wait`: the
     /// commit's pipeline was skipped, it has none after the grace, or a
-    /// request was refused for good (401, 403, 404).
+    /// request was refused for good (401, 403, 404, or an answer that cannot be
+    /// read to its end).
     pub const UNKNOWN: i32 = 4;
     /// The command line is wrong: clap's own errors, a `--watch` or
     /// `--account` naming nothing configured, or a `fixture scrub` directory
@@ -82,7 +84,7 @@ Exit codes:
   1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play: answered no
   2   check/watch/wait: deployed_with_failure
   3   check/watch: running, parked_gate or canceled; wait: parked_gate or canceled, or interrupted
-  4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, no pipeline after --no-pipeline-grace, or a refused request (401, 403, 404)
+  4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, unknown for good, no pipeline after --no-pipeline-grace, or a request that no retry will change (401, 403, 404, or a list or an answer that is too long or does not say where it goes on)
   64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play with no terminal and no --yes
   70  any other error (token, fixture, recording, I/O, or a log or job request that failed)
   78  the configuration is missing, unreadable or invalid, or retry/play on an account without actions = true
@@ -1707,7 +1709,8 @@ async fn watch_until<F: Future>(
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join("; ");
-                println!("notify [{}] {} — {}", n.kind.as_str(), n.title, body);
+                let line = format!("notify [{}] {} — {}", n.kind.as_str(), n.title, body);
+                println!("{}", printable_line(&line));
             }
         }
 
@@ -1840,6 +1843,7 @@ async fn fixture(config_args: &ConfigArgs, action: FixtureAction) -> Outcome {
         println!("  {f}");
     }
     for (bridge, child) in &recorded.children {
+        let bridge = printable_line(bridge);
         match child {
             Some(id) => println!("  bridge {bridge} -> child {id}"),
             None => println!("  bridge {bridge} -> no child (dead bridge)"),

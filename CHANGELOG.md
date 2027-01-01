@@ -13,15 +13,126 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 
 ## [Unreleased]
 
+### Security
+
+- On Linux, a message with an unknown header field could cut bridgewatch off from D-Bus, which it
+  uses for notifications and saved tokens (RUSTSEC-2026-0724). `zbus` is now 5.19.3, which ignores
+  such fields. It also has the repair of a deadlock in D-Bus services (RUSTSEC-2026-0752).
+
+### Breaking
+
+- **`bridgewatch-core`'s Rust API**, for anyone building on the library (it is not published to
+  crates.io): `ClientError` gains `Incomplete`, `DetailSource` gains `Partial` and `Stale`, `Tick`
+  gains `row_errors`, `PipelineView` gains `incomplete` and `unknown_statuses`,
+  `DownstreamPipeline` gains `updated_at`, and `JobScope` gains `gated` and `starts_jobs`.
+  `verdict::bridge::verdict` also takes the trigger jobs of the child, `NotifyLedger::is_failing` takes the watch's `notify::screen_key`, and
+  `client::github::next_link` is no longer public. The app and the command line are unaffected, and
+  the JSON the CLI prints only gains keys.
+
+### Changed
+
+- **A pipeline that could not be read whole is never shown as passed or deployed.** When the jobs
+  of a child pipeline cannot be read, or a pipeline that changed cannot be read again, its row is
+  `unknown` with the error on the watch, and `check` exits 4. `wait` waits for an error that can
+  pass, and ends with 4 when no retry can help. A failure that was read, and a job that is
+  running, still show. Before, such a row could be green, and `deployed` could be
+  announced. A trigger job whose child your token can never read (a project it has no access to)
+  now keeps its pipeline at `unknown`: give the token access, or leave the trigger job out with
+  `dive.exclude`. In the JSON such a row has `"incomplete": true`, and a verdict script is not
+  asked about it.
+- **A list that is longer than bridgewatch reads is an error of the watch**, never a verdict from
+  a part of it: more than 100 pages of 100 jobs or bridges on GitLab, more than 10 pages of 100
+  jobs in a GitHub run (which used to be a line in the log), or a GitLab page that does not name
+  the page after it as the next one. An answer is read up to 16 MiB, and one
+  list up to 10,000 entries and 32 MiB over all its pages. A job's log is not affected.
+- **A watch whose pipelines cannot be listed is `unknown`, also when it was green before.** A
+  newer pipeline may be on the list, and it may have failed. The rows stay, and a failure or a
+  running pipeline that was seen still shows; everything else reads `unknown` until the list is
+  read again. With several watches, one that is green no longer hides one that cannot be read.
+- **"Fixed again" is about the pipeline that failed.** Only that pipeline, or a newer one that was
+  read and passed, ends a failure. Before, an older green one did when the failed one was deleted,
+  dropped off the list or could not be read, and so did a green one of another branch after the
+  watch was pointed there. Version 2.4.0 and older remembered that a watch was failing and not
+  which pipeline had failed. Such a record is dropped after the upgrade: a pipeline that still
+  fails then is remembered anew, and "fixed again" can be missed once for one that is fixed by
+  then.
+- **A next page that cannot be made out is an error**, not the end of the list, and on GitHub it is
+  found in every `Link` header of an answer. `wait` ends with 4 when an answer is longer than
+  bridgewatch reads. Before, it asked again without end.
+- **A status bridgewatch does not know is never shown as passed or deployed.** A job, a trigger
+  job or a pipeline in such a status (GitHub's `neutral`, for one) makes the row `unknown`, unless
+  something else in it failed or runs, and `wait` ends with 4. The watch, `check` and `wait` say
+  which job it is and the word GitLab or GitHub sent. Give the job `"ignore"` under
+  `[watches.jobs]` to leave it out, and the same word on its own pipeline with it. In the JSON the
+  row has `unknown_statuses`.
+- **You see red earlier: a job that failed in a child pipeline counts at once**, also while
+  something else there still runs. Before, that row was `running` until nothing was left to run, or
+  `deployed` beside a deploy. Now it is `failed`, or `deployed_with_failure`, and the notification
+  comes then, once. The row is still live: it keeps being checked, and `wait` waits for its end.
+  Only a row whose deploy marker is still on its way stays `running` until that one ends. A failed
+  job that is run again does not count while the new attempt runs or after it passed, and
+  when it passed you are told "fixed again", also when its pipeline had not ended in between or
+  its deploy was still on its way.
+- **A row is green when only jobs that you ignore or tolerate have failed.** A trigger job that
+  waits for its child pipeline fails with it, and so does a GitHub run with its job. That kept the
+  row `failed` even when `"ignore"` or `"warning"` took out every job that had failed there. Now it
+  is green and nothing is announced. All that failed has to be taken out, at every level that is
+  read, and nothing may be in a status that is not known. With `dive.depth = 1` the child's own
+  trigger jobs are asked for in this case, which is one more request for that child, once.
+- **A pipeline that says that it failed is never shown as passed or deployed without a reason.**
+  That goes for the pipeline of a row and for a child pipeline, whatever its trigger job says. Only
+  a failed job or trigger job on its own list that you leave out with `"ignore"` or `"warning"` is a
+  reason. A job with `allow_failure` is none, because it never fails its pipeline. Without one the
+  row is `failed` and says `pipeline failed`, or names the trigger job of the child. Before, such a
+  row could be green when every job on the list had passed.
+- **A child pipeline is heard whatever its trigger job says.** One that was canceled, or that waits
+  for a person, under a trigger job that is green makes the row `canceled` or `parked_gate`. One
+  that still runs keeps the row `running` also when its trigger job was canceled, or failed and may.
+  A pipeline that waits for a person is `parked_gate` also when every job on its list has passed.
+  Before, such rows could be green. Beside a deploy this changes one thing: a child that has not
+  been read yet keeps the row `running` for as long as it or its trigger job runs, because there may
+  be another deploy in it. Before, some of these rows were `deployed` already.
+- **`wait` ends when there is nothing left to wait for.** With exit 4 when the pipeline it saw is
+  deleted and no other one appears for as long as `--no-pipeline-grace`, and when a pipeline has
+  ended and its jobs can no longer be read. Before, it could go on without end.
+- **A job that is left `created` does not run.** GitLab leaves a job like that when it needs a
+  manual job that nobody started. In a pipeline that has ended, or that waits for a person, it kept
+  the row `running` and `wait` went on without end. Now the row is what the rest of the pipeline
+  says. When that job is the deploy, the row is `parked_gate` if a manual job or trigger job is in the
+  same pipeline and `canceled` if not, and `wait` ends with 3 for both. A child pipeline that waits
+  for a person does so under a trigger job with `strategy: depend` too, which runs for as long as
+  the child stands.
+- **The child pipeline of a trigger job you `"ignore"` is not read any more.** Nothing in it counted
+  before either. One that your token cannot read no longer puts an error on the watch.
+- **A pipeline that still runs is `running`** when every job on its list has finished, as a GitHub
+  run can be before its next job is listed. Before, it could be green for that moment, and `wait`
+  could end with 0.
+- **On GitHub, a push that starts more workflow runs than one page of the list holds is read to
+  its end**, up to five pages, before `group = "commit"` shows it. Before, it was shown without
+  the runs that were missing. That costs a request per further page, and only for such a push.
+- **A verdict script can be up to 256 KiB long.** A longer one, which was accepted before, is now
+  an error in the configuration, and the watches do not start until it is shorter.
+- The tools that package and publish the VS Code extension use minimatch 11.0.25.
+- For anyone building on `bridgewatch-core`: `NotifyLedger::is_failing` takes the watch's
+  `notify::screen_key` instead of its id, `verdict::bridge::verdict` takes the child's own bridges
+  too, `DetailSource` gains `Partial` and `Stale`, and `PipelineView` gains `incomplete` and
+  `unknown_statuses`.
+
 ### Fixed
 
-- A child pipeline that failed before it had a job, under a trigger job that is green, is
-  **failed**. It read as passed (#237).
-- A primary watch that cannot be read no longer leaves another watch's green to speak for
-  both. The state is **unknown** at once when the watch was never read (`check` exits 4),
-  and after the second failed request in a row in a running app, `watch` or VS Code. Its
-  last rows stay, the error shows from the first failure, and a failure already seen stays a
-  failure (#237).
+- A child pipeline or a GitHub run that is run again and ends with the same status before the next
+  poll is read again. Before, the jobs of the attempt before could stay, with `group = "commit"` and
+  under a trigger job with `strategy: depend`, until something else changed.
+- On macOS and Linux, a new `config.toml`, and the files bridgewatch keeps about notifications and
+  past deploys, can be read only by you (mode 0600). A file that exists keeps its mode. On Windows
+  a new file has the permissions of its folder, as before.
+- Two saves of the same file at the same moment no longer remove each other's temporary file, which
+  made one of them fail.
+- The command line prints the names of jobs, triggers and branches on one line and without control
+  characters, so a name cannot colour, move, hide or imitate the rest of the output. The title of a
+  notification is one line too. `--json` gives the names as they are.
+- An error text from GitLab, GitHub or a proxy in between that repeats the token it was sent is
+  shown and logged without it.
 - `watch --json` prints a line for every job and step that starts, finishes or is retried,
   so the VS Code view shows them at once. It waited for the pipeline's own state to change (#237).
 - **VS Code** retries, plays, cancels and reads logs as the watch's own account when two

@@ -32,6 +32,7 @@
 //! # let _ = script;
 //! ```
 
+use std::io::Read as _;
 use std::path::Path;
 
 use super::PipelineView;
@@ -46,6 +47,9 @@ pub const MAX_OPERATIONS: u64 = 250_000;
 /// The maximum call depth a verdict script may reach.
 pub const MAX_CALL_LEVELS: usize = 16;
 
+/// The longest verdict script that is compiled, in bytes.
+pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
+
 /// Why a verdict script did not produce a state.
 #[derive(Debug, thiserror::Error)]
 pub enum ScriptError {
@@ -58,6 +62,9 @@ pub enum ScriptError {
         #[source]
         source: std::io::Error,
     },
+    /// The script is longer than [`MAX_SOURCE_BYTES`].
+    #[error("verdict script is longer than {} KiB", MAX_SOURCE_BYTES / 1024)]
+    TooLong,
     /// The script does not compile.
     #[error("verdict script does not compile: {0}")]
     Compile(String),
@@ -84,6 +91,9 @@ pub struct VerdictScript {
 impl VerdictScript {
     /// Compile a script from source.
     pub fn from_source(source: &str) -> Result<Self, ScriptError> {
+        if source.len() > MAX_SOURCE_BYTES {
+            return Err(ScriptError::TooLong);
+        }
         let engine = sandboxed_engine();
         let ast = engine
             .compile(source)
@@ -94,10 +104,25 @@ impl VerdictScript {
     /// Compile a script from a file. A leading `~` is expanded.
     pub fn from_path(path: &Path) -> Result<Self, ScriptError> {
         let path = crate::config::expand_tilde(path);
-        let source = std::fs::read_to_string(&path).map_err(|source| ScriptError::Io {
+        let unreadable = |source| ScriptError::Io {
             path: path.display().to_string(),
             source,
-        })?;
+        };
+        // One byte more than fits, so a file that is too long is known without
+        // reading the rest of it. Its length first: that byte can be in the
+        // middle of a character, which would read as a file that is not UTF-8.
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| {
+                file.take(MAX_SOURCE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(unreadable)?;
+        if bytes.len() > MAX_SOURCE_BYTES {
+            return Err(ScriptError::TooLong);
+        }
+        let source = String::from_utf8(bytes)
+            .map_err(|e| unreadable(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
         Self::from_source(&source)
     }
 

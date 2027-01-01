@@ -23,13 +23,16 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::http::{Conn, HttpResponse, RequestRing, Transport};
+use super::http::{Conn, HttpResponse, ListSize, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::gitlab as wire;
 use super::{CiClient, ClientError};
 use crate::config::{Account, ProjectRef, Provider};
 use crate::model::{Bridge, Job, Pipeline, Project, TokenInfo, User};
 use crate::token::Secret;
+
+/// How many pages of 100 a pipeline's jobs or bridges may have.
+const MAX_PAGES: u32 = 100;
 
 /// How to list pipelines.
 ///
@@ -220,9 +223,11 @@ impl GitLabClient {
             project.url_segment(),
             query.to_query()
         );
-        self.get_json::<Vec<wire::Pipeline>>(&path)
+        // The newest page is all that is asked for, so nothing reads what comes
+        // after it.
+        self.get_page::<wire::Pipeline>(&path, &mut ListSize::of(&path))
             .await
-            .map(normalise)
+            .map(|(rows, _)| normalise(rows))
     }
 
     /// `GET /projects/{project}/pipelines/{id}`.
@@ -552,6 +557,11 @@ impl GitLabClient {
     /// Follow `x-next-page` from `prefix` (which ends in `?` or `&`) for at
     /// most `max_pages` pages. The flag is true when a next page existed and
     /// was not fetched.
+    ///
+    /// ⛔ The list ends where GitLab names no next page, and only there. A
+    /// next page that is not the one after this one (this page again, an
+    /// earlier one, one further on, or no number at all) is an error: taking
+    /// it for the end used to hand back the first pages as the whole list.
     async fn get_paginated_capped<T: DeserializeOwned>(
         &self,
         prefix: &str,
@@ -559,53 +569,66 @@ impl GitLabClient {
     ) -> Result<(Vec<T>, bool), ClientError> {
         let mut out: Vec<T> = Vec::new();
         let mut page = 1u32;
-        let mut fetched = 0u32;
+        let mut size = ListSize::of(prefix);
         loop {
             let path = format!("{prefix}per_page=100&page={page}");
-            let (items, next) = self.get_json_paged::<Vec<T>>(&path).await?;
+            let (items, next) = self.get_page::<T>(&path, &mut size).await?;
             out.extend(items);
-            fetched += 1;
-            match next {
-                Some(n) if n > page && fetched >= max_pages => return Ok((out, true)),
-                Some(n) if n > page => page = n,
-                _ => return Ok((out, false)),
+            let next = match next.as_deref().map(str::trim) {
+                None | Some("") => return Ok((out, false)),
+                Some(next) => next,
+            };
+            if next.parse() != Ok(page + 1) {
+                return Err(ClientError::Incomplete {
+                    message: format!(
+                        "{path} names {next:?} as its next page, so the list cannot be read to \
+                         its end"
+                    ),
+                });
             }
+            if page >= max_pages {
+                return Ok((out, true));
+            }
+            page += 1;
         }
     }
 
+    /// Every page of `base`. A list that has not ended after [`MAX_PAGES`] is
+    /// an error: a pipeline judged by some of its jobs could read as passed.
     async fn get_paginated<T: DeserializeOwned>(&self, base: &str) -> Result<Vec<T>, ClientError> {
-        let mut out: Vec<T> = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let path = format!("{base}?per_page=100&page={page}");
-            let (items, next) = self.get_json_paged::<Vec<T>>(&path).await?;
-            out.extend(items);
-            match next {
-                // GitLab returns the next page number; trust it, but never loop
-                // forever if an instance echoes the current page back.
-                Some(n) if n > page => page = n,
-                _ => break,
-            }
+        let (out, more) = self
+            .get_paginated_capped(&format!("{base}?"), MAX_PAGES)
+            .await?;
+        if more {
+            return Err(ClientError::Incomplete {
+                message: format!("{base} has more than {MAX_PAGES} pages of 100"),
+            });
         }
         Ok(out)
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        self.get_json_paged::<T>(path).await.map(|(v, _)| v)
-    }
-
-    /// One `GET`, decoded, with the `x-next-page` number when there is one.
-    async fn get_json_paged<T: DeserializeOwned>(
-        &self,
-        path: &str,
-    ) -> Result<(T, Option<u32>), ClientError> {
-        let (value, response) = self
-            .conn
+        self.conn
             .get_json::<T>(self.conn.request("GET", path), |r| {
                 status_error(r.status, path, r.retry_after)
             })
+            .await
+            .map(|(value, _)| value)
+    }
+
+    /// One page of a list, which `size` counts, with `x-next-page` as it came.
+    async fn get_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        size: &mut ListSize,
+    ) -> Result<(Vec<T>, Option<String>), ClientError> {
+        let (items, response) = self
+            .conn
+            .get_page(self.conn.request("GET", path), None, size, |r| {
+                status_error(r.status, path, r.retry_after)
+            })
             .await?;
-        Ok((value, response.next_page.and_then(|p| p.parse().ok())))
+        Ok((items, response.next_page))
     }
 }
 

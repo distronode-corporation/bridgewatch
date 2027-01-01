@@ -33,6 +33,9 @@ struct Case {
     /// Edits applied to the example configuration before this case runs.
     #[serde(default)]
     overrides: Vec<Edit>,
+    /// What the snapshot says went wrong, or is not known.
+    #[serde(default)]
+    errors: Vec<String>,
     /// The tray icon state the whole snapshot should produce.
     icon_state: String,
     /// Per-watch expectations, keyed by watch id. A watch not named here is not
@@ -103,12 +106,7 @@ async fn every_fixture_matches_its_expectation() {
             let label = format!("{name}[{}]", case.name);
             let snapshot = snapshot_for(&dir, &case.overrides).await;
 
-            assert!(
-                snapshot.errors.is_empty(),
-                "{label}: unexpected errors {:?} ({})",
-                snapshot.errors,
-                expected.note
-            );
+            assert_eq!(snapshot.errors, case.errors, "{label} ({})", expected.note);
             assert_eq!(
                 snapshot.icon_state.as_str(),
                 case.icon_state,
@@ -638,6 +636,7 @@ fn a_tolerated_trigger_job_is_a_warning_not_a_failure() {
             sha: None,
             ref_name: None,
             status: Status::Failed,
+            updated_at: None,
             web_url: None,
         }),
     };
@@ -647,7 +646,7 @@ fn a_tolerated_trigger_job_is_a_warning_not_a_failure() {
         JobClass::BlockingFailure
     );
     assert_eq!(
-        bridge::verdict(&trigger, Some(&child), &[], &rules).word(),
+        bridge::verdict(&trigger, Some(&child), &[], &[], &rules).word(),
         "failed"
     );
 
@@ -656,7 +655,7 @@ fn a_tolerated_trigger_job_is_a_warning_not_a_failure() {
         bridge::own_class(&trigger, &rules),
         JobClass::WarningFailure
     );
-    let tolerated = bridge::verdict(&trigger, Some(&child), &[], &rules);
+    let tolerated = bridge::verdict(&trigger, Some(&child), &[], &[], &rules);
     assert_eq!(tolerated.word(), "passed_with_warnings");
     assert_eq!(
         tolerated.jobs(),
@@ -667,7 +666,7 @@ fn a_tolerated_trigger_job_is_a_warning_not_a_failure() {
     // A tolerated trigger job whose child was never created has no job to name,
     // so it names itself.
     trigger.downstream_pipeline = None;
-    let dead = bridge::verdict(&trigger, None, &[], &rules);
+    let dead = bridge::verdict(&trigger, None, &[], &[], &rules);
     assert_eq!(dead.word(), "passed_with_warnings");
     assert_eq!(dead.jobs(), ["trigger:android"]);
 }
@@ -847,11 +846,15 @@ fn a_marker_in_two_children_resolves_to_the_one_that_ran_first() {
         JobScope {
             pipeline_id: 2,
             pipeline_live: false,
+            starts_jobs: false,
+            gated: false,
             jobs: &eu,
         },
         JobScope {
             pipeline_id: 3,
             pipeline_live: false,
+            starts_jobs: false,
+            gated: false,
             jobs: &apac,
         },
     ];
@@ -954,6 +957,8 @@ fn a_failure_that_never_started_is_in_the_marker_s_scope_not_after_it() {
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: false,
+        starts_jobs: false,
+        gated: false,
         jobs: &jobs,
     }];
 
@@ -1041,6 +1046,8 @@ fn a_passed_marker_does_not_read_live_while_another_configured_marker_is_still_q
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: true,
+        starts_jobs: true,
+        gated: false,
         jobs: &jobs,
     }];
 
@@ -1076,11 +1083,15 @@ fn a_marker_left_created_in_a_settled_pipeline_does_not_hold_back_a_passed_one()
             JobScope {
                 pipeline_id: 2,
                 pipeline_live: false,
+                starts_jobs: false,
+                gated: false,
                 jobs: &marketing,
             },
             JobScope {
                 pipeline_id: 3,
                 pipeline_live: origins_live,
+                starts_jobs: origins_live,
+                gated: false,
                 jobs: &origins,
             },
         ]
@@ -1122,6 +1133,8 @@ fn a_passed_marker_does_not_read_live_beside_an_unreadable_marker_in_a_live_pipe
     let live = [JobScope {
         pipeline_id: 2,
         pipeline_live: true,
+        starts_jobs: true,
+        gated: false,
         jobs: &jobs,
     }];
     assert_eq!(
@@ -1133,6 +1146,8 @@ fn a_passed_marker_does_not_read_live_beside_an_unreadable_marker_in_a_live_pipe
     let settled = [JobScope {
         pipeline_id: 2,
         pipeline_live: false,
+        starts_jobs: false,
+        gated: false,
         jobs: &jobs,
     }];
     assert_eq!(
@@ -1159,6 +1174,8 @@ fn a_passed_marker_does_not_read_live_while_a_bridge_that_could_carry_one_is_unr
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: false,
+        starts_jobs: false,
+        gated: false,
         jobs: &jobs,
     }];
 
@@ -1201,6 +1218,8 @@ fn once_every_marker_is_settled_config_order_still_picks_the_reported_one() {
     let scopes = [JobScope {
         pipeline_id: 2,
         pipeline_live: true,
+        starts_jobs: true,
+        gated: false,
         jobs: &jobs,
     }];
     let outcome = deploy::outcome(&scopes, &rules, false, None);
@@ -1287,6 +1306,586 @@ fn view_with(detail: serde_json::Value, extra: &str) -> bridgewatch_core::verdic
     let rules = bridgewatch_core::config::WatchRules::compile(watch).expect("compiles");
     let detail = detail_from(detail);
     evaluate_pipeline(&detail, DetailSource::Fetched, watch, &rules, None).0
+}
+
+/// ⛔ Every job on the list has finished and the pipeline has not. On GitHub the
+/// next job may not be listed yet: that is `running` and never green, and what
+/// has deployed or failed by then stands, on a row that is still live. Unless a
+/// person is waited for, or a job that `ignore` takes out of the verdict.
+#[test]
+fn a_pipeline_that_goes_on_after_every_job_on_its_list_is_running() {
+    let ignore = r#"jobs = { "slow" = "ignore" }"#;
+    for (jobs, bridges, extra, state, live) in [
+        (vec![("build", "success")], vec![], "", "running", true),
+        (vec![("deploy", "success")], vec![], "", "deployed", true),
+        (vec![("build", "failed")], vec![], "", "failed", true),
+        (
+            vec![("build", "success"), ("approve", "manual")],
+            vec![],
+            "",
+            "parked_gate",
+            false,
+        ),
+        (
+            vec![("build", "success"), ("slow", "running")],
+            vec![],
+            ignore,
+            "succeeded_no_deploy",
+            false,
+        ),
+        (
+            vec![("build", "success"), ("slow", "failed")],
+            vec![],
+            ignore,
+            "running",
+            true,
+        ),
+        (
+            vec![("build", "success")],
+            vec![bridge_json(100, "slow", "running", Some((2, "running")))],
+            ignore,
+            "succeeded_no_deploy",
+            false,
+        ),
+    ] {
+        let jobs: Vec<_> = jobs
+            .iter()
+            .zip(10..)
+            .map(|((name, status), id)| job_json(id, name, status, None))
+            .collect();
+        let detail = |status: &str| {
+            serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": status, "sha": "abc" },
+                "jobs": jobs, "bridges": bridges, "child_jobs": {}
+            })
+        };
+        let view = view_with(detail("running"), extra);
+        assert_eq!((view.state.as_str(), view.live), (state, live), "{jobs:?}");
+        let settled = view_with(detail("success"), extra);
+        assert_ne!(settled.state.as_str(), "running", "{jobs:?}");
+    }
+}
+
+/// ⛔ A status this build does not know may be one that says that something
+/// failed. Wherever it is, nothing around it is green; a failure still is one,
+/// and `ignore` takes it out as it does any other.
+#[test]
+fn a_status_this_build_does_not_know_is_never_green() {
+    let green = || job_json(10, "build", "success", None);
+    let deploy = || job_json(11, "deploy", "success", None);
+    let odd = || job_json(12, "odd", "brand_new", None);
+    let trigger = |status: &str| bridge_json(100, "odd", "success", Some((2, status)));
+    let ignore = r#"jobs = { "odd" = "ignore" }"#;
+    let none = || serde_json::json!({});
+    for (own, jobs, bridges, children, extra, state) in [
+        (
+            "success",
+            vec![green(), odd()],
+            vec![],
+            none(),
+            "",
+            "unknown",
+        ),
+        (
+            "success",
+            vec![deploy(), odd()],
+            vec![],
+            none(),
+            "",
+            "unknown",
+        ),
+        ("brand_new", vec![green()], vec![], none(), "", "unknown"),
+        (
+            "success",
+            vec![green()],
+            vec![trigger("brand_new")],
+            none(),
+            "",
+            "unknown",
+        ),
+        (
+            "success",
+            vec![green()],
+            vec![trigger("success")],
+            serde_json::json!({ "2": [odd()] }),
+            "",
+            "unknown",
+        ),
+        // The child still runs, and that says nothing about its trigger job.
+        (
+            "success",
+            vec![deploy()],
+            vec![bridge_json(100, "odd", "brand_new", Some((2, "running")))],
+            serde_json::json!({ "2": [green()] }),
+            "",
+            "unknown",
+        ),
+        (
+            "success",
+            vec![job_json(13, "lint", "failed", None), odd()],
+            vec![],
+            none(),
+            "",
+            "failed",
+        ),
+        (
+            "brand_new",
+            vec![green(), odd()],
+            vec![],
+            none(),
+            ignore,
+            "succeeded_no_deploy",
+        ),
+        (
+            "brand_new",
+            vec![green()],
+            vec![bridge_json(100, "odd", "brand_new", Some((2, "brand_new")))],
+            none(),
+            ignore,
+            "succeeded_no_deploy",
+        ),
+    ] {
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": own, "sha": "abc" },
+            "jobs": jobs, "bridges": bridges, "child_jobs": children
+        });
+        let view = view_with(detail.clone(), extra);
+        assert_eq!(view.state.as_str(), state, "{detail}");
+        assert_eq!(view.incomplete, extra.is_empty(), "{detail}");
+    }
+}
+
+/// ⛔ What `ignore` takes out explains the same word on the pipeline it is in, and
+/// nothing else: never another word, never another pipeline's, and never a
+/// failure or work still to come. Every place that asks for it is here, for the
+/// two shapes a row has, with the answers written out.
+#[test]
+fn what_ignore_takes_out_explains_its_own_pipelines_word_and_nothing_else() {
+    const GREEN: &str = "succeeded_no_deploy";
+    const ODD: &str = r#"jobs = { "odd" = "ignore" }"#;
+    const ODD_AND_CI: &str = r#"jobs = { "odd" = "ignore", "ci" = "ignore" }"#;
+    const ODD_AND_LINT: &str = r#"jobs = { "odd" = "ignore", "lint" = "ignore" }"#;
+    let ci = "ci (neutral)";
+    let own = "the pipeline (neutral)";
+
+    // GitLab: a pipeline with a job that passed, and the trigger job "ci" over a
+    // child with another. "odd" is the ignored job: where it is, and its status.
+    #[rustfmt::skip] // one row, one line
+    let gitlab = [
+        // The pipeline's own word.
+        ("neutral", "success", "success", None, ODD, "unknown", false, vec![own]),
+        ("neutral", "success", "success", Some(("here", "neutral")), ODD, GREEN, false, vec![]),
+        ("neutral", "success", "success", Some(("here", "neutral")), "", "unknown", false, vec!["odd (neutral)", own]),
+        ("neutral", "success", "success", Some(("here", "rejected")), ODD, "unknown", false, vec![own]),
+        ("neutral", "success", "success", Some(("child", "neutral")), ODD, "unknown", false, vec![own]),
+        ("neutral", "success", "neutral", Some(("child", "neutral")), ODD, "unknown", false, vec![own]),
+        ("neutral", "neutral", "success", Some(("child", "neutral")), ODD, "unknown", false, vec![ci, own]),
+        ("neutral", "neutral", "neutral", Some(("child", "rejected")), ODD, "unknown", false, vec![ci, own]),
+        // It came up through the trigger job, which has it from the child.
+        ("neutral", "neutral", "neutral", Some(("child", "neutral")), ODD, GREEN, false, vec![]),
+        // The child's, and the trigger job's.
+        ("success", "success", "neutral", None, ODD, "unknown", false, vec![ci]),
+        ("success", "success", "neutral", Some(("child", "neutral")), ODD, GREEN, false, vec![]),
+        ("success", "success", "neutral", Some(("here", "neutral")), ODD, "unknown", false, vec![ci]),
+        ("success", "success", "rejected", Some(("child", "neutral")), ODD, "unknown", false, vec!["ci (rejected)"]),
+        ("success", "neutral", "neutral", Some(("child", "neutral")), ODD, GREEN, false, vec![]),
+        ("success", "neutral", "success", Some(("child", "neutral")), ODD, "unknown", false, vec![ci]),
+        ("success", "neutral", "rejected", Some(("child", "neutral")), ODD, "unknown", false, vec![ci]),
+        ("success", "neutral", "rejected", Some(("child", "rejected")), ODD, "unknown", false, vec![ci]),
+        // A child that failed or still runs says so, whatever explains what.
+        ("success", "neutral", "failed", Some(("child", "neutral")), ODD, "failed", false, vec![ci]),
+        ("success", "neutral", "running", Some(("child", "neutral")), ODD, "running", true, vec![ci]),
+        ("success", "success", "failed", Some(("child", "neutral")), ODD, "failed", false, vec![]),
+        ("success", "success", "failed", Some(("child", "failed")), ODD, GREEN, false, vec![]),
+        ("success", "success", "running", Some(("child", "neutral")), ODD, "running", true, vec![]),
+        ("success", "success", "running", Some(("child", "running")), ODD, "running", true, vec![]),
+        ("success", "running", "success", Some(("child", "neutral")), ODD, "running", true, vec![]),
+        ("failed", "failed", "failed", Some(("child", "neutral")), ODD, "failed", false, vec![]),
+        // Work still to come on the pipeline itself.
+        ("running", "success", "success", None, ODD, "running", true, vec![]),
+        ("running", "success", "success", Some(("here", "running")), ODD, GREEN, false, vec![]),
+        ("running", "success", "success", Some(("here", "neutral")), ODD, "running", true, vec![]),
+        ("running", "success", "success", Some(("child", "running")), ODD, "running", true, vec![]),
+        // The trigger job is ignored too: it counts with its own status alone.
+        ("neutral", "neutral", "neutral", None, ODD_AND_CI, GREEN, false, vec![]),
+        ("neutral", "success", "neutral", Some(("child", "neutral")), ODD_AND_CI, "unknown", false, vec![own]),
+        ("running", "running", "running", None, ODD_AND_CI, GREEN, false, vec![]),
+        ("running", "success", "running", Some(("child", "running")), ODD_AND_CI, "running", true, vec![]),
+        ("success", "success", "failed", None, ODD_AND_CI, GREEN, false, vec![]),
+    ];
+    for (own, trigger, child, odd, extra, state, live, names) in gitlab {
+        let mut here = vec![job_json(10, "build", "success", None)];
+        let mut below = vec![job_json(20, "test", "success", None)];
+        match odd {
+            Some(("here", status)) => here.push(job_json(11, "odd", status, None)),
+            Some((_, status)) => below.push(job_json(21, "odd", status, None)),
+            None => {}
+        }
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": own, "sha": "abc" },
+            "jobs": here,
+            "bridges": [bridge_json(100, "ci", trigger, Some((2, child)))],
+            "child_jobs": { "2": below }, "child_bridges": { "2": [] }
+        });
+        let view = view_with(detail, extra);
+        let row = format!("GitLab: {own}, {trigger}, {child}, {odd:?}, {extra}");
+        assert_eq!((view.state.as_str(), view.live), (state, live), "{row}");
+        assert_eq!(view.unknown_statuses, names, "{row}");
+        assert_eq!(view.incomplete, !names.is_empty(), "{row}");
+    }
+
+    // GitHub: a commit, without a job of its own, whose status is that of one of
+    // its runs, "ci" and "lint". A run is the trigger job and the child in one.
+    // Each has a job that passed, and "odd" where its status is given.
+    #[rustfmt::skip] // one row, one line
+    let github = [
+        ("neutral", ("neutral", Some("neutral")), ("success", None), "", "unknown", false, vec!["odd (neutral)", ci, own]),
+        ("neutral", ("neutral", Some("neutral")), ("success", None), ODD, GREEN, false, vec![]),
+        ("neutral", ("neutral", None), ("success", None), ODD, "unknown", false, vec![ci, own]),
+        ("neutral", ("neutral", Some("rejected")), ("success", None), ODD, "unknown", false, vec![ci, own]),
+        ("neutral", ("success", Some("neutral")), ("neutral", None), ODD, "unknown", false, vec!["lint (neutral)", own]),
+        ("neutral", ("neutral", Some("neutral")), ("neutral", None), ODD, "unknown", false, vec!["lint (neutral)"]),
+        ("neutral", ("neutral", Some("neutral")), ("rejected", None), ODD, "unknown", false, vec!["lint (rejected)"]),
+        ("neutral", ("success", None), ("neutral", None), ODD_AND_LINT, GREEN, false, vec![]),
+        ("failed", ("neutral", Some("neutral")), ("failed", None), ODD, "failed", false, vec![]),
+        ("running", ("neutral", Some("neutral")), ("running", None), ODD, "running", true, vec![]),
+        ("running", ("running", Some("running")), ("success", None), ODD, "running", true, vec![]),
+        ("running", ("success", None), ("running", None), ODD_AND_LINT, GREEN, false, vec![]),
+    ];
+    for (own, ci, lint, extra, state, live, names) in github {
+        let jobs = |id: u64, odd: Option<&str>| {
+            let mut jobs = vec![job_json(id, "test", "success", None)];
+            jobs.extend(odd.map(|status| job_json(id + 1, "odd", status, None)));
+            jobs
+        };
+        let detail = serde_json::json!({
+            "pipeline": { "id": 3, "ref": "main", "status": own, "sha": "abc" },
+            "jobs": [],
+            "bridges": [
+                bridge_json(2, "ci", ci.0, Some((2, ci.0))),
+                bridge_json(3, "lint", lint.0, Some((3, lint.0))),
+            ],
+            "child_jobs": { "2": jobs(20, ci.1), "3": jobs(30, lint.1) }
+        });
+        let view = view_with(detail, extra);
+        let row = format!("GitHub: {own}, {ci:?}, {lint:?}, {extra}");
+        assert_eq!((view.state.as_str(), view.live), (state, live), "{row}");
+        assert_eq!(view.unknown_statuses, names, "{row}");
+        assert_eq!(view.incomplete, !names.is_empty(), "{row}");
+    }
+}
+
+/// The same one level further down, which `dive.depth` above 1 reads: the child's
+/// own trigger jobs are on its lists as its jobs are.
+#[test]
+fn what_is_ignored_in_a_child_may_be_one_of_its_own_trigger_jobs() {
+    let ignore = r#"jobs = { "slow" = "ignore" }"#;
+    for (child, nested, extra, state) in [
+        ("neutral", "neutral", ignore, "succeeded_no_deploy"),
+        ("neutral", "success", ignore, "unknown"),
+        ("neutral", "neutral", "", "unknown"),
+        ("failed", "failed", ignore, "succeeded_no_deploy"),
+        ("failed", "success", ignore, "failed"),
+        ("failed", "failed", "", "failed"),
+    ] {
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+            "jobs": [],
+            "bridges": [bridge_json(100, "ci", "success", Some((2, child)))],
+            "child_jobs": { "2": [job_json(20, "test", "success", None)] },
+            "child_bridges": { "2": [bridge_json(200, "slow", nested, Some((3, nested)))] }
+        });
+        let view = view_with(detail, extra);
+        assert_eq!(view.state.as_str(), state, "{child}, {nested}, {extra}");
+    }
+}
+
+/// A child that was not walked into has no list that explains anything. What it
+/// says itself still counts before a trigger job in a status that is not known.
+#[test]
+fn a_child_that_was_not_read_is_asked_before_an_unknown_trigger_job() {
+    let ci = vec!["ci (neutral)"];
+    for (trigger, child, state, live, names) in [
+        ("neutral", "failed", "failed", false, &ci),
+        ("neutral", "running", "running", true, &ci),
+        ("neutral", "success", "unknown", false, &ci),
+        ("neutral", "neutral", "unknown", false, &ci),
+        ("success", "neutral", "unknown", false, &ci),
+        ("success", "failed", "failed", false, &vec![]),
+        ("canceled", "failed", "failed", false, &vec![]),
+    ] {
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+            "jobs": [],
+            "bridges": [bridge_json(100, "ci", trigger, Some((2, child)))],
+            "child_jobs": {}
+        });
+        let view = view_with(detail, r#"jobs = { "odd" = "ignore" }"#);
+        let row = format!("{trigger}, {child}");
+        assert_eq!((view.state.as_str(), view.live), (state, live), "{row}");
+        assert_eq!(&view.unknown_statuses, names, "{row}");
+    }
+}
+
+/// What failed on a pipeline's own lists for the test below: the job "lint"
+/// or the trigger job "slow", whose child is not read, each with its own
+/// `allow_failure`. Something that passed is always there.
+fn lists_with(failed: &[(&str, bool)]) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let mut jobs = vec![job_json(10, "build", "success", None)];
+    let mut bridges = Vec::new();
+    for (name, tolerated) in failed {
+        let (list, mut entry) = match *name {
+            "slow" => (
+                &mut bridges,
+                bridge_json(200, "slow", "failed", Some((9, "failed"))),
+            ),
+            name => (&mut jobs, job_json(11, name, "failed", None)),
+        };
+        entry["allow_failure"] = (*tolerated).into();
+        list.push(entry);
+    }
+    (jobs, bridges)
+}
+
+/// The state and the failures of a row that is red when it names one.
+fn assert_failures(view: &bridgewatch_core::verdict::PipelineView, names: &[&str], row: &str) {
+    let green = names.is_empty();
+    let state = if green {
+        "succeeded_no_deploy"
+    } else {
+        "failed"
+    };
+    assert_eq!(view.failures, names, "{row}");
+    assert_eq!(view.state.as_str(), state, "{row}");
+    assert!(!view.live && !view.incomplete, "{row}");
+}
+
+/// ⛔ A pipeline that says that it failed is green only when a failed job or
+/// trigger job on its own lists is why, and `ignore` or `warning` takes that out.
+/// One with its own `allow_failure` is never why, and one that is not on a list
+/// that was read explains nothing. The same for the pipeline of the row and for a
+/// child under a trigger job that does not wait for it, with what each row names
+/// written out: nothing where it is green. A child whose jobs are all taken out and
+/// whose trigger jobs were not read is not known.
+#[test]
+fn a_pipeline_that_says_it_failed_is_green_only_with_a_reason_that_is_taken_out() {
+    const IGNORE_LINT: &str = r#"jobs = { "lint" = "ignore" }"#;
+    const WARN_LINT: &str = r#"jobs = { "lint" = "warning" }"#;
+    const BLOCK_LINT: &str = r#"jobs = { "lint" = "blocking" }"#;
+    const IGNORE_SLOW: &str = r#"jobs = { "slow" = "ignore" }"#;
+    const WARN_SLOW: &str = r#"jobs = { "slow" = "warning" }"#;
+    type Failed = &'static [(&'static str, bool)];
+    type Runs = &'static [(&'static str, &'static str)];
+    type Names = &'static [&'static str];
+    let itself: Names = &["pipeline failed"];
+    let (ci, lint, slow): (Names, Names, Names) = (&["ci"], &["lint"], &["slow"]);
+    let green: Names = &[];
+    let unread: Names = &["?"];
+
+    // What failed, the rule, then what fails: the row's own pipeline, and a child
+    // whose trigger jobs are not read and are.
+    #[rustfmt::skip] // one row, one line
+    let rows: [(Failed, &str, Names, Names, Names); 15] = [
+        (&[], "", itself, ci, ci),
+        (&[("lint", false)], "", lint, lint, lint),
+        (&[("lint", false)], IGNORE_LINT, green, unread, green),
+        (&[("lint", false)], WARN_LINT, green, unread, green),
+        (&[("lint", false)], IGNORE_SLOW, lint, lint, lint),
+        (&[("lint", true)], "", itself, ci, ci),
+        (&[("lint", true)], IGNORE_LINT, itself, ci, ci),
+        (&[("lint", true)], WARN_LINT, itself, ci, ci),
+        (&[("lint", true)], BLOCK_LINT, &["lint", "pipeline failed"], lint, lint),
+        (&[("slow", false)], "", slow, ci, slow),
+        (&[("slow", false)], IGNORE_SLOW, green, ci, green),
+        (&[("slow", false)], WARN_SLOW, green, ci, green),
+        (&[("slow", true)], "", itself, ci, ci),
+        (&[("slow", true)], IGNORE_SLOW, itself, ci, ci),
+        (&[("lint", true), ("slow", false)], IGNORE_SLOW, green, ci, green),
+    ];
+    for (failed, extra, own, child, deeper) in rows {
+        let (jobs, bridges) = lists_with(failed);
+        let row = format!("{failed:?}, {extra}");
+        let view = view_with(
+            serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": "failed", "sha": "abc" },
+                "jobs": jobs, "bridges": bridges, "child_jobs": {}
+            }),
+            extra,
+        );
+        assert_failures(&view, own, &format!("its own: {row}"));
+
+        for (what, names) in [("a child", child), ("a child, deeper", deeper)] {
+            let mut detail = serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+                "jobs": [],
+                "bridges": [bridge_json(100, "ci", "success", Some((2, "failed")))],
+                "child_jobs": { "2": jobs }
+            });
+            if what == "a child, deeper" {
+                detail["child_bridges"] = serde_json::json!({ "2": bridges });
+            }
+            let view = view_with(detail, extra);
+            if names == unread {
+                assert_eq!(view.state.as_str(), "unknown", "{what}: {row}");
+                assert!(view.failures.is_empty() && view.incomplete, "{what}: {row}");
+            } else {
+                assert_failures(&view, names, &format!("{what}: {row}"));
+            }
+        }
+    }
+
+    // A commit on GitHub, which has no job of its own and failed because a run
+    // did: its runs with what they say, and the job that failed in the first.
+    const IGNORE_RUN: &str = r#"jobs = { "ci" = "ignore" }"#;
+    #[rustfmt::skip] // one row, one line
+    let commits: [(Runs, Option<&str>, &str, Names); 8] = [
+        (&[], None, "", itself),
+        (&[("ci", "success")], None, "", itself),
+        (&[("ci", "failed"), ("docs", "success")], None, "", ci),
+        (&[("ci", "failed"), ("docs", "success")], Some("lint"), "", lint),
+        (&[("ci", "failed"), ("docs", "success")], Some("lint"), IGNORE_LINT, green),
+        (&[("ci", "failed"), ("docs", "success")], Some("lint"), IGNORE_RUN, green),
+        (&[("ci", "failed"), ("docs", "failed")], Some("lint"), IGNORE_LINT, &["docs"]),
+        (&[("ci", "failed"), ("docs", "failed")], None, IGNORE_RUN, &["docs"]),
+    ];
+    for (runs, job, extra, names) in commits {
+        let (mut held, mut below) = (serde_json::json!({}), serde_json::json!({}));
+        let mut bridges = Vec::new();
+        for (n, (name, status)) in (2_u64..).zip(runs) {
+            bridges.push(bridge_json(n, name, status, Some((n, *status))));
+            let mut jobs = vec![job_json(n * 10, "test", "success", None)];
+            jobs.extend(
+                job.filter(|_| n == 2)
+                    .map(|j| job_json(21, j, "failed", None)),
+            );
+            held[n.to_string()] = jobs.into();
+            // A run has none, and that is known without a request.
+            below[n.to_string()] = serde_json::json!([]);
+        }
+        let view = view_with(
+            serde_json::json!({
+                "pipeline": { "id": 3, "ref": "main", "status": "failed", "sha": "abc" },
+                "jobs": [], "bridges": bridges, "child_jobs": held, "child_bridges": below
+            }),
+            extra,
+        );
+        assert_failures(&view, names, &format!("GitHub: {runs:?}, {job:?}, {extra}"));
+    }
+}
+
+/// ⛔ A deploy that is out does not make such a pipeline green either. On the
+/// row's own pipeline it is `failed`, as any failure there that is not known to
+/// have started after the marker. In the child that deployed it takes the policy
+/// for failures around the deploy. A reason that is taken out leaves it `deployed`.
+#[test]
+fn a_deploy_in_a_pipeline_that_says_it_failed_is_not_a_clean_one() {
+    let deploy = || job_json(20, "deploy", "success", Some("2026-09-17T10:05:00Z"));
+    for (policy, state) in POLICIES {
+        let extra = format!("post_deploy_failure = \"{policy}\"");
+        let view = view_with(
+            serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": "failed", "sha": "abc" },
+                "jobs": [deploy()], "bridges": [], "child_jobs": {}
+            }),
+            &extra,
+        );
+        assert_eq!(view.deploy, "live", "{policy}");
+        assert_eq!(view.state.as_str(), "failed", "{policy}");
+        assert_eq!(view.failures, ["pipeline failed"], "{policy}");
+
+        let view = view_with(
+            serde_json::json!({
+                "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+                "jobs": [],
+                "bridges": [bridge_json(100, "ci", "success", Some((2, "failed")))],
+                "child_jobs": { "2": [deploy()] }
+            }),
+            &extra,
+        );
+        assert_eq!(view.deploy, "live", "{policy}");
+        assert_eq!(view.state.as_str(), state, "{policy}");
+        assert_eq!(view.failures, ["ci"], "{policy}");
+    }
+
+    // The child that deployed: its trigger job, itself, and "lint" on its list,
+    // which failed with or without its own `allow_failure`. Then what is named.
+    const IGNORE: &str = r#"jobs = { "lint" = "ignore" }"#;
+    const WARN: &str = r#"jobs = { "lint" = "warning" }"#;
+    let clean: &[&str] = &[];
+    for (trigger, child, lint, rule, names) in [
+        // Nobody took it out: no reason on the list, or the trigger job alone.
+        ("success", "failed", None, "", &["ci"][..]),
+        ("failed", "failed", None, "", &["ci"]),
+        ("failed", "failed", None, IGNORE, &["ci"]),
+        ("failed", "canceled", None, "", &["ci"]),
+        ("failed", "success", None, "", &["ci"]),
+        ("success", "failed", Some(true), IGNORE, &["ci"]),
+        ("failed", "failed", Some(true), IGNORE, &["ci"]),
+        ("failed", "failed", Some(true), WARN, &["ci"]),
+        ("failed", "failed", Some(false), "", &["lint"]),
+        // Lint is why, and the user has said what that is worth.
+        ("success", "failed", Some(false), IGNORE, clean),
+        ("success", "failed", Some(false), WARN, clean),
+        ("failed", "failed", Some(false), IGNORE, clean),
+        ("failed", "failed", Some(false), WARN, clean),
+    ] {
+        let mut jobs = vec![deploy()];
+        if let Some(tolerated) = lint {
+            let mut lint = job_json(21, "lint", "failed", None);
+            lint["allow_failure"] = tolerated.into();
+            jobs.push(lint);
+        }
+        let ci = bridge_json(2, "ci", trigger, Some((2, child)));
+        let mut shapes = vec![("GitLab", vec![ci.clone()])];
+        // On GitHub the two are one run, beside the other runs of the push.
+        if trigger == child && lint != Some(true) {
+            let docs = bridge_json(3, "docs", "success", Some((3, "success")));
+            shapes.push(("GitHub", vec![ci, docs]));
+        }
+        for (shape, bridges) in shapes {
+            let view = view_with(
+                serde_json::json!({
+                    "pipeline": { "id": 1, "ref": "main", "status": trigger, "sha": "abc" },
+                    "jobs": [], "bridges": bridges,
+                    "child_jobs": { "2": jobs, "3": [job_json(30, "test", "success", None)] },
+                    "child_bridges": { "2": [], "3": [] }
+                }),
+                rule,
+            );
+            let row = format!("{shape}: {trigger}, {child}, {lint:?}, {rule}");
+            let state = if names.is_empty() {
+                "deployed"
+            } else {
+                "deployed_with_failure"
+            };
+            assert_eq!(view.deploy, "live", "{row}");
+            assert_eq!(view.deploy_failures, names, "{row}");
+            assert_eq!(view.failures, names, "{row}");
+            assert_eq!(view.state.as_str(), state, "{row}");
+        }
+    }
+}
+
+/// What a person reads of it: the word as it was sent, what to do, and no more
+/// than three names of a fan-out.
+#[test]
+fn an_unknown_status_is_said_in_the_providers_own_word() {
+    let said = |count: u64| {
+        let jobs: Vec<_> = (0..count)
+            .map(|n| job_json(10 + n, &format!("scan {n}"), "neutral", None))
+            .collect();
+        let detail = serde_json::json!({
+            "pipeline": { "id": 1, "ref": "main", "status": "success", "sha": "abc" },
+            "jobs": jobs, "bridges": [], "child_jobs": {}
+        });
+        view_with(detail, "").unknown_status()
+    };
+    assert_eq!(said(0), None);
+    let hint = r#". "ignore" under [watches.jobs] leaves a job out"#;
+    let start = "a status bridgewatch does not know: ";
+    assert_eq!(said(1), Some(format!("{start}scan 0 (neutral){hint}")));
+    let many = "scan 0 (neutral), scan 1 (neutral), scan 2 (neutral), and 2 more";
+    assert_eq!(said(5), Some(format!("{start}{many}{hint}")));
 }
 
 const POLICIES: [(&str, &str); 3] = [
@@ -1757,9 +2356,8 @@ fn a_github_run_that_failed_before_any_job_is_failed_not_green() {
 }
 
 /// The guard reads the RAW job list, not the classified one. A pipeline whose
-/// jobs all exist but are all hidden by `ignore` has been read, and the user
-/// said what those jobs are worth; the pipeline's own `failed` must not
-/// overrule that.
+/// failed jobs are all hidden by `ignore` has been read, and the user said what
+/// those jobs are worth; the pipeline's own `failed` must not overrule that.
 #[test]
 fn a_failed_pipeline_whose_jobs_are_all_ignored_is_not_red_by_its_own_status() {
     use bridgewatch_core::verdict::{DetailSource, evaluate_pipeline};
@@ -1812,7 +2410,7 @@ fn a_trigger_job_that_has_not_created_its_child_yet_reads_by_its_own_status() {
     for (status, want) in cases {
         let b: bridgewatch_core::model::Bridge =
             serde_json::from_value(bridge_json(1, "trigger:website", status, None)).unwrap();
-        let got = bridge::verdict(&b, None, &[], &rules);
+        let got = bridge::verdict(&b, None, &[], &[], &rules);
         assert_eq!(got.word(), want, "trigger status {status}");
     }
 }

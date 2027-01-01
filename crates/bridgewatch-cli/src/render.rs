@@ -6,22 +6,33 @@
 
 use std::collections::BTreeSet;
 
+use bridgewatch_core::client::log::printable_line;
 use bridgewatch_core::config::Config;
 use bridgewatch_core::eta::Eta;
 use bridgewatch_core::oauth::{link_origins, origin_of};
 use bridgewatch_core::verdict::{PipelineView, Snapshot, WatchView};
 
+/// Add one line to `out`.
+///
+/// ⛔ Everything this file prints goes through here line by line: the names in
+/// it are whatever their authors typed, and once the lines are joined nothing
+/// can tell a line break of the table from one inside a name.
+fn push_line(out: &mut String, line: String) {
+    out.push_str(&printable_line(&line));
+    out.push('\n');
+}
+
 /// The full table `bridgewatch check` prints.
 pub fn snapshot(s: &Snapshot) -> String {
     let mut out = String::new();
-    out.push_str(&format!("icon: {}\n", s.icon_state));
+    push_line(&mut out, format!("icon: {}", s.icon_state));
     for watch in &s.watches {
         out.push_str(&watch_block(watch));
     }
     if !s.errors.is_empty() {
         out.push_str("\nerrors:\n");
         for e in &s.errors {
-            out.push_str(&format!("  {}\n", error_line(s, e)));
+            push_line(&mut out, format!("  {}", error_line(s, e)));
         }
     }
     out
@@ -57,9 +68,10 @@ fn watch_block(w: &WatchView) -> String {
         .as_ref()
         .map(|_| format!("{}, ", w.id))
         .unwrap_or_default();
-    out.push_str(&format!("\n{} ({id}{role}){icon}\n", w.label()));
+    out.push('\n');
+    push_line(&mut out, format!("{} ({id}{role}){icon}", w.label()));
     if let Some(e) = &w.error {
-        out.push_str(&format!("  error: {e}\n"));
+        push_line(&mut out, format!("  error: {e}"));
     }
     if w.rows.is_empty() {
         out.push_str("  (no pipelines)\n");
@@ -73,18 +85,17 @@ fn watch_block(w: &WatchView) -> String {
 fn row_block(p: &PipelineView) -> String {
     let mut out = String::new();
     let source = p.source.as_deref().unwrap_or("?");
-    out.push_str(&format!(
-        "  #{} {} {} [{source}] {} -> {} (deploy: {})\n",
+    let head = format!(
+        "  #{} {} {} [{source}] {} -> {} (deploy: {})",
         p.id, p.sha7, p.ref_name, p.status, p.state, p.deploy
-    ));
+    );
+    push_line(&mut out, head);
     if let Some(eta) = &p.eta {
-        out.push_str(&format!("      eta: {}\n", eta_text(eta)));
+        push_line(&mut out, format!("      eta: {}", eta_text(eta)));
     }
     if let Some(m) = &p.deploy_marker {
-        out.push_str(&format!(
-            "      marker: {} in pipeline {}\n",
-            m.name, m.pipeline_id
-        ));
+        let marker = format!("      marker: {} in pipeline {}", m.name, m.pipeline_id);
+        push_line(&mut out, marker);
     }
     for b in &p.bridges {
         let child = b
@@ -97,25 +108,22 @@ fn row_block(p: &PipelineView) -> String {
             format!(" ({})", b.verdict_jobs.join(", "))
         };
         let dived = if b.dived { "" } else { " [not dived]" };
-        out.push_str(&format!(
-            "      {:<24} {:<22} {child}{detail}{dived}\n",
+        let bridge = format!(
+            "      {:<24} {:<22} {child}{detail}{dived}",
             b.name, b.verdict
-        ));
+        );
+        push_line(&mut out, bridge);
     }
-    if !p.failures.is_empty() {
-        out.push_str(&format!("      failures: {}\n", p.failures.join(", ")));
-    }
-    if !p.warnings.is_empty() {
-        out.push_str(&format!("      warnings: {}\n", p.warnings.join(", ")));
-    }
-    if !p.gates.is_empty() {
-        out.push_str(&format!("      gates: {}\n", p.gates.join(", ")));
-    }
-    if !p.post_deploy_failures.is_empty() {
-        out.push_str(&format!(
-            "      after deploy: {}\n",
-            p.post_deploy_failures.join(", ")
-        ));
+    for (what, names) in [
+        ("failures", &p.failures),
+        ("warnings", &p.warnings),
+        ("gates", &p.gates),
+        ("after deploy", &p.post_deploy_failures),
+        ("unknown status", &p.unknown_statuses),
+    ] {
+        if !names.is_empty() {
+            push_line(&mut out, format!("      {what}: {}", names.join(", ")));
+        }
     }
     out
 }
@@ -138,12 +146,12 @@ pub fn one_line(s: &Snapshot) -> String {
             format!("{}={head}", w.label())
         })
         .collect();
-    format!(
+    printable_line(&format!(
         "{} {} | {}",
         s.last_poll.strftime("%H:%M:%S"),
         s.icon_state,
         parts.join("  ")
-    )
+    ))
 }
 
 /// "usually ~11m, 6m 30s in": the popover's ETA line, in ASCII.

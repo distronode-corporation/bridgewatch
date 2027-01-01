@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::WatchRules;
 use crate::model::Job;
-use crate::status::JobClass;
+use crate::status::{JobClass, Status};
 
 use super::job::classify;
 
@@ -120,10 +120,41 @@ impl DeployOutcome {
 pub struct JobScope<'a> {
     /// The pipeline id these jobs belong to.
     pub pipeline_id: u64,
-    /// Whether that pipeline is itself still live.
+    /// Whether that pipeline still moves: it is live, the trigger job over it is, or
+    /// something in it is on its way.
     pub pipeline_live: bool,
+    /// Whether a job in it may still start without a person. Not in one that waits for
+    /// one, also when its trigger job runs.
+    pub starts_jobs: bool,
+    /// Whether something in that pipeline waits for a person: a manual job or trigger
+    /// job, or the pipeline says so itself.
+    pub gated: bool,
     /// The jobs.
     pub jobs: &'a [Job],
+}
+
+impl JobScope<'_> {
+    /// Whether a deploy marker in here was left behind a manual job ([`is_left`]).
+    pub(super) fn waits_to_deploy(&self, rules: &WatchRules) -> bool {
+        let left = |job: &Job| {
+            rules.is_deploy_marker(&job.name)
+                && classify(job, rules) != JobClass::Ignored
+                && is_left(job, self.starts_jobs)
+        };
+        self.gated && self.jobs.iter().any(left)
+    }
+}
+
+/// Whether a job was left behind: it is still `created` and its pipeline has ended, or
+/// stands at a manual job, so it does not run by itself. GitLab leaves a job like that
+/// for good when it waits for an optional manual one.
+///
+/// Of no other status: a job that says that it runs in a pipeline that has ended was
+/// started again since the pipeline was listed.
+///
+/// `starts_jobs` is [`JobScope::starts_jobs`].
+pub(super) fn is_left(job: &Job, starts_jobs: bool) -> bool {
+    job.status == Status::Created && !starts_jobs
 }
 
 /// Work out the deploy outcome over every scope that was fetched.
@@ -150,14 +181,21 @@ pub fn outcome(
     // Gather every marker job, remembering its scope.
     let mut found: Vec<(MarkerJob, JobClass, usize)> = Vec::new();
     for (scope_index, scope) in scopes.iter().enumerate() {
+        // What a marker that was left behind waits for: a person, if something in its
+        // pipeline does, and nothing otherwise.
+        let left = match scope.gated {
+            true => JobClass::Gate,
+            false => JobClass::NotBuilt,
+        };
         for job in scope.jobs {
             if !rules.is_deploy_marker(&job.name) {
                 continue;
             }
-            let class = classify(job, rules);
-            if class == JobClass::Ignored {
-                continue;
-            }
+            let class = match classify(job, rules) {
+                JobClass::Ignored => continue,
+                _ if is_left(job, scope.starts_jobs) => left,
+                class => class,
+            };
             found.push((
                 MarkerJob {
                     name: job.name.clone(),
@@ -208,12 +246,12 @@ pub fn outcome(
             // check and fired `deployed` twenty minutes before the fleet had the
             // new code. Which marker is REPORTED is still decided above, by
             // config order and then start time, once nothing is left to wait on.
-            // ⛔ Here a live-class marker holds the answer back only while
-            // its own pipeline is live. GitLab can leave a job `created` for
-            // good inside a pipeline that has SETTLED (a `needs:` on an
-            // optional manual job nobody pressed), and without this a finished
-            // pipeline with one such marker would never read "deployed".
-            if let Some(waiting) = still_moving(&found, scopes, true) {
+            // ⛔ One that was left behind does not hold the answer back
+            // ([`is_left`]). GitLab can leave a job `created` for good inside a
+            // pipeline that has SETTLED (a `needs:` on an optional manual job
+            // nobody pressed), and a finished pipeline with one such marker
+            // would never read "deployed".
+            if let Some(waiting) = still_moving(&found, scopes) {
                 return DeployOutcome::InProgress {
                     marker: waiting.to_string(),
                 };
@@ -229,13 +267,9 @@ pub fn outcome(
         }
     }
 
-    // Nothing succeeded. Is one on its way?
-    // Unguarded on purpose: with nothing succeeded, a live-class marker is
-    // still the best answer there is, and every arm below it reads failed,
-    // cancelled or skipped markers only, so a stray `created` one would fall
-    // through to `unknown` instead. That is a separate question from the hold
-    // above and is left as it was.
-    if let Some(waiting) = still_moving(&found, scopes, false) {
+    // Nothing succeeded. Is one on its way? One that was left behind ([`is_left`]) is
+    // not: it waits for a person like a manual one, or is never going to run.
+    if let Some(waiting) = still_moving(&found, scopes) {
         return DeployOutcome::InProgress {
             marker: waiting.to_string(),
         };
@@ -293,17 +327,13 @@ pub fn outcome(
 /// A gate is not moving: it will sit there until a human presses it, and
 /// holding "deployed" back for it would never let a lane with an optional
 /// manual marker read as out.
-///
-/// `live_scope_only` makes a live-class marker count only when its own
-/// pipeline is live too; see the caller holding back a success.
 fn still_moving<'a>(
     found: &'a [(MarkerJob, JobClass, usize)],
     scopes: &[JobScope<'_>],
-    live_scope_only: bool,
 ) -> Option<&'a str> {
     found
         .iter()
-        .find(|(_, c, i)| c.is_live() && (!live_scope_only || scopes[*i].pipeline_live))
+        .find(|(_, c, _)| c.is_live())
         .or_else(|| {
             found
                 .iter()

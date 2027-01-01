@@ -470,6 +470,16 @@ pub enum ClientError {
         /// The decoder's complaint.
         message: String,
     },
+    /// A list that cannot be read to its end: it has more pages than this
+    /// client follows, or its paging says something that is not a next page.
+    ///
+    /// ⛔ An error and never a shorter list: what was read of it looks like all
+    /// there is, and the job that failed can be in the rest.
+    #[error("{message}")]
+    Incomplete {
+        /// Which list, and why it cannot be read to its end.
+        message: String,
+    },
     /// An unexpected status that is none of the above.
     #[error("unexpected status {status} for {path}")]
     Unexpected {

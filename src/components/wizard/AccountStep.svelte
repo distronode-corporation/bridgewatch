@@ -305,7 +305,7 @@ SPDX-License-Identifier: Apache-2.0
     {/if}
     {#each modes as mode (mode.value)}
       {#if mode.value !== "cli" || cliFound}
-        {@const chosen = draft.tokenMode === mode.value}
+        {const chosen = $derived(draft.tokenMode === mode.value)}
         <div class={cardClass(chosen)} data-slot="access-card" data-state={chosen ? "checked" : "unchecked"}>
           <label class="flex cursor-pointer items-start gap-2">
             <input

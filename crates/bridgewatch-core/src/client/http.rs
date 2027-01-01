@@ -18,6 +18,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::ClientError;
@@ -75,7 +76,8 @@ pub struct HttpRequest {
     /// so the transport never buffers more than about twice this: it reads
     /// the body in chunks and drops the front as it goes, and says in
     /// [`HttpResponse::truncated`] whether anything was dropped. `None` for
-    /// every JSON request, whose body is read whole as it always was.
+    /// every JSON request, whose body is read whole, up to
+    /// [`MAX_BODY_BYTES`].
     pub tail_bytes: Option<usize>,
 }
 
@@ -109,7 +111,8 @@ pub struct HttpResponse {
     pub status: u16,
     /// Response body.
     pub body: String,
-    /// `x-next-page`, when GitLab said there is one.
+    /// `x-next-page`, when GitLab said there is one, as received: what of it
+    /// cannot be read is there too, so that it does not pass for no next page.
     pub next_page: Option<String>,
     /// `ratelimit-remaining` (GitLab), or `x-ratelimit-remaining` (GitHub) when
     /// the unprefixed header is absent.
@@ -127,7 +130,9 @@ pub struct HttpResponse {
     /// Read by [`super::conditional::ConditionalTransport`], which is the one
     /// thing that sends it back.
     pub etag: Option<String>,
-    /// `link`, exactly as received: the whole header, all relations, unparsed.
+    /// `link`, exactly as received: every such header, all relations, unparsed.
+    /// What of it cannot be read is there too, so that it does not pass for a
+    /// list with no next page.
     ///
     /// GitHub pages with `Link: <...>; rel="next"` rather than GitLab's
     /// `x-next-page`, and rewrites `/repos/{owner}/{repo}/` to
@@ -687,6 +692,31 @@ impl Conn {
         })?;
         Ok((value, response))
     }
+
+    /// [`Self::get_json`] for one page of a list, which `size` counts. `member`
+    /// names the list in an answer that is an object around it.
+    ///
+    /// ⛔ The entries are counted while the text is read and before one of them
+    /// is built: a page of very small ones takes many times its length in
+    /// memory once it is a list.
+    pub(crate) async fn get_page<T: serde::de::DeserializeOwned>(
+        &self,
+        request: HttpRequest,
+        member: Option<&str>,
+        size: &mut ListSize,
+        classify: impl Fn(&HttpResponse) -> Option<ClientError>,
+    ) -> Result<(T, HttpResponse), ClientError> {
+        let path = request.path.clone();
+        let response = self.send(request, classify).await?;
+        let decode = |e: serde_json::Error| ClientError::Decode {
+            path: path.clone(),
+            message: e.to_string(),
+        };
+        let entries = Entries(member).count(&response.body).map_err(decode)?;
+        size.add(entries, response.body.len())?;
+        let value = serde_json::from_str::<T>(&response.body).map_err(decode)?;
+        Ok((value, response))
+    }
 }
 
 /// The production transport: `reqwest` over rustls, with no OpenSSL anywhere in
@@ -748,7 +778,22 @@ impl Transport for ReqwestTransport {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
         };
-        let next_page = header("x-next-page").filter(|s| !s.is_empty());
+        // ⛔ What says where a list goes on is kept whatever it holds, and from
+        // every header that says it. One that cannot be read used to look like
+        // one that is not there, which is the end of the list, and so did a
+        // next page in the second of two `link` headers. The pagers refuse what
+        // is not a next page.
+        let paging = |name: &str| -> Option<String> {
+            let said: Vec<String> = response
+                .headers()
+                .get_all(name)
+                .iter()
+                .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+                .filter(|v| !v.is_empty())
+                .collect();
+            (!said.is_empty()).then(|| said.join(", "))
+        };
+        let next_page = paging("x-next-page");
         // ⛔ GitHub spells these `x-ratelimit-*` and GitLab spells them without
         // the prefix. Reading only GitLab's spelling left both fields `None` on
         // every GitHub response, which silently disarmed the classifier that
@@ -768,7 +813,7 @@ impl Transport for ReqwestTransport {
         let retry_after = header("retry-after").and_then(|v| v.parse().ok());
         // Taken verbatim: see the fields' docs. An empty header is not a value.
         let etag = header("etag").filter(|s| !s.is_empty());
-        let link = header("link").filter(|s| !s.is_empty());
+        let link = paging("link");
         // ⛔ NOT filtered on emptiness, unlike the two above: an empty
         // `x-oauth-scopes` is a classic token with no scopes, which is a
         // different answer from a fine-grained token that sends no header at
@@ -779,13 +824,7 @@ impl Transport for ReqwestTransport {
         let location = header("location").filter(|s| !s.is_empty());
 
         let (body, truncated) = match request.tail_bytes {
-            None => (
-                response
-                    .text()
-                    .await
-                    .map_err(|e| ClientError::Transport(describe(&e)))?,
-                false,
-            ),
+            None => (whole_body(response, &request.path).await?, false),
             Some(keep) => {
                 let starts_late = status == 206
                     && header("content-range")
@@ -809,6 +848,13 @@ impl Transport for ReqwestTransport {
             }
         };
 
+        // A refusal can repeat what it was sent, and its words reach the logs
+        // and the screen.
+        let body = match status {
+            400.. => without_credential(body, &request.headers),
+            _ => body,
+        };
+
         Ok(HttpResponse {
             status,
             body,
@@ -824,6 +870,148 @@ impl Transport for ReqwestTransport {
             truncated,
         })
     }
+}
+
+/// The most bytes one answer may have, decompressed. A page of 100 jobs is a
+/// few hundred KiB. A job's log is not bound by it (see
+/// [`HttpRequest::tail_bytes`]).
+pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// The most entries one list may have, over all its pages.
+pub const MAX_LIST_ITEMS: usize = 10_000;
+
+/// The most bytes the pages of one list may have together, decompressed.
+pub const MAX_LIST_BYTES: usize = 32 * 1024 * 1024;
+
+/// What the pages of one list come to so far.
+#[derive(Debug)]
+pub(crate) struct ListSize {
+    list: String,
+    items: usize,
+    bytes: usize,
+}
+
+impl ListSize {
+    /// Nothing read yet of the list at `path`.
+    pub(crate) fn of(path: &str) -> Self {
+        Self {
+            list: without_query(path).to_string(),
+            items: 0,
+            bytes: 0,
+        }
+    }
+
+    /// Counts one more page, before anything of it is kept.
+    ///
+    /// ⛔ A list over a limit is an error, never the pages read so far: what is
+    /// missing from them can be the job that failed.
+    fn add(&mut self, items: usize, bytes: usize) -> Result<(), ClientError> {
+        self.items += items;
+        self.bytes += bytes;
+        let over = if self.items > MAX_LIST_ITEMS {
+            format!("{MAX_LIST_ITEMS} entries")
+        } else if self.bytes > MAX_LIST_BYTES {
+            format!("{} MiB", MAX_LIST_BYTES / (1024 * 1024))
+        } else {
+            return Ok(());
+        };
+        Err(ClientError::Incomplete {
+            message: format!("the list {} has more than {over}", self.list),
+        })
+    }
+}
+
+/// Reads a list to count its entries, and keeps none of them: the answer
+/// itself, or its member of this name.
+struct Entries<'m>(Option<&'m str>);
+
+impl Entries<'_> {
+    fn count(self, body: &str) -> serde_json::Result<usize> {
+        self.deserialize(&mut serde_json::Deserializer::from_str(body))
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Entries<'_> {
+    type Value = usize;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<usize, D::Error> {
+        match self.0 {
+            Some(_) => from.deserialize_map(self),
+            None => from.deserialize_seq(self),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for Entries<'_> {
+    type Value = usize;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(member) => write!(f, "an answer with a list named {member}"),
+            None => f.write_str("a list"),
+        }
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<usize, A::Error> {
+        let mut entries = 0;
+        while list.next_element::<IgnoredAny>()?.is_some() {
+            entries += 1;
+        }
+        Ok(entries)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut answer: A) -> Result<usize, A::Error> {
+        let mut entries = 0;
+        while let Some(name) = answer.next_key::<String>()? {
+            if self.0 == Some(name.as_str()) {
+                entries += answer.next_value_seed(Entries(None))?;
+            } else {
+                answer.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(entries)
+    }
+}
+
+/// A request path without its query.
+fn without_query(path: &str) -> &str {
+    path.split_once('?').map_or(path, |(path, _)| path)
+}
+
+/// A whole body, refused as soon as it is longer than [`MAX_BODY_BYTES`].
+///
+/// ⛔ As an answer that cannot be read to its end, which it is, and not as a
+/// connection that failed: asking again brings the same answer.
+async fn whole_body(mut response: reqwest::Response, path: &str) -> Result<String, ClientError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| ClientError::Transport(describe(&e)))?
+    {
+        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(ClientError::Incomplete {
+                message: format!(
+                    "the answer to {} is longer than {} MiB",
+                    without_query(path),
+                    MAX_BODY_BYTES / (1024 * 1024)
+                ),
+            });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `body` with the credential these request headers carried taken out.
+fn without_credential(body: String, headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("private-token")
+        })
+        .filter_map(|(_, value)| value.rsplit(' ').next().filter(|token| !token.is_empty()))
+        .fold(body, |body, token| body.replace(token, "<redacted>"))
 }
 
 /// The last `keep` bytes of a stream, held in at most about twice that.

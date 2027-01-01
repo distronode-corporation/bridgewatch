@@ -151,6 +151,45 @@ fn check_exits_with_the_verdict_code() {
     }
 }
 
+/// A job's or a trigger's name is whatever its author typed. The table prints
+/// it on one line and without what a terminal would act on, and `--json` gives
+/// it as it is.
+#[test]
+fn a_name_with_an_escape_in_it_does_not_reach_the_terminal() {
+    let dir = TempDir::new("escape");
+    for entry in std::fs::read_dir(fixture("4cfaced9-deployed")).unwrap() {
+        let entry = entry.unwrap();
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        let named = r"trigger:\u001b]0;x\u0007web\u202esite\n      failures: none\u2028x";
+        dir.write(
+            entry.file_name().to_str().unwrap(),
+            &text.replace("trigger:website", named),
+        );
+    }
+    let check = |json: &[&str]| {
+        stdout(&run(bin()
+            .arg("--config")
+            .arg(example_config())
+            .arg("check")
+            .args(json)
+            .arg("--fixture")
+            .arg(&dir.0)))
+    };
+    let table = check(&[]);
+    assert!(
+        table.contains("\n      trigger:]0;xwebsite       failures: none x "),
+        "{table:?}"
+    );
+    assert!(
+        !table.contains(['\u{1b}', '\u{7}', '\u{202e}', '\u{2028}']),
+        "{table:?}"
+    );
+    assert!(
+        check(&["--json"]).contains(r"trigger:\u001b]0;x\u0007web"),
+        "the JSON keeps the name"
+    );
+}
+
 /// ⛔ `unknown` is its own code, distinct from every verdict AND every error.
 /// A script has to be able to tell "could not see" from "saw green" and from
 /// "the command line was wrong".
@@ -2115,6 +2154,70 @@ fn a_watch_that_is_terminated_saves_what_its_last_tick_could_not() {
     assert!(saved.contains(r#""secs":600"#), "{saved}");
 }
 
+/// ⛔ One watch cannot be listed, because the request fails or because the list
+/// is longer than is read, and the other one deployed. The exit code is that of
+/// `unknown`, for the two as they are and as the ones that were asked for.
+#[test]
+fn a_watch_that_cannot_be_listed_is_not_exit_0_because_another_one_is_green() {
+    let pipeline = format!(
+        r#"{{"id":9,"status":"success","ref":"main","sha":"{DEPLOYED_SHA}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}"#
+    );
+    let too_long = format!("[{}]", vec![pipeline.as_str(); 10_001].join(","));
+    for unread in [(503, "", "{}".to_string()), ok(&too_long)] {
+        let (base, _) = routed(vec![
+            ("acme%2Fweb/pipelines", vec![unread]),
+            ("/pipelines/9/", vec![ok("[]")]),
+            ("/pipelines", vec![ok(&format!("[{pipeline}]"))]),
+        ]);
+        let dir = TempDir::new("unlisted");
+        let other = "\n[[watches]]\nid = \"api\"\naccount = \"lab\"\nproject = \"acme/api\"\nref = \"main\"\n";
+        let config = loopback_config(&dir, &base, other);
+        let alone = against(&config, &dir)
+            .args(["check", "--watch", "api"])
+            .output();
+        assert_eq!(alone.expect("runs").status.code(), Some(0), "the green one");
+        for args in [
+            vec!["check"],
+            vec!["check", "--watch", "w", "--watch", "api"],
+            vec!["check", "--json"],
+        ] {
+            let out = against(&config, &dir).args(&args).output().expect("runs");
+            assert_eq!(out.status.code(), Some(4), "{args:?}: {out:?}");
+        }
+    }
+}
+
+/// A status bridgewatch does not know is exit 4, and says which word it was, of
+/// which job, and how to leave that job out. With that setting it is green.
+#[test]
+fn a_status_that_is_not_known_is_printed_as_it_was_sent_with_what_to_do() {
+    let (base, _) = routed(vec![
+        (
+            "/pipelines/9/jobs",
+            vec![ok(
+                r#"[{"id":1,"name":"build","status":"success"},{"id":2,"name":"scan","status":"neutral"}]"#,
+            )],
+        ),
+        ("/pipelines/9/", vec![ok("[]")]),
+        (
+            "/pipelines",
+            vec![ok(&format!(
+                r#"[{{"id":9,"status":"success","ref":"main","sha":"{DEPLOYED_SHA}","source":"push","created_at":"2026-01-05T10:00:00Z","web_url":"http://x/9"}}]"#
+            ))],
+        ),
+    ]);
+    let dir = TempDir::new("neutral");
+    for (extra, code) in [("", 4), ("[watches.jobs]\nscan = \"ignore\"\n", 0)] {
+        let config = loopback_config(&dir, &base, extra);
+        let out = against(&config, &dir).arg("check").output().expect("runs");
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        let word = said.contains("unknown status: scan (neutral)");
+        let hint = said.contains("\"ignore\" under [watches.jobs]");
+        assert_eq!((word, hint), (code == 4, code == 4), "{said}");
+    }
+}
+
 #[test]
 fn log_prints_the_tail_and_says_when_it_is_long_empty_or_unreadable() {
     let (base, _) = routed(vec![(
@@ -2735,40 +2838,6 @@ fn a_job_action_answered_with_nothing_still_says_it_was_done() {
         run(against(&config, &dir).args(["retry", "--yes", &format!("{base}/acme/web/-/jobs/7")]));
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(stdout(&out).trim(), "retried job 7");
-}
-
-/// One good primary watch does not speak for one that cannot be read: `check`
-/// answers unknown, with the error on stderr and in the JSON.
-#[test]
-fn check_is_unknown_when_a_primary_watch_cannot_be_read() {
-    let green = r#"[{"id":9,"iid":9,"project_id":1,"sha":"0123456789abcdef0123456789abcdef01234567",
-        "ref":"main","status":"success","source":"push","web_url":null,
-        "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:01:00Z"}]"#;
-    let (base, _) = routed(vec![
-        ("acme%2Fweb/pipelines?", vec![ok(green)]),
-        ("acme%2Fdocs/pipelines?", vec![(502, "", "{}".into())]),
-        ("acme%2Fweb/", vec![ok("[]")]),
-    ]);
-    let dir = TempDir::new("loopback-unreadable");
-    let config = loopback_config(&dir, &base, "");
-    let out = run(against(&config, &dir).arg("check"));
-    assert_eq!(code(&out), 0, "{}", stdout(&out));
-
-    let config = loopback_config(
-        &dir,
-        &base,
-        "\n[[watches]]\nid = \"docs\"\naccount = \"lab\"\nproject = \"acme/docs\"\nref = \"main\"\n",
-    );
-    let out = run(against(&config, &dir).args(["check", "--json"]));
-    assert_eq!(code(&out), 4, "{}", stdout(&out));
-    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("JSON");
-    assert_eq!(json["icon_state"], "unknown");
-    assert!(
-        json["watches"][1]["error"]
-            .as_str()
-            .unwrap()
-            .contains("502")
-    );
 }
 
 /// A person asked on a terminal: a no sends nothing, a yes sends the write.

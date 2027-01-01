@@ -95,7 +95,10 @@ exits 4 with "pipeline for <sha7> was skipped". If its pipeline is older than th
 is judged like any row and exits with that verdict's code. A commit with no pipeline yet is
 waited for, since a fresh push often has none for a minute or two. If there is still none
 after `--no-pipeline-grace` (10 minutes by default), it exits 4 with "no pipeline for <sha7>
-after 10m". A request that no retry will fix ends the wait at once with exit 4, the code
+after 10m", and so it does when a pipeline that was there is deleted and none takes its
+place for that long. A pipeline that has ended with a job in a status bridgewatch does not
+know also ends the wait with exit 4, and the message says which job and which status. A
+request that no retry will fix ends the wait at once with exit 4, the code
 `check` gives the same answer: a 401 or 403 (a token that is refused or lacks the scope),
 a 404 (no such project, or one the token cannot see), or a sign-in that has to be redone.
 The message names the account and the status. A 429, a 5xx or a dropped connection is
@@ -103,7 +106,7 @@ retried on the usual backoff. `--timeout <dur>` (`90s`, `10m`, `1h30m`, or secon
 up with exit 124, the code `timeout(1)` uses. Both durations are at most 365 days; a longer
 one is a usage error (exit 64). stdout carries only the answer: one line, or
 with `--json` one object, `{"watch", "account", "sha", "state", "exit", "timed_out", "reason",
-"pipeline"}`, where `reason` says why there is no verdict (or is `null`) and `pipeline` is
+"pipeline"}`, where `reason` says why there is no verdict or why it is `unknown` (or is `null`) and `pipeline` is
 the row as `check --json` prints it (or `null`). A watch with a `name` in the config adds
 `"name"`, and the text form says that name instead of the id. Progress goes to stderr, once
 per change. It only reads from GitLab or GitHub, so a token with read scope is enough, it
@@ -212,7 +215,7 @@ because a secondary watch must not be able to outvote a primary one.
   1   check/watch/wait: failed; fixture scrub --check: a fixture would change; retry/play/cancel: answered no
   2   check/watch/wait: deployed_with_failure
   3   check/watch: running, parked_gate or canceled; wait: parked_gate or canceled, or interrupted
-  4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, no pipeline after --no-pipeline-grace, or a refused request (401, 403, 404)
+  4   check/watch: unknown (nothing matched, or a request failed; errors on stderr); wait: skipped, unknown for good, no pipeline after --no-pipeline-grace, or a request that no retry will change (401, 403, 404, or a list or an answer that is too long or does not say where it goes on)
   64  usage error: bad arguments, a --watch, --account or job URL that names nothing configured, a fixture scrub directory with no recordings, or retry/play/cancel with no terminal and no --yes
   70  any other error (token, fixture, recording, I/O, or a log or job request that failed)
   78  the configuration is missing, unreadable or invalid, or retry/play/cancel on an account without actions = true

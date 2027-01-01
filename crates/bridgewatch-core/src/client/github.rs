@@ -73,12 +73,13 @@ pub fn web_origin(base_url: &str) -> String {
     group::web_origin(base_url)
 }
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
-use super::http::{Conn, HttpRequest, HttpResponse, RequestRing, Transport};
+use super::http::{Conn, HttpRequest, HttpResponse, ListSize, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
 use super::wire::github as wire;
 use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
@@ -109,6 +110,19 @@ pub const ACCEPT: &str = "application/vnd.github+json";
 /// already guards. A thousand jobs is far past anything a tray can draw; the
 /// largest run either research lane measured was 108.
 pub const JOB_PAGES: u32 = 10;
+
+/// What the runs are called in a page of them.
+const RUNS: Option<&str> = Some("workflow_runs");
+
+/// What the jobs are called in a page of them.
+const JOBS: Option<&str> = Some("jobs");
+
+/// How many pages of runs one list of commit groups may spend.
+///
+/// One is enough unless every group on it may go on past its end: a push that
+/// starts more workflow runs than the page holds. Only then is the next page
+/// asked for, and after this many the list is an error.
+pub const GROUP_PAGES: u32 = 5;
 
 /// How many jobs' annotations one client remembers. A failed pipeline's first
 /// blocking failure is the only job ever asked about, so this is that many
@@ -200,8 +214,9 @@ impl GitHubClient {
     /// ordering both of `order_by`'s values were asking for anyway.
     ///
     /// With [`ListQuery::commit_group`] set the rows are commit groups rather
-    /// than runs, folded from this same page (see [`group`]), and the groups
-    /// are remembered so the row's bridges cost no second request.
+    /// than runs, folded from this same page (see [`group`] and
+    /// [`GROUP_PAGES`]), and the groups are remembered so the row's bridges
+    /// cost no second request.
     pub async fn list_pipelines(
         &self,
         project: &ProjectRef,
@@ -209,22 +224,66 @@ impl GitHubClient {
     ) -> Result<Vec<Pipeline>, ClientError> {
         let repo = repo_segment(project)?;
         let path = list_path(&repo, query);
-        let (page, _) = self.get_json::<wire::RunsResponse>(&path).await?;
         let Some(window) = query.commit_group else {
-            return Ok(page.workflow_runs.into_iter().map(Into::into).collect());
+            // The newest page is all that is asked for, so nothing reads what
+            // comes after it.
+            let page = self.newest_runs(&path).await?;
+            return Ok(page.into_iter().map(Into::into).collect());
         };
-        let page_full = page.workflow_runs.len() >= query.per_page.clamp(1, 100) as usize;
-        let workflow_url = |file: &str| self.workflow_url(&repo, file);
-        let expect = group::Expect::new(&query.expect, (self.clock)(), &workflow_url);
-        let groups = group::fold(
-            page.workflow_runs,
-            window,
-            &|sha| self.commit_url(&repo, sha),
-            page_full,
-            &expect,
-        );
+        let groups = self.whole_groups(&repo, &path, query, window).await?;
         self.memo().replace(&path, window, &query.expect, &groups);
         Ok(groups.into_iter().map(|g| g.pipeline).collect())
+    }
+
+    /// The commit groups of the runs `path` lists, none of them missing a run.
+    ///
+    /// Whether there is more after a page is what its `Link` header says, not
+    /// how many runs are on it: a page that is full to the last run can be the
+    /// last one.
+    ///
+    /// ⛔ When every group on the page may go on past its end, the next page is
+    /// read as well, and after [`GROUP_PAGES`] the list is an error. Such
+    /// groups used to be shown as they were, and the run that was missing
+    /// could be the one that failed.
+    async fn whole_groups(
+        &self,
+        repo: &str,
+        path: &str,
+        query: &ListQuery,
+        window: u64,
+    ) -> Result<Vec<group::Group>, ClientError> {
+        let mut runs: Vec<wire::WorkflowRun> = Vec::new();
+        // A run that starts between two pages moves the last one of the first
+        // onto the second.
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut from = path.to_string();
+        let mut size = ListSize::of(path);
+        for _ in 0..GROUP_PAGES {
+            let (page, link) = self
+                .get_page::<wire::RunsResponse>(&from, RUNS, &mut size)
+                .await?;
+            runs.extend(page.workflow_runs.into_iter().filter(|r| seen.insert(r.id)));
+            let next = next_page(&from, link.as_deref())?;
+            let workflow_url = |file: &str| self.workflow_url(repo, file);
+            let expect = group::Expect::new(&query.expect, (self.clock)(), &workflow_url);
+            let groups = group::fold(
+                runs.clone(),
+                window,
+                &|sha| self.commit_url(repo, sha),
+                next.is_some(),
+                &expect,
+            );
+            match next {
+                Some(next) if groups.is_empty() => from = self.local_path(&next)?,
+                _ => return Ok(groups),
+            }
+        }
+        Err(ClientError::Incomplete {
+            message: format!(
+                "the newest {} workflow runs do not hold one whole commit",
+                runs.len()
+            ),
+        })
     }
 
     /// The workflow files the newest `commits` commits ran, newest first, from
@@ -237,14 +296,12 @@ impl GitHubClient {
         commits: usize,
     ) -> Result<Vec<Vec<String>>, ClientError> {
         let repo = repo_segment(project)?;
-        let (page, _) = self
-            .get_json::<wire::RunsResponse>(&list_path(&repo, query))
-            .await?;
+        let runs = self.newest_runs(&list_path(&repo, query)).await?;
         // A full page may stop in the middle of its oldest commit's runs.
-        let page_full = page.workflow_runs.len() >= query.per_page.clamp(1, 100) as usize;
-        let last_sha = page.workflow_runs.last().map(|r| r.head_sha.clone());
+        let page_full = runs.len() >= query.per_page.clamp(1, 100) as usize;
+        let last_sha = runs.last().map(|r| r.head_sha.clone());
         let mut by_commit: Vec<(String, Vec<String>)> = Vec::new();
-        for run in page.workflow_runs {
+        for run in runs {
             // ⛔ Through `workflow_file`, the one reading of a run's path that
             // `expect` matching uses too: a path can carry a ref suffix
             // (`.github/workflows/ci.yml@refs/pull/12/merge`), and splitting it
@@ -326,6 +383,10 @@ impl GitHubClient {
     /// bumps `run_attempt` on the SAME run id, and the alternative value
     /// (`all`) would list every superseded attempt's jobs as though they were
     /// still current.
+    ///
+    /// ⛔ A list that has not ended after [`JOB_PAGES`] is an error, as on
+    /// GitLab: the jobs read so far can all have passed while one further on
+    /// failed.
     pub async fn pipeline_jobs(
         &self,
         project: &ProjectRef,
@@ -336,17 +397,12 @@ impl GitHubClient {
             repo_segment(project)?
         );
         let (pages, more) = self
-            .get_paginated::<wire::JobsResponse>(&path, JOB_PAGES)
+            .get_paginated::<wire::JobsResponse>(&path, JOB_PAGES, JOBS)
             .await?;
         if more {
-            // Said out loud rather than silently truncated: an under-reported
-            // job list reads as a run with nothing wrong in it.
-            tracing::warn!(
-                run = id,
-                pages = JOB_PAGES,
-                "stopped following the jobs pagination at the page cap; \
-                 this run's job list is incomplete"
-            );
+            return Err(ClientError::Incomplete {
+                message: format!("run {id} has more than {JOB_PAGES} pages of 100 jobs"),
+            });
         }
         Ok(pages
             .into_iter()
@@ -480,7 +536,7 @@ impl GitHubClient {
     ) -> Result<(Vec<Project>, bool), ClientError> {
         let path = "/user/repos?sort=pushed&direction=desc&per_page=100&page=1";
         let (pages, truncated) = self
-            .get_paginated::<Vec<wire::Repository>>(path, max_pages.max(1))
+            .get_paginated::<Vec<wire::Repository>>(path, max_pages.max(1), None)
             .await?;
         let needle = search
             .map(str::trim)
@@ -698,17 +754,7 @@ impl GitHubClient {
         parts.push("per_page=100".to_string());
         parts.push("page=1".to_string());
         let path = runs_path(&repo, query.workflow.as_deref(), &parts);
-        let (page, _) = self.get_json::<wire::RunsResponse>(&path).await?;
-        let page_full = page.workflow_runs.len() >= 100;
-        let workflow_url = |file: &str| self.workflow_url(&repo, file);
-        let expect = group::Expect::new(&query.expect, (self.clock)(), &workflow_url);
-        let groups = group::fold(
-            page.workflow_runs,
-            window,
-            &|sha| self.commit_url(&repo, sha),
-            page_full,
-            &expect,
-        );
+        let groups = self.whole_groups(&repo, &path, query, window).await?;
         // The group that IS this row, else the one holding its run: a run that
         // joined since the row was listed moves the group's id to its own.
         let found = groups.iter().find(|g| g.pipeline.id == row.id).or_else(|| {
@@ -757,8 +803,16 @@ impl GitHubClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The runs of one page of a runs listing.
+    async fn newest_runs(&self, path: &str) -> Result<Vec<wire::WorkflowRun>, ClientError> {
+        self.get_page::<wire::RunsResponse>(path, RUNS, &mut ListSize::of(path))
+            .await
+            .map(|(page, _)| page.workflow_runs)
+    }
+
     /// Follow `Link: rel="next"` from `first`, which already carries its query,
-    /// for at most `max_pages` pages.
+    /// for at most `max_pages` pages. `member` is what the list is called in
+    /// each answer; see [`Conn::get_page`].
     ///
     /// The flag is true when a next page existed and was not fetched, which is
     /// the same answer GitLab's capped pager gives from its next-page number.
@@ -766,13 +820,15 @@ impl GitHubClient {
         &self,
         first: &str,
         max_pages: u32,
+        member: Option<&str>,
     ) -> Result<(Vec<T>, bool), ClientError> {
         let mut out = Vec::new();
         let mut path = first.to_string();
+        let mut size = ListSize::of(first);
         for _ in 0..max_pages.max(1) {
-            let (value, meta) = self.get_json::<T>(&path).await?;
+            let (value, link) = self.get_page::<T>(&path, member, &mut size).await?;
             out.push(value);
-            let Some(next) = meta.link.as_deref().and_then(next_link) else {
+            let Some(next) = next_page(&path, link.as_deref())? else {
                 return Ok((out, false));
             };
             path = self.local_path(&next)?;
@@ -834,10 +890,25 @@ impl GitHubClient {
         Ok((
             value,
             ResponseMeta {
-                link: response.link,
                 oauth_scopes: response.oauth_scopes,
             },
         ))
+    }
+
+    /// One page of a list, which `size` counts, with its `Link` as it came.
+    async fn get_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        member: Option<&str>,
+        size: &mut ListSize,
+    ) -> Result<(T, Option<String>), ClientError> {
+        let (page, response) = self
+            .conn
+            .get_page::<T>(self.request("GET", path), member, size, |r| {
+                status_error(r.status, path, r)
+            })
+            .await?;
+        Ok((page, response.link))
     }
 }
 
@@ -904,7 +975,6 @@ fn runs_path(repo: &str, workflow: Option<&str>, parts: &[String]) -> String {
 
 /// What a caller may need from the response beyond its body.
 struct ResponseMeta {
-    link: Option<String>,
     oauth_scopes: Option<String>,
 }
 
@@ -932,37 +1002,95 @@ fn repo_segment(project: &ProjectRef) -> Result<String, ClientError> {
     }
 }
 
-/// The `rel="next"` URL of a `Link` header, or `None` when there is not one.
+/// Where the list goes on after the page at `path`, by its `Link` header:
+/// `None` when it has none or names no next page.
+///
+/// ⛔ A header that is there and cannot be read is an error. Taking it for the
+/// end handed back the pages read so far as the whole list.
+fn next_page(path: &str, link: Option<&str>) -> Result<Option<String>, ClientError> {
+    let Some(link) = link else {
+        return Ok(None);
+    };
+    next_link(link).map_err(|why| ClientError::Incomplete {
+        message: format!("the Link header of {path} {why}, so the list cannot be read to its end"),
+    })
+}
+
+/// The `rel="next"` URL of a `Link` header, or `None` when there is not one,
+/// or what about the header cannot be read.
 ///
 /// ⚠️ Parsed by relation and never by position: measured on two consecutive
 /// pages of the same listing, page 1 answered `next, last` and page 2 answered
 /// `prev, next, last, first`. Taking "the first URL" would have paged forwards
 /// once and then backwards forever.
-/// ⚠️ Scanned `<...>` by `<...>` rather than split on commas: a comma is the
-/// separator BETWEEN links and is also legal inside a URL's query, so splitting
-/// on it first can cut a link in half.
-pub fn next_link(header: &str) -> Option<String> {
+/// ⚠️ A comma is the separator BETWEEN links and is also legal inside a URL's
+/// query and inside a quoted parameter, so a link ends at the first comma that
+/// is in neither. The same goes for the semicolon between two parameters:
+/// `title="a; rel=prev"` says nothing about the relation.
+fn next_link(header: &str) -> Result<Option<String>, &'static str> {
+    let mut next: Option<&str> = None;
     let mut rest = header;
-    while let Some(open) = rest.find('<') {
-        let after = &rest[open + 1..];
-        let close = after.find('>')?;
-        let url = &after[..close];
-        let tail = &after[close + 1..];
-        // The parameters of this link run up to the next one. ⚠️ Split on the
-        // comma as well as the semicolon: the last parameter before the next
-        // link keeps the separator that followed it, so an exact comparison
-        // against `rel="next"` would miss `rel="next",`.
-        let end = tail.find('<').unwrap_or(tail.len());
-        let is_next = tail[..end]
-            .split([';', ','])
-            .map(str::trim)
-            .any(|p| p.eq_ignore_ascii_case("rel=\"next\"") || p.eq_ignore_ascii_case("rel=next"));
-        if is_next {
-            return Some(url.trim().to_string());
+    loop {
+        rest = rest.trim_start_matches([',', ' ', '\t']);
+        if rest.is_empty() {
+            return Ok(next.map(str::to_string));
         }
-        rest = &tail[end..];
+        let (url, mut after) = rest
+            .strip_prefix('<')
+            .and_then(|link| link.split_once('>'))
+            .ok_or("is not a list of links")?;
+        let mut relation = None;
+        loop {
+            let (parameter, others) = parameter(after).ok_or("has a quote that does not end")?;
+            if let Some((name, value)) = parameter.split_once('=')
+                && name.trim().eq_ignore_ascii_case("rel")
+                && relation.replace(value.trim().trim_matches('"')).is_some()
+            {
+                return Err("has a link with more than one relation");
+            }
+            match others.strip_prefix(';') {
+                Some(more) => after = more,
+                None => {
+                    rest = others;
+                    break;
+                }
+            }
+        }
+        // What of the header is not text arrives as this character.
+        let readable = |text: &str| !text.contains(char::REPLACEMENT_CHARACTER);
+        let relation = relation
+            .filter(|relation| readable(relation) && !relation.trim().is_empty())
+            .ok_or("has a link that does not say what it is")?;
+        if !relation
+            .split_ascii_whitespace()
+            .any(|r| r.eq_ignore_ascii_case("next"))
+        {
+            continue;
+        }
+        let url = url.trim();
+        if !readable(url) || next.is_some_and(|known| known != url) {
+            return Err("does not name one next page");
+        }
+        next = Some(url);
     }
-    None
+}
+
+/// The first parameter of a link, and what follows it from its separator on: a
+/// semicolon before the next one, or the comma before the next link. A
+/// separator inside a quoted string is text, and so is a quote after a
+/// backslash there. `None` when a quoted string does not end.
+fn parameter(text: &str) -> Option<(&str, &str)> {
+    let (mut quoted, mut escaped) = (false, false);
+    let end = text.find(|c: char| {
+        match c {
+            _ if std::mem::take(&mut escaped) => {}
+            '\\' => escaped = quoted,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        !quoted && matches!(c, ';' | ',')
+    });
+    (!quoted).then(|| text.split_at(end.unwrap_or(text.len())))
 }
 
 /// What follows `scheme://authority` in a URL: its path, query and fragment.

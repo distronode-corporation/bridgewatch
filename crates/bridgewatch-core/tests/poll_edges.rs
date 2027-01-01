@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bridgewatch_core::client::http::HttpResponse;
 use bridgewatch_core::client::{CiClient, ClientError, RequestRing, ScriptTransport};
 use bridgewatch_core::config::Config;
 use bridgewatch_core::poll::{CommitLookup, Poller};
@@ -137,6 +138,7 @@ async fn a_watch_whose_account_has_no_client_is_an_error_on_that_watch() {
         tick.snapshot.watches[0].error.as_deref(),
         Some("unknown account \"lab\"")
     );
+    assert_eq!(watch_said(&tick, "web"), (Some("unknown"), true));
     assert_eq!(
         tick.snapshot.errors,
         ["web: unknown account \"lab\""],
@@ -309,6 +311,486 @@ async fn a_child_whose_bridges_fail_is_an_error_and_is_not_walked_deeper() {
             .count(),
         1
     );
+}
+
+/// A watch with a deploy marker, asked every second whatever failed before.
+const DEPLOYS: &str = r#"
+[accounts.lab]
+token = { env = "TOK" }
+rate_limit_backoff = { max_secs = 1 }
+
+[[watches]]
+id = "web"
+account = "lab"
+project = 1
+ref = "main"
+deploy_markers = ["deploy"]
+poll = { live_secs = 1, idle_secs = 1 }
+"#;
+
+/// The same list row, changed since [`row`]: its pipeline is read again.
+fn moved(id: u64, status: &str) -> String {
+    row(id, status).replace("10:05:00Z", "10:06:00Z")
+}
+
+/// One poll of a pipeline: its list row, its jobs and its bridges.
+fn poll_of(t: &ScriptTransport, row: &str, jobs: &str, bridges: &str) {
+    t.reply("/projects/1/pipelines?", 200, &format!("[{row}]"));
+    t.reply("/pipelines/7/jobs", 200, &format!("[{jobs}]"));
+    t.reply("/pipelines/7/bridges", 200, &format!("[{bridges}]"));
+}
+
+/// The state of the one row, whether the JSON says it is incomplete, and what
+/// was announced.
+fn said(tick: &bridgewatch_core::poll::Tick) -> (&'static str, bool, Vec<&'static str>) {
+    let row = &tick.snapshot.watches[0].rows[0];
+    let json = serde_json::to_value(row).expect("a row encodes");
+    (
+        row.state.as_str(),
+        json["incomplete"] == true,
+        tick.notifications.iter().map(|n| n.kind.as_str()).collect(),
+    )
+}
+
+/// ⛔ Everything that was read is green and the deploy marker succeeded, but a
+/// child's list has more pages than are read, its jobs or the bridges it has
+/// itself, or more entries than a list may have. The missing part may hold the job that failed: no green verdict, an
+/// error, and no word of a deploy until a later tick reads all of it.
+#[tokio::test]
+async fn a_child_list_too_long_to_read_is_unknown_and_announces_nothing() {
+    for (depth, list, over) in [
+        (1, "/pipelines/8/jobs", "more than 100 pages"),
+        (2, "/pipelines/8/bridges", "more than 100 pages"),
+        (1, "/pipelines/8/jobs", "more than 10000 entries"),
+    ] {
+        let raw = format!("{DEPLOYS}dive = {{ bridges = \"*\", depth = {depth} }}\n");
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(&raw, &t);
+        poll_of(
+            &t,
+            &row(7, "running"),
+            &child_job(70, "deploy", "running"),
+            "",
+        );
+        assert_eq!(said(&poller.tick().await), ("running", false, vec![]));
+
+        let passed = child_job(70, "deploy", "success");
+        let child = bridge("trigger:child", 8);
+        poll_of(&t, &moved(7, "success"), &passed, &child);
+        if depth == 2 {
+            t.reply("/pipelines/8/jobs", 200, "[]");
+        }
+        if over.ends_with("entries") {
+            let green = child_job(80, "test", "success");
+            t.reply(list, 200, &format!("[{}]", vec![green; 10_001].join(",")));
+        } else {
+            for next in 2..=101 {
+                t.reply_with(
+                    list,
+                    HttpResponse {
+                        next_page: Some(next.to_string()),
+                        ..HttpResponse::plain(200, "[]")
+                    },
+                );
+            }
+        }
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), ("unknown", true, vec![]), "{list}");
+        assert_eq!(tick.snapshot.icon_state.as_str(), "unknown");
+        let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+        assert!(error.contains(over), "{error}");
+
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        poll_of(&t, &moved(7, "success"), &passed, &child);
+        t.reply(list, 200, "[]");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), ("deployed", false, vec!["deployed"]), "{list}");
+        assert_eq!(tick.snapshot.watches[0].error, None);
+        assert_eq!(t.remaining(), 0);
+    }
+}
+
+/// Two projects with one watch each, asked every second whatever failed before.
+const TWO: &str = r#"
+[accounts.lab]
+token = { env = "TOK" }
+rate_limit_backoff = { max_secs = 1 }
+
+[[watches]]
+id = "web"
+account = "lab"
+project = 1
+ref = "main"
+deploy_markers = ["deploy"]
+poll = { live_secs = 1, idle_secs = 1 }
+
+[[watches]]
+id = "api"
+account = "lab"
+project = 2
+ref = "main"
+deploy_markers = ["deploy"]
+poll = { live_secs = 1, idle_secs = 1 }
+"#;
+
+/// The icon state of one watch, and whether it has an error.
+fn watch_said(tick: &bridgewatch_core::poll::Tick, id: &str) -> (Option<&'static str>, bool) {
+    let watch = tick.snapshot.watches.iter().find(|w| w.id == id);
+    let watch = watch.expect("every watch is in every snapshot");
+    (watch.icon_state.map(|s| s.as_str()), watch.error.is_some())
+}
+
+/// The list of `project`: one pipeline `id`, which passed.
+fn listed(t: &ScriptTransport, project: u64, id: u64) {
+    let row = row(id, "success");
+    t.reply(
+        &format!("/projects/{project}/pipelines?"),
+        200,
+        &format!("[{row}]"),
+    );
+}
+
+/// [`listed`], and what is read of that pipeline: it deployed.
+fn deployed(t: &ScriptTransport, project: u64, id: u64) {
+    listed(t, project, id);
+    t.reply(
+        &format!("/pipelines/{id}/jobs"),
+        200,
+        &format!("[{}]", child_job(id * 10, "deploy", "success")),
+    );
+    t.reply(&format!("/pipelines/{id}/bridges"), 200, "[]");
+}
+
+/// ⛔ The list of a watch cannot be read, because it is over a limit or because
+/// the request failed. A newer pipeline may be on it, and it may have failed:
+/// the watch is `unknown`, whether it was green before or was never read, and
+/// so is the icon, however green the other watch is. No word of a recovery when
+/// it is read again.
+#[tokio::test]
+async fn a_watch_whose_list_cannot_be_read_is_unknown_and_no_green_one_hides_it() {
+    let too_long = format!("[{}]", vec![row(1, "success"); 10_001].join(","));
+    for (status, body) in [(200, too_long.as_str()), (503, "{}"), (429, "{}")] {
+        for seen_before in [true, false] {
+            let t = Arc::new(ScriptTransport::new());
+            let mut poller = scripted(TWO, &t);
+            deployed(&t, 2, 9);
+            if seen_before {
+                deployed(&t, 1, 7);
+                let tick = poller.tick().await;
+                assert_eq!(tick.snapshot.icon_state.as_str(), "deployed");
+                listed(&t, 2, 9);
+            }
+
+            t.reply("/projects/1/pipelines?", status, body);
+            let tick = poller.tick().await;
+            let case = format!("{status}, seen before: {seen_before}");
+            assert_eq!(watch_said(&tick, "web"), (Some("unknown"), true), "{case}");
+            assert_eq!(
+                watch_said(&tick, "api"),
+                (Some("deployed"), false),
+                "{case}"
+            );
+            assert_eq!(tick.snapshot.icon_state.as_str(), "unknown", "{case}");
+            assert!(tick.notifications.is_empty(), "{:?}", tick.notifications);
+            let web = &tick.snapshot.watches[0];
+            assert_eq!(web.rows.len(), usize::from(seen_before), "{case}");
+            for row in &web.rows {
+                assert_eq!((row.state.as_str(), row.incomplete), ("unknown", true));
+            }
+
+            // Still waiting to ask again: the same answer, not the old green.
+            listed(&t, 2, 9);
+            let tick = poller.tick().await;
+            assert_eq!(watch_said(&tick, "web"), (Some("unknown"), true), "{case}");
+            assert_eq!(tick.snapshot.icon_state.as_str(), "unknown", "{case}");
+
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            listed(&t, 2, 9);
+            if seen_before {
+                listed(&t, 1, 7);
+            } else {
+                deployed(&t, 1, 7);
+            }
+            let tick = poller.tick().await;
+            assert_eq!(
+                watch_said(&tick, "web"),
+                (Some("deployed"), false),
+                "{case}"
+            );
+            assert_eq!(tick.snapshot.icon_state.as_str(), "deployed", "{case}");
+            assert!(tick.notifications.is_empty(), "{:?}", tick.notifications);
+        }
+    }
+}
+
+/// The same for watches that never set the icon, when they are all that was
+/// asked for (`check --watch`).
+#[tokio::test]
+async fn a_selection_with_a_watch_that_was_never_read_is_unknown() {
+    let raw = TWO.replace("ref = \"main\"", "ref = \"main\"\nrole = \"secondary\"");
+    let t = Arc::new(ScriptTransport::new());
+    deployed(&t, 2, 9);
+    t.reply("/projects/1/pipelines?", 503, "{}");
+    let tick = scripted(&raw, &t).tick().await;
+    assert_eq!(watch_said(&tick, "web"), (None, true));
+    let selected = bridgewatch_core::verdict::Snapshot::icon_from_selection(&tick.snapshot.watches);
+    assert_eq!(selected.as_str(), "unknown");
+}
+
+/// A failure that was seen is one whatever the list that was not read holds,
+/// and so is a pipeline that was running: neither leaves the screen over a
+/// dropped connection. Everything else says that nothing failed.
+#[tokio::test]
+async fn what_a_watch_saw_fail_or_run_stands_when_its_list_cannot_be_read() {
+    for (job, status, before, after) in [
+        ("failed", "failed", "failed", "failed"),
+        ("running", "running", "running", "running"),
+        ("manual", "manual", "parked_gate", "unknown"),
+        ("canceled", "canceled", "canceled", "unknown"),
+        ("success", "success", "succeeded_no_deploy", "unknown"),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        poll_of(&t, &row(7, status), &child_job(70, "build", job), "");
+        assert_eq!(said(&poller.tick().await), (before, false, vec![]), "{job}");
+
+        t.reply("/projects/1/pipelines?", 502, "{}");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), (after, true, vec![]), "{job}");
+        assert_eq!(watch_said(&tick, "web"), (Some(after), true), "{job}");
+    }
+}
+
+/// ⛔ A pipeline that was green is read again because it moved, and that fails:
+/// what is cached is about the pipeline as it was, so it is not green any more.
+#[tokio::test]
+async fn a_refresh_that_fails_does_not_leave_an_earlier_green_standing() {
+    let t = Arc::new(ScriptTransport::new());
+    let mut poller = scripted(ONE, &t);
+    let build = child_job(70, "build", "success");
+    poll_of(&t, &row(7, "success"), &build, "");
+    assert_eq!(
+        said(&poller.tick().await),
+        ("succeeded_no_deploy", false, vec![])
+    );
+
+    t.reply(
+        "/projects/1/pipelines?",
+        200,
+        &format!("[{}]", moved(7, "failed")),
+    );
+    t.reply("/pipelines/7/jobs", 500, "{}");
+    t.reply("/pipelines/7/bridges", 200, "[]");
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("unknown", true, vec![]));
+    let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+    assert!(error.contains("500"), "{error}");
+}
+
+/// ⛔ The list says that a pipeline has ended, and its jobs cannot be read again:
+/// the one that ran on the last good read does not run any more, and a row that
+/// says so never ends. A failure that was seen stands, and so does a running job
+/// while the list says that the pipeline still runs.
+#[tokio::test]
+async fn a_pipeline_that_has_ended_is_not_running_because_its_jobs_cannot_be_read() {
+    let running = child_job(70, "build", "running");
+    let red = format!("{running},{}", child_job(71, "lint", "failed"));
+    for (jobs, listed, state, live) in [
+        (&running, "success", "unknown", false),
+        (&red, "failed", "failed", false),
+        (&running, "running", "running", true),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        poll_of(&t, &row(7, "running"), jobs, "");
+        assert!(poller.tick().await.snapshot.watches[0].rows[0].live);
+
+        let list = format!("[{}]", moved(7, listed));
+        t.reply("/projects/1/pipelines?", 200, &list);
+        t.reply("/pipelines/7/jobs", 403, "{}");
+        t.reply("/pipelines/7/bridges", 200, "[]");
+        let tick = poller.tick().await;
+        let row = &tick.snapshot.watches[0].rows[0];
+        let said = (row.state.as_str(), row.live, row.status.as_str());
+        assert_eq!(said, (state, live, listed));
+        assert!(row.incomplete);
+    }
+}
+
+/// ⛔ The deploy is out, and a child that still runs cannot be read, at no time. It may
+/// hold another deploy, so the row runs for as long as GitLab says that the child does,
+/// and no longer: then it is not known, for as long as the child cannot be read. The
+/// deploy is announced when it can, and not before.
+#[tokio::test]
+async fn a_child_that_is_never_answered_for_ends_in_unknown_and_not_in_running() {
+    let mut both = Vec::new();
+    for trigger in ["success", "canceled"] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(DEPLOYS, &t);
+        t.reply("/projects/1/pipelines?", 200, "[]");
+        poller.tick().await;
+        both.push((trigger, t, poller));
+    }
+    let deploy = child_job(70, "deploy", "success");
+    for (child, answer, state, live, announced) in [
+        ("running", 404, "running", true, vec![]),
+        ("running", 404, "running", true, vec![]),
+        ("success", 404, "unknown", false, vec![]),
+        ("success", 404, "unknown", false, vec![]),
+        ("success", 200, "deployed", false, vec!["deployed"]),
+    ] {
+        for (trigger, t, poller) in &mut both {
+            let case = format!("trigger {trigger}, child {child}: {answer}");
+            let ci = undepending("trigger:child", 8, child);
+            let ci = ci.replacen("success", trigger, 1);
+            poll_of(t, &row(7, trigger), &deploy, &ci);
+            t.reply("/pipelines/8/jobs", answer, "[]");
+            let tick = poller.tick().await;
+            let want = (state, answer != 200, announced.clone());
+            assert_eq!(said(&tick), want, "{case}");
+            assert_eq!(tick.snapshot.watches[0].rows[0].live, live, "{case}");
+            assert_eq!(t.remaining(), 0, "{case}");
+        }
+        // A request that was refused is asked again after a moment.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    }
+}
+
+/// A failure that was read is one whatever the missing list holds, and so is a
+/// job that is still running: one child that cannot be read hides neither.
+#[tokio::test]
+async fn what_was_read_of_a_pipeline_with_an_unreadable_child_still_counts() {
+    for (job, state, announced) in [
+        ("failed", "failed", vec!["blocking_failure"]),
+        ("running", "running", vec![]),
+        ("manual", "unknown", vec![]),
+        ("canceled", "unknown", vec![]),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        poll_of(&t, &row(7, "running"), "", "");
+        poller.tick().await;
+
+        let bridges = bridge("trigger:child", 8);
+        poll_of(
+            &t,
+            &moved(7, "success"),
+            &child_job(70, "build", job),
+            &bridges,
+        );
+        t.reply("/pipelines/8/jobs", 404, "{}");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), (state, true, announced), "{job}");
+        assert!(tick.snapshot.watches[0].error.is_some());
+    }
+}
+
+/// ⛔ A pipeline that says that it failed, with no job on its lists that did, is a
+/// failure and announced as one, also when it is a child that was not read. When
+/// its own lists were not read again, what is cached does not show what failed.
+#[tokio::test]
+async fn a_pipeline_that_says_it_failed_is_failed_when_its_own_lists_were_read() {
+    for (unread, state, incomplete, announced) in [
+        ("", "failed", false, vec!["blocking_failure"]),
+        (
+            "/pipelines/8/jobs",
+            "failed",
+            true,
+            vec!["blocking_failure"],
+        ),
+        ("/pipelines/7/jobs", "unknown", true, vec![]),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        let build = child_job(70, "build", "success");
+        poll_of(&t, &row(7, "running"), &build, "");
+        poller.tick().await;
+
+        let list = format!("[{}]", moved(7, "failed"));
+        t.reply("/projects/1/pipelines?", 200, &list);
+        let child = bridge("trigger:child", 8);
+        for (path, body) in [
+            ("/pipelines/7/jobs", &build),
+            ("/pipelines/7/bridges", &child),
+            ("/pipelines/8/jobs", &build),
+        ] {
+            let status = if path == unread { 404 } else { 200 };
+            t.reply(path, status, &format!("[{body}]"));
+        }
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), (state, incomplete, announced), "{unread}");
+        let failures = &tick.snapshot.watches[0].rows[0].failures;
+        assert_eq!(failures.is_empty(), state == "unknown", "{unread}");
+        assert!(failures.iter().all(|f| f == "pipeline failed"), "{unread}");
+    }
+}
+
+/// ⛔ A verdict script cannot see that a list is missing, so it is not asked
+/// about such a pipeline: `unknown`, whatever it would have said.
+#[tokio::test]
+async fn a_verdict_script_does_not_judge_a_pipeline_that_was_not_read_whole() {
+    let mut config = config(ONE);
+    config.verdict.script_source = Some("\"deployed\"".into());
+    let t = Arc::new(ScriptTransport::new());
+    let ring = RequestRing::new(50);
+    let mut poller =
+        Poller::with_clients(&config, clients(&config, &t, &ring), ring).expect("builds");
+    poll_of(&t, &row(7, "success"), "", "");
+    assert_eq!(said(&poller.tick().await).0, "deployed");
+
+    poll_of(&t, &moved(7, "success"), "", &bridge("trigger:child", 8));
+    t.reply("/pipelines/8/jobs", 500, "{}");
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("unknown", true, vec![]));
+    let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+    assert!(error.contains("500"), "{error}");
+
+    // Nothing cached and nothing read: nothing to ask it about either.
+    let t = Arc::new(ScriptTransport::new());
+    let ring = RequestRing::new(50);
+    let mut poller =
+        Poller::with_clients(&config, clients(&config, &t, &ring), ring).expect("builds");
+    t.reply(
+        "/projects/1/pipelines?",
+        200,
+        &format!("[{}]", row(7, "success")),
+    );
+    t.reply("/pipelines/7/jobs", 500, "{}");
+    assert_eq!(said(&poller.tick().await).0, "unknown");
+}
+
+/// ⛔ The deploy succeeded beside a job in a status this build does not know,
+/// which may be one that failed: `unknown`, and no word of the deploy. A verdict
+/// script is asked, because it sees the word and its author may know it.
+#[tokio::test]
+async fn a_status_this_build_does_not_know_announces_no_deploy() {
+    let deploy = child_job(70, "deploy", "success");
+    let odd = format!("{deploy},{}", child_job(71, "scan", "brand_new"));
+
+    let t = Arc::new(ScriptTransport::new());
+    let mut poller = scripted(DEPLOYS, &t);
+    poll_of(
+        &t,
+        &row(7, "running"),
+        &child_job(70, "deploy", "running"),
+        "",
+    );
+    assert_eq!(said(&poller.tick().await), ("running", false, vec![]));
+    poll_of(&t, &moved(7, "success"), &odd, "");
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("unknown", true, vec![]));
+    let why = tick.snapshot.watches[0].error.as_deref();
+    let why = why.expect("the watch says why");
+    assert!(why.starts_with("pipeline 7: a status bridgewatch does not know: scan (brand_new)."));
+
+    let mut config = config(DEPLOYS);
+    config.verdict.script_source = Some("\"canceled\"".into());
+    let t = Arc::new(ScriptTransport::new());
+    let ring = RequestRing::new(50);
+    let mut poller =
+        Poller::with_clients(&config, clients(&config, &t, &ring), ring).expect("builds");
+    poll_of(&t, &row(7, "success"), &odd, "");
+    assert_eq!(said(&poller.tick().await), ("canceled", false, vec![]));
 }
 
 #[test]
@@ -497,6 +979,325 @@ async fn a_grandchild_that_outlives_its_green_trigger_is_polled_until_it_settles
     assert_eq!(t.remaining(), 0);
 }
 
+/// The trigger job `trigger:child` of pipeline 7 and its child 8, which failed. The
+/// trigger job did as well when it waits for its child.
+fn failed_child(trigger: &str) -> String {
+    let both = bridge("trigger:child", 8).replace("success", "failed");
+    both.replacen("failed", trigger, 1)
+}
+
+/// ⛔ A child failed, and the user ignores every job in it that did. One of its own
+/// trigger jobs can have failed as well, and with `dive.depth = 1` those are not
+/// read. So they are asked for, in this case alone and once: green when none of them
+/// failed or when that one is ignored too, and not known while there is no answer.
+#[tokio::test]
+async fn a_child_that_failed_for_ignored_jobs_alone_is_asked_for_its_trigger_jobs_once() {
+    const LINT: &str = r#""lint" = "ignore""#;
+    const BOTH: &str = r#""lint" = "ignore", "trigger:slow" = "ignore""#;
+    let slow = |status: &str| {
+        let slow = bridge("trigger:slow", 9);
+        format!("[{}]", slow.replace("success", status))
+    };
+    let (passed, failed, odd) = (slow("success"), slow("failed"), slow("brand_new"));
+    let lint = format!("[{}]", child_job(80, "lint", "failed"));
+    let green = ("succeeded_no_deploy", false, vec!["finished"]);
+    let red = ("failed", false, vec!["blocking_failure"]);
+    let unknown = ("unknown", true, vec![]);
+    let doubt = ("failed", true, vec!["blocking_failure"]);
+    for trigger in ["failed", "success"] {
+        // One that is not known may have failed, so it is no excuse for the trigger
+        // job, and nothing is green beside it.
+        let (not_known, named) = match trigger {
+            "failed" => (&doubt, vec!["trigger:child"]),
+            _ => (&unknown, vec![]),
+        };
+        for (ignored, answer, want, failures) in [
+            (LINT, odd.as_str(), not_known, named),
+            (LINT, "[]", &green, vec![]),
+            (LINT, passed.as_str(), &green, vec![]),
+            (LINT, failed.as_str(), &red, vec!["trigger:slow"]),
+            (BOTH, failed.as_str(), &green, vec![]),
+        ] {
+            let case = format!("trigger {trigger}, {ignored}: {answer}");
+            let t = Arc::new(ScriptTransport::new());
+            let mut poller = scripted(&format!("{DEPLOYS}jobs = {{ {ignored} }}\n"), &t);
+            t.reply("/projects/1/pipelines?", 200, "[]");
+            poller.tick().await;
+
+            poll_of(&t, &row(7, trigger), "", &failed_child(trigger));
+            t.reply("/pipelines/8/jobs", 200, &lint);
+            t.reply("/pipelines/8/bridges", 200, answer);
+            let before = t.requests().len();
+            let tick = poller.tick().await;
+            assert_eq!(said(&tick), *want, "{case}");
+            assert_eq!(
+                tick.snapshot.watches[0].rows[0].failures, failures,
+                "{case}"
+            );
+            // The list, what 7 holds, and what 8 holds.
+            assert_eq!(t.requests().len() - before, 1 + 2 + 2, "{case}");
+
+            // All of it has settled: only the list is asked for again.
+            let list = format!("[{}]", row(7, trigger));
+            t.reply("/projects/1/pipelines?", 200, &list);
+            let before = t.requests().len();
+            assert_eq!(
+                said(&poller.tick().await),
+                (want.0, want.1, vec![]),
+                "{case}"
+            );
+            assert_eq!(t.requests().len() - before, 1, "{case}");
+            assert_eq!(t.remaining(), 0, "{case}");
+        }
+
+        // No answer: not known, nothing is said, and it is asked for again.
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(&format!("{DEPLOYS}jobs = {{ {LINT} }}\n"), &t);
+        t.reply("/projects/1/pipelines?", 200, "[]");
+        poller.tick().await;
+        poll_of(&t, &row(7, trigger), "", &failed_child(trigger));
+        t.reply("/pipelines/8/jobs", 200, &lint);
+        t.reply("/pipelines/8/bridges", 503, "{}");
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), ("unknown", true, vec![]), "trigger {trigger}");
+        let error = tick.snapshot.watches[0].error.clone().unwrap_or_default();
+        assert!(error.contains("503"), "{error}");
+
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        poll_of(&t, &row(7, trigger), "", &failed_child(trigger));
+        t.reply("/pipelines/8/bridges", 200, "[]");
+        assert_eq!(said(&poller.tick().await), green, "trigger {trigger}");
+        assert_eq!(t.remaining(), 0, "trigger {trigger}");
+    }
+}
+
+/// And for no other one: not for a child that failed for a job that counts, that
+/// failed and no job says why, or that passed.
+#[tokio::test]
+async fn no_other_child_is_asked_for_its_trigger_jobs() {
+    for (child, jobs) in [
+        ("failed", vec![("unit", "failed")]),
+        ("failed", vec![("lint", "failed"), ("unit", "failed")]),
+        ("failed", vec![("lint", "success")]),
+        ("failed", vec![]),
+        ("success", vec![("lint", "failed")]),
+    ] {
+        let case = format!("child {child}: {jobs:?}");
+        let jobs = jobs.iter().zip(80..);
+        let jobs: Vec<String> = jobs.map(|((n, s), id)| child_job(id, n, s)).collect();
+        let t = Arc::new(ScriptTransport::new());
+        let trigger = undepending("trigger:child", 8, child);
+        poll_of(&t, &row(7, "success"), "", &trigger);
+        t.reply("/pipelines/8/jobs", 200, &format!("[{}]", jobs.join(",")));
+        let raw = format!("{DEPLOYS}jobs = {{ \"lint\" = \"ignore\" }}\n");
+        scripted(&raw, &t).tick().await;
+        assert_eq!(t.requests().len(), 1 + 2 + 1, "{case}");
+        assert_eq!(t.remaining(), 0, "{case}");
+    }
+}
+
+/// ⛔ A child is run again between two polls and ends as it did before: the same id, the
+/// same status, and another job that failed. With `strategy: depend` its trigger job and
+/// the parent ran again with it, so the row is read again, and the child has to be too:
+/// a job that is ignored was why it failed the first time and is not any more. Only the
+/// time of the child's last change says so.
+#[tokio::test]
+async fn a_child_that_ends_the_same_way_again_is_read_again() {
+    let t = Arc::new(ScriptTransport::new());
+    let raw = format!("{DEPLOYS}jobs = {{ \"lint\" = \"ignore\" }}\n");
+    let mut poller = scripted(&raw, &t);
+    t.reply("/projects/1/pipelines?", 200, "[]");
+    poller.tick().await;
+
+    let changed = |at: &str| {
+        let status = r#""ref":"main","#;
+        failed_child("failed").replace(status, &format!(r#"{status}"updated_at":"{at}","#))
+    };
+    let jobs = |lint: &str, build: &str| {
+        let lint = child_job(80, "lint", lint);
+        format!("[{lint},{}]", child_job(81, "build", build))
+    };
+    poll_of(&t, &row(7, "failed"), "", &changed("2026-11-01T10:05:00Z"));
+    t.reply("/pipelines/8/jobs", 200, &jobs("failed", "success"));
+    t.reply("/pipelines/8/bridges", 200, "[]");
+    let green = ("succeeded_no_deploy", false, vec!["finished"]);
+    assert_eq!(said(&poller.tick().await), green);
+
+    poll_of(
+        &t,
+        &moved(7, "failed"),
+        "",
+        &changed("2026-11-01T10:06:00Z"),
+    );
+    t.reply("/pipelines/8/jobs", 200, &jobs("success", "failed"));
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("failed", false, vec!["blocking_failure"]));
+    assert_eq!(tick.snapshot.watches[0].rows[0].failures, ["build"]);
+    assert_eq!(t.remaining(), 0);
+
+    // The row is read again and the child has not changed: it is not asked for.
+    poll_of(&t, &row(7, "failed"), "", &changed("2026-11-01T10:06:00Z"));
+    assert_eq!(said(&poller.tick().await), ("failed", false, vec![]));
+    assert_eq!(t.remaining(), 0);
+}
+
+/// ⛔ The child of a trigger job that is ignored is never asked for, at no level: nothing
+/// in it counts, a deploy in it included, and one that the token cannot see made the
+/// whole row unknown.
+#[tokio::test]
+async fn the_child_of_an_ignored_trigger_job_is_not_asked_for() {
+    for (trigger, child) in [
+        ("success", "success"),
+        ("success", "running"),
+        ("failed", "failed"),
+        ("success", "failed"),
+    ] {
+        for deeper in [false, true] {
+            let case = format!("trigger {trigger}, child {child}, deeper {deeper}");
+            let t = Arc::new(ScriptTransport::new());
+            let raw = format!(
+                "{DEPLOYS}jobs = {{ \"trigger:other\" = \"ignore\" }}\ndive = {{ depth = 2 }}\n"
+            );
+            let other = undepending("trigger:other", 9, child);
+            let other = other.replacen("\"success\"", &format!("\"{trigger}\""), 1);
+            // The parent says what its own trigger job says.
+            let own = if deeper { "success" } else { trigger };
+            if deeper {
+                poll_of(&t, &row(7, own), "", &bridge("trigger:child", 8));
+                t.reply("/pipelines/8/jobs", 200, "[]");
+                t.reply("/pipelines/8/bridges", 200, &format!("[{other}]"));
+            } else {
+                poll_of(&t, &row(7, own), "", &other);
+            }
+            t.reply("/pipelines/9/jobs", 403, "{}");
+            let tick = scripted(&raw, &t).tick().await;
+            let watch = &tick.snapshot.watches[0];
+            assert_eq!(
+                said(&tick),
+                ("succeeded_no_deploy", false, vec![]),
+                "{case}"
+            );
+            assert_eq!(watch.error, None, "{case}");
+            assert_eq!(t.remaining(), 1, "{case}: only the refusal is left");
+        }
+    }
+}
+
+/// ⛔ A row that is green because the user ignores what failed is read again, and
+/// that fails for one tick. It is not known then. A request that failed is no alarm,
+/// and the next good tick is no fix.
+#[tokio::test]
+async fn a_tick_that_cannot_read_an_ignored_failure_again_raises_no_alarm() {
+    let t = Arc::new(ScriptTransport::new());
+    let raw = format!("{DEPLOYS}jobs = {{ \"lint\" = \"ignore\" }}\n");
+    let mut poller = scripted(&raw, &t);
+    t.reply("/projects/1/pipelines?", 200, "[]");
+    poller.tick().await;
+
+    let lint = format!("[{}]", child_job(80, "lint", "failed"));
+    poll_of(&t, &row(7, "failed"), "", &failed_child("failed"));
+    t.reply("/pipelines/8/jobs", 200, &lint);
+    t.reply("/pipelines/8/bridges", 200, "[]");
+    let tick = poller.tick().await;
+    assert_eq!(
+        said(&tick),
+        ("succeeded_no_deploy", false, vec!["finished"])
+    );
+
+    let list = format!("[{}]", moved(7, "failed"));
+    t.reply("/projects/1/pipelines?", 200, &list);
+    t.reply("/pipelines/7/jobs", 503, "{}");
+    t.reply("/pipelines/7/bridges", 200, "[]");
+    assert_eq!(said(&poller.tick().await), ("unknown", true, vec![]));
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    poll_of(&t, &moved(7, "failed"), "", &failed_child("failed"));
+    let tick = poller.tick().await;
+    assert_eq!(said(&tick), ("succeeded_no_deploy", false, vec![]));
+    assert_eq!(t.remaining(), 0);
+}
+
+/// ⛔ A job that failed is run again while its pipeline goes on. GitLab lists the new
+/// attempt and not the old one, so nothing has failed any more, in the row's own
+/// pipeline and in a child under a trigger job that does not wait. The alarm was
+/// raised while the pipeline still ran: when the attempt passes, "fixed again" is
+/// said once, and when it fails too, nothing is said again. A restart at any point
+/// changes neither.
+#[tokio::test]
+async fn a_failed_job_that_is_run_again_is_no_failure_and_its_pass_is_said_once() {
+    for case in 0..2 * 2 * 5 {
+        let (in_child, passes, restart_before) = (case % 2 == 0, case / 2 % 2 == 0, case / 4);
+        let case = format!("in a child {in_child}, passes {passes}, restart {restart_before}");
+        let (last, end, news) = match passes {
+            true => ("success", "succeeded_no_deploy", vec!["recovered"]),
+            false => ("failed", "failed", vec![]),
+        };
+        let t = Arc::new(ScriptTransport::new());
+        let file = TempPath::new("bw-poll-edges-retry");
+        let start = || scripted(DEPLOYS, &t).with_ledger(file.0.clone());
+        let mut poller = start();
+        t.reply("/projects/1/pipelines?", 200, "[]");
+        poller.tick().await;
+
+        // The attempt's job id and status, the other job, the pipeline they are in,
+        // and then what the row says, whether it is live and what is announced.
+        let steps = [
+            (
+                (81, "failed"),
+                "running",
+                "running",
+                "failed",
+                true,
+                vec!["blocking_failure"],
+            ),
+            (
+                (83, "pending"),
+                "running",
+                "running",
+                "running",
+                true,
+                vec![],
+            ),
+            (
+                (83, "running"),
+                "success",
+                "running",
+                "running",
+                true,
+                vec![],
+            ),
+            ((83, last), "success", last, end, false, news),
+            ((83, last), "success", last, end, false, vec![]),
+        ];
+        for (step, (attempt, other, whole, state, live, news)) in steps.into_iter().enumerate() {
+            let case = format!("{case}, step {step}");
+            if step == restart_before {
+                poller = start();
+            }
+            let attempt = child_job(attempt.0, "lint", attempt.1);
+            let jobs = format!("{attempt},{}", child_job(82, "build", other));
+            let own = if in_child { "success" } else { whole };
+            if step == 4 && restart_before != 4 {
+                // It has settled: the list alone.
+                let list = format!("[{}]", row(7, own));
+                t.reply("/projects/1/pipelines?", 200, &list);
+            } else if in_child {
+                let trigger = undepending("trigger:child", 8, whole);
+                poll_of(&t, &row(7, own), "", &trigger);
+                t.reply("/pipelines/8/jobs", 200, &format!("[{jobs}]"));
+            } else {
+                poll_of(&t, &row(7, own), &jobs, "");
+            }
+            let tick = poller.tick().await;
+            assert_eq!(said(&tick), (state, false, news), "{case}");
+            let row = &tick.snapshot.watches[0].rows[0];
+            assert_eq!(row.live, live, "{case}");
+            assert_eq!(row.failures.is_empty(), state != "failed", "{case}");
+            assert_eq!(t.remaining(), 0, "{case}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_deploy_older_than_a_full_history_is_not_learned_and_nothing_is_written() {
     let file = TempPath::new("bw-poll-edges-eta");
@@ -607,7 +1408,7 @@ async fn a_list_that_fails_keeps_the_last_frame_or_is_a_bare_error() {
     t.reply("/projects/1/pipelines?", 500, "{}");
     let first = scripted(ONE, &t).tick().await;
     assert!(first.snapshot.watches[0].rows.is_empty());
-    assert!(first.snapshot.watches[0].error.is_some());
+    assert_eq!(watch_said(&first, "web"), (Some("unknown"), true));
 
     let t = Arc::new(ScriptTransport::new());
     t.reply(
@@ -626,7 +1427,7 @@ async fn a_list_that_fails_keeps_the_last_frame_or_is_a_bare_error() {
         1,
         "the last frame is kept"
     );
-    assert!(failed.snapshot.watches[0].error.is_some());
+    assert_eq!(watch_said(&failed, "web"), (Some("unknown"), true));
 
     let t = Arc::new(ScriptTransport::new());
     t.reply("/user", 200, r#"{"id":1,"username":"ada"}"#);
@@ -642,121 +1443,6 @@ async fn a_list_that_fails_keeps_the_last_frame_or_is_a_bare_error() {
     let tick = poller.tick().await;
     assert!(tick.snapshot.watches[0].error.is_some());
     assert!(!tick.polled.contains("web"), "no list was sent");
-}
-
-/// Two primary watches on one account, polled every second.
-const TWO: &str = r#"
-[accounts.lab]
-token = { env = "TOK" }
-
-[[watches]]
-id = "web"
-account = "lab"
-project = 1
-ref = "main"
-poll = { live_secs = 1, idle_secs = 1 }
-
-[[watches]]
-id = "api"
-account = "lab"
-project = 2
-ref = "main"
-poll = { live_secs = 1, idle_secs = 1 }
-"#;
-
-/// A list answer with one settled pipeline, and its two detail answers.
-fn settled(t: &ScriptTransport, project: u64, id: u64, status: &str) {
-    let list = format!("/projects/{project}/pipelines?");
-    t.reply(&list, 200, &format!("[{}]", row(id, status)));
-    t.reply(&format!("/pipelines/{id}/jobs"), 200, "[]");
-    t.reply(&format!("/pipelines/{id}/bridges"), 200, "[]");
-}
-
-/// One green watch beside one that was never read is not "all green".
-#[tokio::test]
-async fn a_primary_watch_never_read_keeps_a_green_one_from_speaking_for_both() {
-    let t = Arc::new(ScriptTransport::new());
-    settled(&t, 1, 7, "success");
-    t.reply("/projects/2/pipelines?", 500, "{}");
-    let s = scripted(TWO, &t).tick().await.snapshot;
-    assert_eq!(
-        s.watches[0].icon_state.unwrap().as_str(),
-        "succeeded_no_deploy"
-    );
-    assert_eq!(s.watches[1].icon_state.unwrap().as_str(), "unknown");
-    assert!(s.watches[1].error.is_some());
-    assert_eq!(s.icon_state.as_str(), "unknown");
-
-    // A failure that was read is louder than what was not.
-    let t = Arc::new(ScriptTransport::new());
-    settled(&t, 1, 7, "failed");
-    t.reply("/projects/2/pipelines?", 500, "{}");
-    let s = scripted(TWO, &t).tick().await.snapshot;
-    assert_eq!(s.icon_state.as_str(), "failed");
-}
-
-/// A watch that has been read keeps its verdict through one failed list and
-/// stops counting as green at the second in a row; its rows stay throughout.
-#[tokio::test]
-async fn a_read_watch_stops_counting_as_green_after_two_missed_reads_in_a_row() {
-    const { assert!(bridgewatch_core::poll::MISSED_READS == 2) };
-    let t = Arc::new(ScriptTransport::new());
-    let list = "/projects/1/pipelines?";
-    settled(&t, 1, 7, "success");
-    t.reply(list, 503, "{}");
-    t.reply(list, 200, &format!("[{}]", row(7, "success")));
-    t.reply(list, 503, "{}");
-    t.reply(list, 503, "{}");
-    let one = TWO.split("[[watches]]\nid = \"api\"").next().unwrap();
-    let mut poller = scripted(one, &t);
-    // Long enough for the backoff after one error to have passed.
-    let wait = || tokio::time::sleep(std::time::Duration::from_millis(2_100));
-
-    let mut seen = Vec::new();
-    for step in 0..5 {
-        if step == 2 || step == 4 {
-            wait().await;
-        }
-        let s = poller.tick().await.snapshot;
-        assert_eq!(s.watches[0].rows.len(), 1, "step {step}");
-        seen.push((s.icon_state.as_str(), s.watches[0].error.is_some()));
-    }
-    assert_eq!(
-        seen,
-        [
-            ("succeeded_no_deploy", false),
-            ("succeeded_no_deploy", true),
-            ("succeeded_no_deploy", false),
-            ("succeeded_no_deploy", true),
-            ("unknown", true),
-        ]
-    );
-}
-
-/// A failure already seen stays on the tray while its watch cannot be read,
-/// and a named secondary watch follows the same rule as a primary one.
-#[tokio::test]
-async fn an_unreadable_watch_keeps_its_failure_and_a_secondary_one_is_never_green() {
-    for (role, status, primary, selected) in [
-        ("primary", "failed", "failed", "failed"),
-        ("secondary", "success", "unknown", "unknown"),
-        ("secondary", "failed", "unknown", "failed"),
-    ] {
-        let t = Arc::new(ScriptTransport::new());
-        settled(&t, 1, 7, status);
-        t.reply("/projects/1/pipelines?", 503, "{}");
-        t.reply("/projects/1/pipelines?", 503, "{}");
-        let raw = TWO.split("[[watches]]\nid = \"api\"").next().unwrap();
-        let mut poller = scripted(&format!("{raw}role = \"{role}\"\n"), &t);
-        poller.tick().await;
-        poller.tick().await;
-        tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
-        let s = poller.tick().await.snapshot;
-        assert_eq!(s.icon_state.as_str(), primary, "{role} {status}");
-        let named = bridgewatch_core::verdict::Snapshot::icon_from_selection(&s.watches);
-        assert_eq!(named.as_str(), selected, "{role} {status}");
-        assert_eq!(s.watches[0].rows.len(), 1);
-    }
 }
 
 /// A GitHub sign-in's 404 carries the hint about the app's installations.
