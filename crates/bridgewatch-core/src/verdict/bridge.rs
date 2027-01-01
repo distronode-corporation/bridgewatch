@@ -107,6 +107,67 @@ pub fn own_class(bridge: &Bridge, rules: &WatchRules) -> JobClass {
     classify_parts(&bridge.name, &bridge.status, bridge.allow_failure, rules)
 }
 
+/// Whether something of ONE pipeline that `ignore` takes out of the verdict has
+/// a status like this: then that is why the pipeline has it, and it says no more
+/// about the rest than the user asked to hear.
+///
+/// ⛔ `jobs` and `bridges` are the pipeline's own lists. A pipeline has its status
+/// from them and from nothing else: a job further down explains what its own
+/// pipeline says, and a trigger job counts with its own status, not its child's.
+pub(super) fn ignored_has(
+    jobs: &[Job],
+    bridges: &[Bridge],
+    rules: &WatchRules,
+    like: impl Fn(&Status) -> bool,
+) -> bool {
+    let ignored = |class: JobClass| class == JobClass::Ignored;
+    jobs.iter()
+        .any(|j| like(&j.status) && ignored(classify(j, rules)))
+        || bridges
+            .iter()
+            .any(|b| like(&b.status) && ignored(own_class(b, rules)))
+}
+
+/// Whether a pipeline says that it failed and nothing on its own lists is why.
+///
+/// ⛔ A job or a trigger job with its own `allow_failure` never makes its pipeline
+/// fail, so it is not why, whatever the rules say about it. One without it is, also
+/// when `ignore` or `warning` takes it out: then the user has said what the failure
+/// is worth. Of one without a reason nobody has, and it is a failure.
+pub(super) fn failed_itself(status: &Status, jobs: &[Job], bridges: &[Bridge]) -> bool {
+    status.is_failed()
+        && !jobs
+            .iter()
+            .any(|j| j.status.is_failed() && !j.allow_failure)
+        && !bridges
+            .iter()
+            .any(|b| b.status.is_failed() && !b.allow_failure)
+}
+
+/// The status this build does not know that a bridge has and that nothing
+/// explains: its trigger job's own, else its child's.
+///
+/// The child's is explained by the SAME one on something in the child that
+/// `ignore` takes out ([`ignored_has`]). The trigger job's is explained with it
+/// when it is the child's too (on GitHub the two are one run). Where they differ,
+/// the child's jobs say nothing about the trigger's.
+pub(super) fn unexplained<'a>(
+    bridge: &'a Bridge,
+    child_jobs: Option<&[Job]>,
+    child_bridges: &[Bridge],
+    rules: &WatchRules,
+) -> Option<&'a str> {
+    let child = &bridge.downstream_pipeline.as_ref()?.status;
+    let explained =
+        child_jobs.is_some_and(|jobs| ignored_has(jobs, child_bridges, rules, |s| s == child));
+    match (&bridge.status, child) {
+        (own, _) if explained && own == child => None,
+        (Status::Unknown(own), _) => Some(own),
+        (_, Status::Unknown(word)) if !explained => Some(word),
+        _ => None,
+    }
+}
+
 /// Resolve a bridge.
 ///
 /// `child_jobs` is `None` when the bridge was not walked into, either because
@@ -114,17 +175,19 @@ pub fn own_class(bridge: &Bridge, rules: &WatchRules) -> JobClass {
 /// case the verdict comes from the trigger job's own status, which is all the
 /// information there is.
 ///
-/// `nested` holds the verdicts of the child's *own* bridges, which exist only
-/// when `dive.depth` took the walk past this level. A child whose grandchild
-/// bridge is dead cannot honestly read `passed`.
+/// `child_bridges` are the child's *own* bridges and `nested` their verdicts,
+/// without the ignored ones. Both exist only when `dive.depth` took the walk past
+/// this level. A child whose grandchild bridge is dead cannot honestly read
+/// `passed`.
 pub fn verdict(
     bridge: &Bridge,
     child_jobs: Option<&[Job]>,
+    child_bridges: &[Bridge],
     nested: &[(String, BridgeVerdict)],
     rules: &WatchRules,
 ) -> BridgeVerdict {
     reconcile(
-        raw_verdict(bridge, child_jobs, nested, rules),
+        raw_verdict(bridge, child_jobs, child_bridges, nested, rules),
         own_class(bridge, rules),
         &bridge.name,
     )
@@ -166,6 +229,7 @@ fn reconcile(raw: BridgeVerdict, own: JobClass, name: &str) -> BridgeVerdict {
 fn raw_verdict(
     bridge: &Bridge,
     child_jobs: Option<&[Job]>,
+    child_bridges: &[Bridge],
     nested: &[(String, BridgeVerdict)],
     rules: &WatchRules,
 ) -> BridgeVerdict {
@@ -226,10 +290,14 @@ fn raw_verdict(
     }
     let nested_live = nested.iter().any(|(_, v)| v.is_live());
     let any_live = classified.iter().any(|(c, _)| c.is_live()) || nested_live;
+    // ⛔ Whatever the trigger job says. A green one that does not wait for its child
+    // read as passed over a child that had failed for a reason nothing here shows:
+    // a trigger job of its own, say, which `dive.depth = 1` does not read.
+    let failed_itself = failed_itself(&downstream.status, jobs, child_bridges);
 
     // The table in the README, in order. Cancellation is checked first because a
     // cancelled child leaves half-run jobs that would otherwise read as gaps.
-    if bridge.status.is_not_built() && blocking.is_empty() {
+    if bridge.status.is_not_built() && blocking.is_empty() && !failed_itself {
         return match bridge.status {
             Status::Skipped => BridgeVerdict::Skipped,
             _ => BridgeVerdict::Canceled,
@@ -239,11 +307,15 @@ fn raw_verdict(
     // the child exists, so a green trigger over a live child is a live lane and
     // not a passed one. The child PIPELINE's status decides that, never a job's:
     // GitLab can leave a job `created` for good in a pipeline that has settled.
-    if bridge.status.is_live() || (bridge.status.is_success() && downstream.status.is_live()) {
+    // The same under a trigger job in a status this build does not know.
+    let trigger_unknown = matches!(bridge.status, Status::Unknown(_));
+    if bridge.status.is_live()
+        || ((bridge.status.is_success() || trigger_unknown) && downstream.status.is_live())
+    {
         if any_live {
             return BridgeVerdict::Running;
         }
-        if !blocking.is_empty() {
+        if !blocking.is_empty() || failed_itself {
             return BridgeVerdict::Failed { jobs: blocking };
         }
         if !gates.is_empty() {
@@ -251,43 +323,11 @@ fn raw_verdict(
         }
         return BridgeVerdict::Running;
     }
-    if !blocking.is_empty() {
+    // With no job to name when the trigger job or the child says it alone: the
+    // child was cancelled out from under the trigger job, or the failure is in a
+    // grandchild this dive did not reach.
+    if !blocking.is_empty() || bridge.status.is_failed() || failed_itself {
         return BridgeVerdict::Failed { jobs: blocking };
-    }
-    if bridge.status.is_failed() {
-        // The trigger job failed but nothing in the child is a blocking failure:
-        // the child was cancelled out from under it, or the failure is in a
-        // grandchild this dive did not reach.
-        return BridgeVerdict::Failed { jobs: Vec::new() };
-    }
-    // A status this build does not know, on the child or on the trigger job (on
-    // GitHub the two are one run), is explained by one of the child's jobs that
-    // `ignore` takes out and that has the same one.
-    let explained = |status: &Status| {
-        matches!(status, Status::Unknown(_))
-            && jobs
-                .iter()
-                .any(|j| j.status == *status && classify(j, rules) == JobClass::Ignored)
-    };
-    if bridge.status.is_success() || explained(&bridge.status) {
-        // The same again one level down: the child has settled green over a
-        // grandchild that has not.
-        if nested_live {
-            return BridgeVerdict::Running;
-        }
-        // ⛔ Every job passed and the child ended in a status that is not known. It
-        // may be one that says "failed", and it was gone once the jobs were read.
-        if let Status::Unknown(status) = &downstream.status
-            && !explained(&downstream.status)
-        {
-            return BridgeVerdict::Unknown {
-                status: status.clone(),
-            };
-        }
-        if !warnings.is_empty() {
-            return BridgeVerdict::PassedWithWarnings { jobs: warnings };
-        }
-        return BridgeVerdict::Passed;
     }
     if bridge.status.is_gate() {
         let mut jobs = gates;
@@ -296,7 +336,24 @@ fn raw_verdict(
         }
         return BridgeVerdict::AwaitingGate { jobs };
     }
-    from_status_only(&bridge.status, downstream)
+    // What is left is a trigger job that is green, or in a status this build does
+    // not know. The same again one level down: the child has settled green over a
+    // grandchild that has not.
+    if nested_live {
+        return BridgeVerdict::Running;
+    }
+    // ⛔ Every job passed and the child, or its trigger job, ended in a status that
+    // is not known. It may be one that says "failed", and it was gone once the jobs
+    // were read.
+    if let Some(status) = unexplained(bridge, child_jobs, child_bridges, rules) {
+        return BridgeVerdict::Unknown {
+            status: status.to_string(),
+        };
+    }
+    if !warnings.is_empty() {
+        return BridgeVerdict::PassedWithWarnings { jobs: warnings };
+    }
+    BridgeVerdict::Passed
 }
 
 /// The verdict for a trigger job that has no child pipeline.
@@ -332,9 +389,13 @@ fn from_status_only(
     // trigger goes `success` the instant the child is created, so the child's
     // own status is the better signal when the two disagree.
     // A settled child under a still-live trigger job is the more useful answer:
-    // a `pending` trigger whose child is `manual` is parked, not working.
-    let disagrees = (status.is_live() && !downstream.status.is_live())
-        || (status.is_success() && !downstream.status.is_success());
+    // a `pending` trigger whose child is `manual` is parked, not working. A child
+    // that failed is a failure whatever the trigger job says, and one that still
+    // runs is asked before a status this build does not know.
+    let disagrees = downstream.status.is_failed()
+        || (status.is_live() && !downstream.status.is_live())
+        || (status.is_success() && !downstream.status.is_success())
+        || (matches!(status, Status::Unknown(_)) && downstream.status.is_live());
     let effective = if disagrees {
         &downstream.status
     } else {

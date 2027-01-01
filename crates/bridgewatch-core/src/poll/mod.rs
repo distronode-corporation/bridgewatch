@@ -1144,9 +1144,8 @@ async fn poll_watch(
     // failed, or the refresh of what is cached did. Every one of them is
     // planned again next tick, so this is asked afresh each time.
     let mut unread = RowErrors::new();
-    // Those of them that the list says have ended, and of which nothing newer
-    // than the last good read is there.
-    let mut ended: HashSet<u64> = HashSet::new();
+    // Those of them of which nothing newer than the last good read is there.
+    let mut stale: HashSet<u64> = HashSet::new();
 
     // ⛔ Fetched side by side, then applied one at a time in the plan's order,
     // which is the order the sequential loop used. Nothing below may move into
@@ -1194,9 +1193,7 @@ async fn poll_watch(
                 state.policy.on_error(&e);
                 error.get_or_insert_with(|| e.to_string());
                 unread.insert(row.id, vec![e]);
-                if !row.status.is_live() {
-                    ended.insert(row.id);
-                }
+                stale.insert(row.id);
             }
         }
     }
@@ -1212,7 +1209,13 @@ async fn poll_watch(
                 let mut detail = entry.detail.clone();
                 // The list was read: how the pipeline itself is doing is not old.
                 detail.pipeline = row.clone();
-                (detail, DetailSource::Partial)
+                let old = stale.contains(&row.id);
+                let source = if old {
+                    DetailSource::Stale
+                } else {
+                    DetailSource::Partial
+                };
+                (detail, source)
             }
             Some(entry) => (entry.detail.clone(), DetailSource::Fetched),
             // Every uncached row was planned, so one with nothing cached is one
@@ -1229,7 +1232,7 @@ async fn poll_watch(
         // since does not run any more. Shown as running, a pipeline whose jobs can
         // never be read again ran for ever, and a `wait` without a timeout with
         // it. A failure that was seen stands.
-        if ended.contains(&row.id) {
+        if stale.contains(&row.id) && !row.status.is_live() {
             view.live = false;
             if view.state == IconState::Running {
                 view.state = IconState::Unknown;

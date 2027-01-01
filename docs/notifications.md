@@ -67,8 +67,10 @@ restart.
 
 A failure that is not fixed yet is remembered with its pipeline and with what the watch
 shows (its project, branch and the other settings that pick its pipelines). Only that
-pipeline or a newer one can fix it, and a watch that you point at another branch starts
-afresh there.
+pipeline or a newer one can fix it. A watch that you point at another branch starts a new
+failure history there: a green pipeline of the new branch does not fix the failure of the old
+one. It does not start silently, though. Pipelines of the new branch that ended before are new
+to the watch, and can be announced once.
 
 The ledger keeps about 2000 records and drops those of the oldest pipelines first, but none
 of a pipeline that a primary watch of any process last had on screen.
@@ -82,7 +84,11 @@ can hold a token: two accounts with the same name and server that run the same p
 with different arguments count as one.
 
 After an upgrade from 2.3.0 or older, whose ledgers name the account alone, a warning
-already given is not repeated, and the rest of the ledger is used as it is. Where two
+already given is not repeated, and the rest of the ledger is used as it is. One record is not
+carried over: up to 2.4.0 a ledger says that a watch is failing, but not which pipeline failed.
+No later pipeline can be told to be its fix, so the record is dropped. A pipeline that still
+fails on the first poll after the upgrade is remembered with its number, and its fix is
+announced. One that is fixed by then is not, so "fixed again" can be missed once. Where two
 configurations did share an account name, the first of them to have that warning takes the
 old record, so its own warning can be missed once in the notifications; the popover still
 shows it. An older version that reads the newer ledger ignores the newer records and may

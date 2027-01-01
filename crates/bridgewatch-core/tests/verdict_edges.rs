@@ -80,6 +80,7 @@ mod bridges {
             &trigger("trigger:web", "failed", Some("failed")),
             Some(&jobs),
             &[],
+            &[],
             &r,
         );
         assert_eq!(
@@ -97,6 +98,7 @@ mod bridges {
             let v = bridge::verdict(
                 &trigger("trigger:web", status, Some(status)),
                 Some(&[]),
+                &[],
                 &[],
                 &r,
             );
@@ -125,6 +127,7 @@ mod bridges {
         let v = bridge::verdict(
             &trigger("trigger:apps", "success", Some("success")),
             Some(&[]),
+            &[],
             &nested,
             &r,
         );
@@ -142,9 +145,37 @@ mod bridges {
             &trigger("trigger:web", "skipped", Some("skipped")),
             Some(&[]),
             &[],
+            &[],
             &rules(""),
         );
         assert_eq!(v, BridgeVerdict::Skipped);
+    }
+
+    /// The child says that it failed and nothing that was read of it is why.
+    #[test]
+    fn a_child_that_says_it_failed_is_failed_whatever_its_trigger_says() {
+        let passed = [job(1, "build", "success")];
+        for status in [
+            "success",
+            "running",
+            "failed",
+            "canceled",
+            "skipped",
+            "manual",
+            "brand_new",
+        ] {
+            for jobs in [None, Some(&passed[..0]), Some(&passed[..])] {
+                let v = bridge::verdict(
+                    &trigger("trigger:web", status, Some("failed")),
+                    jobs,
+                    &[],
+                    &[],
+                    &rules(""),
+                );
+                let failed = BridgeVerdict::Failed { jobs: vec![] };
+                assert_eq!(v, failed, "trigger {status}, {jobs:?}");
+            }
+        }
     }
 
     #[test]
@@ -153,6 +184,7 @@ mod bridges {
         let v = bridge::verdict(
             &trigger("trigger:web", "running", Some("failed")),
             Some(&jobs),
+            &[],
             &[],
             &rules(""),
         );
@@ -173,6 +205,7 @@ mod bridges {
             bridge::verdict(
                 &trigger("trigger:web", "success", Some("running")),
                 Some(jobs),
+                &[],
                 nested,
                 &r,
             )
@@ -229,6 +262,7 @@ mod bridges {
                 &trigger("trigger:web", status, Some("running")),
                 Some(&[job(1, "lint", "failed"), job(2, "build", "skipped")]),
                 &[],
+                &[],
                 &rules(""),
             );
             assert_eq!(
@@ -249,6 +283,7 @@ mod bridges {
             &trigger("trigger:web", "success", Some("success")),
             Some(&[job(1, "build", "success"), job(2, "extra", "created")]),
             &[],
+            &[],
             &rules(""),
         );
         assert_eq!(v, BridgeVerdict::Passed);
@@ -262,6 +297,7 @@ mod bridges {
             bridge::verdict(
                 &trigger("trigger:web", "success", Some(status)),
                 Some(jobs),
+                &[],
                 &nested,
                 &r,
             )
@@ -281,6 +317,7 @@ mod bridges {
             &trigger("trigger:web", "brand_new", Some("success")),
             Some(&[]),
             &[],
+            &[],
             &rules(""),
         );
         assert_eq!(
@@ -299,6 +336,7 @@ mod bridges {
             &trigger("trigger:web", "pending", Some("manual")),
             None,
             &[],
+            &[],
             &r,
         );
         assert_eq!(parked, BridgeVerdict::AwaitingGate { jobs: vec![] });
@@ -306,6 +344,7 @@ mod bridges {
         let odd = bridge::verdict(
             &trigger("trigger:web", "success", Some("brand_new")),
             None,
+            &[],
             &[],
             &r,
         );
@@ -519,6 +558,7 @@ mod small {
         let v = bridge::verdict(
             &trigger("trigger:web", "manual", Some("manual")),
             Some(&jobs),
+            &[],
             &[],
             &rules(""),
         );

@@ -104,10 +104,11 @@ pub struct NotifyLedger {
     /// ledger written before this field existed reads as "nothing failing",
     /// which can cost one "fixed again".
     ///
-    /// ⚠️ An older version wrote the watch's id alone, and that still counts, for
-    /// whatever the watch shows on the first tick that settles it. It names no
-    /// pipeline, so any one that passed is its fix. Such a version passes over
-    /// the new form.
+    /// ⛔ An older version wrote the watch's id alone. That names neither the
+    /// pipeline that failed nor the branch it was on, so no green one can be told
+    /// to be its fix, and it never counts. A failure that is still there is
+    /// recorded anew by the tick that sees it, with its pipeline; the old record
+    /// goes on that tick without a word. Such a version passes over the new form.
     #[serde(default)]
     pub failing: BTreeSet<String>,
     /// Token-health warnings already delivered (F3), apart from `seen` so the
@@ -387,28 +388,35 @@ impl NotifyLedger {
         }
     }
 
-    /// Is this watch's newest settled pipeline a failed one, for what it shows
-    /// under this [`screen_key`]?
-    pub fn is_failing(&self, watch: &str, screen_key: &str) -> bool {
-        self.failed_on(watch, screen_key).is_some()
+    /// Is the newest settled pipeline of what a watch shows under this
+    /// [`screen_key`] a failed one?
+    pub fn is_failing(&self, screen_key: &str) -> bool {
+        self.failed_on(screen_key).is_some()
     }
 
-    /// The pipeline that failed and is not fixed yet; 0 when an older version
-    /// recorded it.
-    fn failed_on(&self, watch: &str, screen_key: &str) -> Option<u64> {
+    /// The pipeline that failed and is not fixed yet.
+    fn failed_on(&self, screen_key: &str) -> Option<u64> {
         let own = format!("{screen_key}|");
         self.failing
             .iter()
             .filter_map(|k| k.strip_prefix(&own)?.parse().ok())
             .max()
-            .or_else(|| self.failing.contains(watch).then_some(0))
     }
 
-    /// Record which pipeline this watch is failing on, if any.
-    fn set_failing(&mut self, watch: &str, screen_key: &str, on: Option<u64>) {
+    /// Drop the record an older version wrote for this watch, which names no
+    /// pipeline: see [`Self::failing`].
+    fn forget_unnamed_failure(&mut self, watch: &str) {
+        if self.failing.remove(watch) {
+            self.synced.failing.insert(watch.to_string());
+            self.dirty = true;
+        }
+    }
+
+    /// Record which pipeline a watch is failing on, if any.
+    fn set_failing(&mut self, screen_key: &str, on: Option<u64>) {
         let own = format!("{screen_key}|");
         let before = self.failing.clone();
-        self.failing.retain(|k| k != watch && !k.starts_with(&own));
+        self.failing.retain(|k| !k.starts_with(&own));
         self.failing.extend(on.map(|id| format!("{own}{id}")));
         for key in before.symmetric_difference(&self.failing) {
             if before.contains(key) {
@@ -578,6 +586,7 @@ pub fn notifications_for(
     // Before anything is recorded, so a row of this tick cannot be trimmed to
     // make room for another of its own keys.
     ledger.show(screen_key, view.rows.iter().map(|r| r.id).collect());
+    ledger.forget_unnamed_failure(&watch.id);
 
     let baselining = !ledger.is_baselined(&watch.id);
     let mut out = Vec::new();
@@ -598,14 +607,14 @@ pub fn notifications_for(
     // failed one is deleted, or has dropped off the page that is read, an older
     // green one is the newest there is. The key holds what the watch shows, so
     // one that is pointed at another branch does not hear that this one is fixed.
-    let failed_on = ledger.failed_on(&watch.id, screen_key);
+    let failed_on = ledger.failed_on(screen_key);
     let recovered_row = match newest_settled(view) {
         Some((row, _)) if is_failing_state(row.state) => {
-            ledger.set_failing(&watch.id, screen_key, failed_on.max(Some(row.id)));
+            ledger.set_failing(screen_key, failed_on.max(Some(row.id)));
             None
         }
         Some((row, false)) if failed_on.is_some_and(|failed| row.id >= failed) => {
-            ledger.set_failing(&watch.id, screen_key, None);
+            ledger.set_failing(screen_key, None);
             (watch.notify.recovered && !baselining).then_some(row.id)
         }
         _ => None,
@@ -637,9 +646,7 @@ pub fn notifications_for(
         // said on the tick that reads all of it.
         let hold_deploy = !baselining
             && (is_unread(row)
-                || (watch.notify.recovered
-                    && row.live
-                    && ledger.is_failing(&watch.id, screen_key)));
+                || (watch.notify.recovered && row.live && ledger.is_failing(screen_key)));
         let mut events = candidate_events(watch, row);
         if hold_deploy {
             events.retain(|(kind, _)| *kind != NotifyKind::Deployed);
@@ -696,7 +703,7 @@ pub fn notifications_for(
                     // (Seer, #58). Put it back: the next tick sees the edge
                     // again, and says it once the template renders.
                     if kind == NotifyKind::Recovered {
-                        ledger.set_failing(&watch.id, screen_key, failed_on);
+                        ledger.set_failing(screen_key, failed_on);
                     }
                     template_failed(watch, &key, &e);
                 }
@@ -1245,13 +1252,13 @@ mod tests {
         let path = dir.join("notify-cli.json");
         let mut ours = NotifyLedger::default();
         ours.record_token("a", "a", "revoked");
-        ours.set_failing("w", "red", Some(1));
+        ours.set_failing("red", Some(1));
         ours.save(&path).expect("saves");
         let mut other = NotifyLedger::load(&path);
         other.forget_token("a|revoked");
         other.record_token("b", "b", "revoked");
-        other.set_failing("w", "red", None);
-        other.set_failing("w", "green", Some(2));
+        other.set_failing("red", None);
+        other.set_failing("green", Some(2));
         other.save(&path).expect("saves");
 
         // Accepted and refused again; warned about and accepted again.
@@ -1259,10 +1266,10 @@ mod tests {
         assert!(ours.record_token("a", "a", "revoked"), "said again");
         ours.record_token("b", "b", "revoked");
         ours.forget_token("b|revoked");
-        ours.set_failing("w", "red", None);
-        ours.set_failing("w", "red", Some(1));
-        ours.set_failing("w", "green", Some(2));
-        ours.set_failing("w", "green", None);
+        ours.set_failing("red", None);
+        ours.set_failing("red", Some(1));
+        ours.set_failing("green", Some(2));
+        ours.set_failing("green", None);
         ours.save_if_changed(&path).expect("saves");
 
         let kept = NotifyLedger::load(&path);

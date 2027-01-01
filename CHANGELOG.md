@@ -42,7 +42,10 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
 - **"Fixed again" is about the pipeline that failed.** Only that pipeline, or a newer one that was
   read and passed, ends a failure. Before, an older green one did when the failed one was deleted,
   dropped off the list or could not be read, and so did a green one of another branch after the
-  watch was pointed there.
+  watch was pointed there. Version 2.4.0 and older remembered that a watch was failing and not
+  which pipeline had failed. Such a record is dropped after the upgrade: a pipeline that still
+  fails then is remembered anew, and "fixed again" can be missed once for one that is fixed by
+  then.
 - **A next page that cannot be made out is an error**, not the end of the list, and on GitHub it is
   found in every `Link` header of an answer. `wait` ends with 4 when an answer is longer than
   bridgewatch reads. Before, it asked again without end.
@@ -50,7 +53,14 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   job or a pipeline in such a status (GitHub's `neutral`, for one) makes the row `unknown`, unless
   something else in it failed or runs, and `wait` ends with 4. The watch, `check` and `wait` say
   which job it is and the word GitLab or GitHub sent. Give the job `"ignore"` under
-  `[watches.jobs]` to leave it out. In the JSON the row has `unknown_statuses`.
+  `[watches.jobs]` to leave it out, and the same word on its own pipeline with it. In the JSON the
+  row has `unknown_statuses`.
+- **A pipeline that says that it failed is never shown as passed or deployed without a reason.**
+  That goes for the pipeline of a row and for a child pipeline, whatever its trigger job says. Only
+  a failed job or trigger job on its own list that you leave out with `"ignore"` or `"warning"` is a
+  reason. A job with `allow_failure` is none, because it never fails its pipeline. Without one the
+  row is `failed` and says `pipeline failed`, or names the trigger job of the child. Before, such a
+  row could be green when every job on the list had passed.
 - **`wait` ends when there is nothing left to wait for.** With exit 4 when the pipeline it saw is
   deleted and no other one appears for as long as `--no-pipeline-grace`, and when a pipeline has
   ended and its jobs can no longer be read. Before, it could go on without end.
@@ -64,7 +74,9 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   an error in the configuration, and the watches do not start until it is shorter.
 - The tools that package and publish the VS Code extension use minimatch 11.0.25.
 - For anyone building on `bridgewatch-core`: `NotifyLedger::is_failing` takes the watch's
-  `notify::screen_key`, and `PipelineView` gains `incomplete` and `unknown_statuses`.
+  `notify::screen_key` instead of its id, `verdict::bridge::verdict` takes the child's own bridges
+  too, `DetailSource` gains `Partial` and `Stale`, and `PipelineView` gains `incomplete` and
+  `unknown_statuses`.
 
 ### Fixed
 

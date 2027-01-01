@@ -331,7 +331,7 @@ pub fn notifications_for(
 /// [`NotifyLedger::is_failing`] for a watch on such an account.
 pub fn is_failing(ledger: &NotifyLedger, watch: &Watch) -> bool {
     let key = bridgewatch_core::notify::screen_key(&Account::default(), watch);
-    ledger.is_failing(&watch.id, &key)
+    ledger.is_failing(&key)
 }
 
 /// A poller wired to a fixture directory. No token is resolved and no request

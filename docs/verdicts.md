@@ -40,6 +40,13 @@ the parent pipeline finished long before. Once the child has finished green, an 
 manual job or trigger job left in it does not hold the bridge back: it reads `passed`, and
 what is waiting is still listed in `gates`.
 
+A pipeline that says that it failed, the one of the row or a child, is never green on its
+own. Something on its own list has to be why, a failed job or trigger job, and your `ignore`
+or `warning` has to take that one out. A job with `allow_failure` never fails its pipeline,
+so it is not why. When nothing on the list is, the pipeline is `failed` itself: the row names
+it `pipeline failed` in `failures`, and a child by its trigger job. With `dive.depth = 1` the
+trigger jobs of a child are not read. To ignore one of those, read one level more.
+
 The state is the first rule that matches:
 
 1. **`unknown`** if the pipeline's job lists could not be read and nothing was cached. When
@@ -59,24 +66,28 @@ The state is the first rule that matches:
    job exists and a bridge is dead (a trigger job that never created its child pipeline,
    or an expected GitHub workflow that never started), or a blocking job in the parent
    failed (unless it started after a successful marker, which rule 4 handles), or there
-   is no marker and any bridge failed, or the pipeline itself failed with no jobs and no
-   bridges at all (a `.gitlab-ci.yml` that does not parse, a GitHub run that ended
-   `startup_failure`). That last one is named `pipeline failed` in `failures`.
+   is no marker and any bridge failed, or, with or without a marker, the pipeline itself
+   failed and nothing on its own list is why (a `.gitlab-ci.yml` that does not parse, a
+   GitHub run that ended `startup_failure`). That last one is named `pipeline failed` in
+   `failures`.
 3. **`unknown`** if a marker is in a status this build does not recognise. When a job, a
    bridge or the pipeline itself is in one, the rules below still say `failed`,
    `deployed_with_failure` or `running`, and anything else is `unknown`: that status may be
    one that says that something failed. The row has `"incomplete": true` too, and names what
    it is with the word GitLab or GitHub sent, `scan (neutral)` for example (in the JSON under
    `unknown_statuses`). `"<job>" = "ignore"` under `[watches.jobs]` leaves such a job out,
-   and with it the same word on the pipeline the job is in, but no other word.
+   and with it the same word on the pipeline the job is in, and on a push or a trigger job
+   that has the word from that pipeline. It explains no other word and no other pipeline, and
+   never a child that failed or still runs.
 4. If a marker succeeded and no marker can still move: **`failed`** when a sibling failure or post-deploy failure
    applies with policy `fail`; **`deployed_with_failure`** when one applies with policy
    `downgrade`; otherwise **`deployed`**. A sibling failure is a failed or dead bridge
    of the parent other than the one the marker is under, however deep; a post-deploy
    failure is a blocking job that started after the marker, or a failure in the marker's
    own lane: in its own pipeline or, with `dive.depth` above 1, in a pipeline between
-   the parent and it, or a failed or dead bridge under any of those. Of the marker's
-   lane, `deploy_failures` lists what did not start after the marker and
+   the parent and it, or a failed or dead bridge under any of those, or the lane itself
+   when it failed and nothing in it says why, not even a job that you take out. Of the
+   marker's lane, `deploy_failures` lists what did not start after the marker and
    `post_deploy_failures` what did, a bridge with no job to name by when its trigger job
    started.
 5. **`running`** if a marker is in flight, or there is no marker and something is live. The

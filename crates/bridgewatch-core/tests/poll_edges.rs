@@ -646,6 +646,46 @@ async fn what_was_read_of_a_pipeline_with_an_unreadable_child_still_counts() {
     }
 }
 
+/// ⛔ A pipeline that says that it failed, with no job on its lists that did, is a
+/// failure and announced as one, also when it is a child that was not read. When
+/// its own lists were not read again, what is cached does not show what failed.
+#[tokio::test]
+async fn a_pipeline_that_says_it_failed_is_failed_when_its_own_lists_were_read() {
+    for (unread, state, incomplete, announced) in [
+        ("", "failed", false, vec!["blocking_failure"]),
+        (
+            "/pipelines/8/jobs",
+            "failed",
+            true,
+            vec!["blocking_failure"],
+        ),
+        ("/pipelines/7/jobs", "unknown", true, vec![]),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        let mut poller = scripted(ONE, &t);
+        let build = child_job(70, "build", "success");
+        poll_of(&t, &row(7, "running"), &build, "");
+        poller.tick().await;
+
+        let list = format!("[{}]", moved(7, "failed"));
+        t.reply("/projects/1/pipelines?", 200, &list);
+        let child = bridge("trigger:child", 8);
+        for (path, body) in [
+            ("/pipelines/7/jobs", &build),
+            ("/pipelines/7/bridges", &child),
+            ("/pipelines/8/jobs", &build),
+        ] {
+            let status = if path == unread { 404 } else { 200 };
+            t.reply(path, status, &format!("[{body}]"));
+        }
+        let tick = poller.tick().await;
+        assert_eq!(said(&tick), (state, incomplete, announced), "{unread}");
+        let failures = &tick.snapshot.watches[0].rows[0].failures;
+        assert_eq!(failures.is_empty(), state == "unknown", "{unread}");
+        assert!(failures.iter().all(|f| f == "pipeline failed"), "{unread}");
+    }
+}
+
 /// ⛔ A verdict script cannot see that a list is missing, so it is not asked
 /// about such a pipeline: `unknown`, whatever it would have said.
 #[tokio::test]

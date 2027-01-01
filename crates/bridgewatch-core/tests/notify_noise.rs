@@ -616,30 +616,69 @@ fn the_failing_set_round_trips_through_the_ledger_file() {
     assert!(!is_failing(&old, &w));
 }
 
-/// A ledger that an older version wrote says that the watch is failing and not
-/// on what. It is read, and the fix is still said, once.
+/// ⛔ A ledger that an older version wrote says that the watch is failing and not
+/// on what: pipeline 80 failed, and it may be gone by now, or the watch may show
+/// another branch. No green one is announced as its fix. A failure that is still
+/// there on the first tick is recorded with its pipeline, and owed its fix.
 #[test]
-fn an_older_versions_failing_watch_is_still_owed_its_fixed_again() {
-    let w = watch();
+fn an_older_versions_failing_watch_is_fixed_by_nothing_it_cannot_be_proven_by() {
     let old =
         r#"{"seen":["80|blocking_failure|"],"baselined":["main-push"],"failing":["main-push"]}"#;
-    let red = row(80, "failed", "absent", false, &["lint"]);
-    let green = row(81, "deployed", "live", false, &[]);
-    for before in [None, Some(red)] {
-        let mut ledger: NotifyLedger = serde_json::from_str(old).unwrap();
-        assert!(is_failing(&ledger, &w));
-        if let Some(red) = before {
-            assert!(notifications_for(&w, &view(&w, vec![red]), &mut ledger).is_empty());
-            assert!(is_failing(&ledger, &w));
+    let main = watch();
+    let mut next = main.clone();
+    next.ref_pattern = "next".into();
+    let green = |id| row(id, "deployed", "live", false, &[]);
+    let red = |id| row(id, "failed", "absent", false, &["lint"]);
+    let running = |id| row(id, "running", "absent", true, &[]);
+    for w in [&main, &next] {
+        // The first tick after the upgrade, and whether the failure is on it.
+        for (rows, proven) in [
+            (vec![green(79)], false),
+            (vec![green(80)], false),
+            (vec![green(81)], false),
+            (vec![running(80), green(79)], false),
+            (vec![running(81), green(79)], false),
+            (vec![red(80), green(79)], true),
+            (vec![running(81), red(80)], true),
+        ] {
+            let case = format!("{} {}, {}", rows[0].id, rows[0].state, w.ref_pattern);
+            let mut ledger: NotifyLedger = serde_json::from_str(old).unwrap();
+            assert!(!is_failing(&ledger, w), "{case}");
+            let out = notifications_for(w, &view(w, rows), &mut ledger);
+            assert!(!kinds(&out).contains(&"recovered"), "{case}");
+            assert_eq!(is_failing(&ledger, w), proven, "{case}");
+            assert!(!ledger.failing.contains("main-push"), "{case}");
+
+            let out = notifications_for(w, &view(w, vec![green(82)]), &mut ledger);
+            let said = if proven { "recovered" } else { "deployed" };
+            assert_eq!(kinds(&out), [said], "{case}");
+
+            // From here on it is a watch like any other.
+            notifications_for(w, &view(w, vec![red(83)]), &mut ledger);
+            let out = notifications_for(w, &view(w, vec![green(84)]), &mut ledger);
+            assert_eq!(kinds(&out), ["recovered"], "{case}");
+            assert!(ledger.failing.is_empty(), "{case}");
         }
-        let fixed = view(&w, vec![green.clone()]);
-        assert_eq!(
-            kinds(&notifications_for(&w, &fixed, &mut ledger)),
-            ["recovered"]
-        );
-        assert!(!is_failing(&ledger, &w) && ledger.failing.is_empty());
-        assert!(notifications_for(&w, &fixed, &mut ledger).is_empty());
     }
+}
+
+/// The old record is gone from the file too, also when nothing else changed.
+#[test]
+fn an_older_versions_failing_record_is_dropped_from_the_file() {
+    let path = std::env::temp_dir().join(format!("bw-noise-old-{}.json", std::process::id()));
+    let w = watch();
+    let green = view(&w, vec![row(81, "deployed", "live", false, &[])]);
+    let mut ledger = baselined(&w);
+    notifications_for(&w, &green, &mut ledger);
+    ledger.failing = ["main-push".to_string(), "other".to_string()].into();
+    ledger.save(&path).unwrap();
+
+    let mut ledger = NotifyLedger::load(&path);
+    assert!(notifications_for(&w, &green, &mut ledger).is_empty());
+    ledger.save_if_changed(&path).unwrap();
+    let kept = NotifyLedger::load(&path).failing;
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(kept, ["other".to_string()].into());
 }
 
 /// ⛔ The pipeline that failed is deleted, or drops off the page that is read, or
