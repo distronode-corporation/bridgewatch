@@ -28,7 +28,9 @@ test("the calls to Claude Code are these, and none of them writes to the convers
     "clock.sleep",
     "command.register",
     "env.get",
+    "fs.read",
     "fs.stat",
+    "plugin.root",
     "process.run",
     "process.spawn",
     "ui.close",
@@ -42,12 +44,16 @@ test("the calls to Claude Code are these, and none of them writes to the convers
   expect(all.match(/\$\[|\$\?\.|\}\s*=\s*\$(?!\.)|=\s*\$\s*[;,\n]/g)).toBe(null);
 });
 
+test("the one file it reads is its own", () => {
+  expect(found(hooks, /\$\.fs\.read\(([^)]*)\)/g)).toEqual(["`${$.plugin.root}/.claude-plugin/plugin.json`"]);
+});
+
 test("the events it hooks are these", () => {
   expect(found(hooks, /\bon\(\s*"([^"]+)"/g)).toEqual(["command.run", "session.end", "session.start", "ui.close", "ui.render"]);
 });
 
 test("the CLI is only asked to read", () => {
-  expect(found(hooks, /\b(?:spawnCli|output)\(\$, \[([^\]]*)\]/g)).toEqual(['"config", "dump"', '"log", url, "--json", "--lines", LOG_TAIL', '"watch", "--json"']);
+  expect(found(hooks, /\b(?:spawnCli|output)\(\$, \[([^\]]*)\]/g)).toEqual(['"config", "dump"', '"log", url, "--json", "--lines", LOG_TAIL', '"watch", "--json", "--read-only"']);
   expect(found(hooks, /(\b(?:spawnCli|output)\(\$, [^[])/g)).toEqual(["spawnCli($, a"]);
   expect(found(hooks, /\bargv: (\[[^\]]*\])/g)).toEqual(["[cli, ...args]", "[opener, url]"]);
 });

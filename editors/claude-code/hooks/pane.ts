@@ -25,8 +25,12 @@ export type Line =
   | { kind: "text"; depth: number; text: string; tone: Tone | null }
   | { kind: "links"; depth: number; links: { key: string; label: string; url: string }[] };
 
-/** Why there are no verdicts, or none that are current: what the CLI says of itself, or an update of it that this plugin cannot read. */
-export type Trouble = Problem | { kind: "unreadable" };
+/**
+ * Why there are no verdicts, or none that are current: what the CLI says of itself, or
+ *   old         it does not know what this plugin asks of it; `needs` is the version that does
+ *   unreadable  an update this plugin cannot read
+ */
+export type Trouble = Problem | { kind: "old"; needs: string | null } | { kind: "unreadable" };
 
 /** The lines read from a failed job's log. */
 export type LogView = { kind: "reading" } | { kind: "lines"; lines: string[]; fromFailure: boolean } | { kind: "none" };
@@ -202,8 +206,8 @@ const address = (url: string): string => url.replace("https://", "");
 
 const signIn = (account: string | null): string => `bridgewatch auth login --account ${account ?? "<name>"}`;
 
-/** What is missing, and how to get it. `isRetried`: a run that ended is started again by itself. */
-export function problemLines(p: Trouble, isRetried: boolean): Line[] {
+/** What is missing, and how to get it. */
+export function problemLines(p: Trouble): Line[] {
   const text = (t: string, tone: Tone | null = null): Line => ({ kind: "text", depth: 0, text: t, tone });
   const said = "message" in p ? p.message.split("\n").slice(0, 6).map((l) => text(message(l), "quiet")) : [];
   switch (p.kind) {
@@ -219,6 +223,14 @@ export function problemLines(p: Trouble, isRetried: boolean): Line[] {
       return [text("An account is not signed in.", "warn"), ...said, text("Sign in, in a terminal:"), text(signIn(p.account)), text(address(SIGN_IN_URL), "quiet")];
     case "config":
       return [text("bridgewatch has no configuration it can use.", "warn"), ...said, text("Check it in a terminal:"), text("bridgewatch config validate"), text("A first configuration:", "quiet"), text(address(SETUP_URL), "quiet")];
+    case "old":
+      return [
+        text("The bridgewatch CLI is too old for this pane.", "warn"),
+        text(`It needs ${p.needs === null ? "the version of this plugin" : `version ${plain(p.needs, MAX_NAME)} or newer`}. Update it in a terminal:`),
+        text("npm install -g bridgewatch@latest"),
+        text("Other ways:", "quiet"),
+        text(address(INSTALL_URL), "quiet"),
+      ];
     case "unreadable":
       return [
         text("The last update could not be read.", "warn"),
@@ -226,7 +238,7 @@ export function problemLines(p: Trouble, isRetried: boolean): Line[] {
         text("If this stays, update the CLI and this plugin to the same version.", "quiet"),
       ];
     case "failed":
-      return [text("bridgewatch stopped.", "warn"), ...said, text(isRetried ? "It is started again by itself." : "Press Try again once that is fixed.", "quiet")];
+      return [text("bridgewatch stopped.", "warn"), ...said, text("It is started again by itself.", "quiet")];
   }
 }
 

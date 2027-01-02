@@ -45,7 +45,8 @@ There is also a [VS Code extension](docs/vscode.md) (preview, on the Visual Stud
 Marketplace as `distronode.bridgewatch`) that puts the verdict in the status bar and the
 watches in a side view, by running the CLI with your existing configuration and sign-in. And
 there is a [pane for Claude Code](editors/claude-code/README.md) (preview, from a checkout of
-this repository) that does the same beside your conversation, and only reads.
+this repository) that does the same beside your conversation, and retries, starts and cancels
+nothing.
 
 **Status:** released. The current version is on the release badge above; download it from the
 [Releases page](https://github.com/distronode-corporation/bridgewatch/releases/latest): a

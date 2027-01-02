@@ -177,7 +177,7 @@ test("the ages go on without a new snapshot", () => {
   expect(shown(w, { now: NOW + 120_000 })).toEqual(["▸ ● web-main: running, 1m over (busy)", "    main · 3f2a91c · push · 1h ago (quiet)"]);
 });
 
-const problem = (p: Trouble, isRetried = false): string[] => say(problemLines(p, isRetried));
+const problem = (p: Trouble): string[] => say(problemLines(p));
 
 test("what is missing, and how to get it", () => {
   expect(problem({ kind: "missing", configured: null })).toEqual([
@@ -205,11 +205,21 @@ test("what is missing, and how to get it", () => {
     "github.com/distronode-corporation/bridgewatch#quick-start (quiet)",
   ]);
   const long = Array.from({ length: 9 }, (_, i) => `error ${i} \u001b[31mglpat-inventedinvented`).join("\n");
-  const stopped = problem({ kind: "failed", code: 70, message: long }, true);
+  const stopped = problem({ kind: "failed", code: 70, message: long });
   expect(stopped).toHaveLength(8);
   expect(stopped[1]).toBe("error 0 [redacted] (quiet)");
   expect(stopped.at(-1)).toBe("It is started again by itself. (quiet)");
-  expect(problem({ kind: "failed", code: 64, message: "x" }).at(-1)).toBe("Press Try again once that is fixed. (quiet)");
+});
+
+test("a CLI that is too old for the pane", () => {
+  expect(problem({ kind: "old", needs: "9.8.7" })).toEqual([
+    "The bridgewatch CLI is too old for this pane. (warn)",
+    "It needs version 9.8.7 or newer. Update it in a terminal:",
+    "npm install -g bridgewatch@latest",
+    "Other ways: (quiet)",
+    "github.com/distronode-corporation/bridgewatch#install (quiet)",
+  ]);
+  expect(problem({ kind: "old", needs: null })[1]).toBe("It needs the version of this plugin. Update it in a terminal:");
 });
 
 test("an update that cannot be read", () => {

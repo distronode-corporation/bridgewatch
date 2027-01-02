@@ -14,6 +14,8 @@ const HOME = "/home/someone";
 const CLI = "/usr/local/bin/bridgewatch";
 const DUMP = `[accounts.work]\nprovider = "gitlab"\nbase_url = "${SERVER}"\n\n[accounts.work.token]\ncommand = [\n    "print-token",\n    "${INVENTED}",\n]\n`;
 
+const WATCH = [CLI, "watch", "--json", "--read-only"];
+
 const PANE = {
   plugin: "bridgewatch",
   component: "Pane",
@@ -36,6 +38,8 @@ type World = {
   print: (text: string) => Promise<void>;
   say: (value: unknown) => Promise<void>;
   end: (code: number) => Promise<void>;
+  /** The files that were read. */
+  read: string[];
   toasts: string[];
   copied: string[];
   opened: number;
@@ -44,7 +48,7 @@ type World = {
 
 const line = (value: unknown): Out => ({ text: `${JSON.stringify(value)}\n` });
 
-function world(on: On, options: { files?: string[]; env?: Record<string, string>; runs?: Record<string, Run[]>; system?: string; copyFails?: boolean; isHeadless?: boolean } = {}): World {
+function world(on: On, options: { files?: string[]; env?: Record<string, string>; runs?: Record<string, Run[]>; system?: string; manifest?: string; copyFails?: boolean; isHeadless?: boolean } = {}): World {
   const files = options.files ?? [CLI];
   const runs: Record<string, Run[]> = { config: [{ out: [{ text: DUMP }], code: 0 }], ...options.runs };
   const live = new Set<string[]>();
@@ -67,6 +71,7 @@ function world(on: On, options: { files?: string[]; env?: Record<string, string>
       wake?.();
       await clock.settle();
     },
+    read: [],
     toasts: [],
     copied: [],
     opened: 0,
@@ -93,6 +98,10 @@ function world(on: On, options: { files?: string[]; env?: Record<string, string>
     return options.copyFails ? { value: { isCopied: false, reason: "no-clipboard" } } : { value: { isCopied: true } };
   });
   on("fs.stat", (_, e) => (files.includes(e.path) ? { value: { kind: "file", size: 1, mtimeMs: 0, isLink: false } } : { deny: `ENOENT ${e.path}` }));
+  on("fs.read", (_, e) => {
+    w.read.push(e.path);
+    return options.manifest === undefined ? { deny: `ENOENT ${e.path}` } : { value: options.manifest };
+  });
   on("process.run", () => ({ value: { exitCode: 0, stdout: `${options.system ?? "Linux"}\n`, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }));
   on("process.spawn", async function* (_, e, next) {
     const argv = [...e.argv];
@@ -185,10 +194,10 @@ test("one command opens the pane and closes it, and puts nothing into the conver
   // One short read of the configuration, then the one process that stays, both from the home directory.
   expect(w.started).toEqual([
     [CLI, "config", "dump"],
-    [CLI, "watch", "--json"],
+    WATCH,
   ]);
   expect(w.folders).toEqual([HOME, HOME]);
-  expect(w.running()).toEqual([[CLI, "watch", "--json"]]);
+  expect(w.running()).toEqual([WATCH]);
   expect(await $.command.run(COMMAND)).toEqual({});
   await w.clock.settle();
   expect([w.opened, w.closed]).toEqual([1, 1]);
@@ -233,7 +242,7 @@ test("opening and closing quickly leaves one process, or none", async ($, on) =>
     await $.command.run(COMMAND);
   }
   await w.clock.settle();
-  expect(w.running()).toEqual([[CLI, "watch", "--json"]]);
+  expect(w.running()).toEqual([WATCH]);
   await $.command.run(COMMAND);
   await w.clock.settle();
   expect(w.running()).toEqual([]);
@@ -414,15 +423,51 @@ test("a process that ends in the middle of a line is one that stopped, and the l
   expect(texts(await ui.drawn())).toStartWith("bridgewatch stopped.\nbridgewatch exited with 70\nIt is started again by itself.\n[Try again]\n▸ ✓ web-main  deployed\n");
 });
 
-test("a CLI that cannot be started, or does not know the command, says so", async ($, on) => {
-  const w = world(on, { runs: { watch: [{ fails: true }, { out: [{ stream: "stderr", text: "error: unexpected argument '--json' found\n" }], code: 64 }] } });
+test("a CLI that cannot be started says so, and is tried again", async ($, on) => {
+  const w = world(on, { runs: { watch: [{ fails: true }, FAILED] } });
   await $.command.run(COMMAND);
   await w.clock.settle();
   const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
   expect(texts(await ui.drawn())).toBe("bridgewatch stopped.\nerror: it could not be started\nIt is started again by itself.\n[Try again]");
   await w.clock.advance(1_000);
-  expect(texts(await ui.drawn())).toBe("bridgewatch stopped.\nerror: unexpected argument '--json' found\nPress Try again once that is fixed.\n[Try again]");
+  expect(texts(await ui.drawn())).toStartWith("▾ ✗ web-main  failed\n");
 });
+
+test("a CLI older than what the pane asks of it: says which version it needs, and waits for the person", async ($, on) => {
+  const old: Run = { out: [{ stream: "stderr", text: "error: unexpected argument '--read-only' found\n\nUsage: bridgewatch watch --json\n\nFor more information, try '--help'.\n" }], code: 64 };
+  const w = world(on, { manifest: '{"name":"bridgewatch","version":"9.8.7"}', runs: { watch: [old, FAILED] } });
+  await $.command.run(COMMAND);
+  await w.clock.settle();
+  const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+  expect(texts(await ui.drawn())).toBe(
+    [
+      "The bridgewatch CLI is too old for this pane.",
+      "It needs version 9.8.7 or newer. Update it in a terminal:",
+      "npm install -g bridgewatch@latest",
+      "Other ways:",
+      "github.com/distronode-corporation/bridgewatch#install",
+      "[Try again]",
+    ].join("\n"),
+  );
+  expect(w.read).toHaveLength(1);
+  expect(w.read[0]).toEndWith("/.claude-plugin/plugin.json");
+  // The plain `watch` would write what the other programs announce from, so it is never the way out.
+  await w.clock.advance(10 * 60_000);
+  expect(w.started.filter((a) => a[1] === "watch")).toEqual([WATCH]);
+  await ui.press({ key: "again" });
+  await w.clock.settle();
+  expect(texts(await ui.drawn())).toStartWith("▾ ✗ web-main  failed\n");
+});
+
+for (const manifest of [undefined, "{}", "not JSON"]) {
+  test(`a CLI that is too old is said to be so, also when the plugin's own version is not there: ${manifest}`, async ($, on) => {
+    const w = world(on, { ...(manifest === undefined ? {} : { manifest }), runs: { watch: [{ code: 64 }] } });
+    await $.command.run(COMMAND);
+    await w.clock.settle();
+    const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+    expect(texts(await ui.drawn())).toStartWith("The bridgewatch CLI is too old for this pane.\nIt needs the version of this plugin. Update it in a terminal:\n");
+  });
+}
 
 test("a failed job opens to what its log says from the first failing line on, read once", async ($, on) => {
   const w = world(on, { runs: { watch: [FAILED], log: [{ out: [line(LOG)], code: 0 }] } });
@@ -455,7 +500,7 @@ for (const [what, run] of Object.entries({
     const drawn = texts(await ui.drawn());
     expect(drawn).toContain("AssertionError: expected 200, got 503\nThe log could not be read.\n");
     expect(drawn).not.toContain("secret");
-    expect(w.running()).toEqual([[CLI, "watch", "--json"]]);
+    expect(w.running()).toEqual([WATCH]);
     await ui.press({ key: JOB });
     await ui.press({ key: JOB });
     await w.clock.settle();
@@ -591,5 +636,6 @@ test("only reading commands of the CLI are ever started", async ($, on) => {
   expect(keys).toHaveLength(4);
   for (const key of keys.slice(1)) await ui.press({ key });
   await w.clock.advance(3_000);
-  for (const argv of w.started) expect(["config dump", "watch --json", "log https:", "xdg-open https:"]).toContain(argv[0] === CLI ? `${argv[1]} ${argv[2]!.replace(/(https:).*/, "$1")}` : `${argv[0]} ${argv[1]!.replace(/(https:).*/, "$1")}`);
+  const asked = new Set(w.started.map((a) => (a[0] === CLI ? a.slice(1) : a).join(" ").replace(/https:\S*/, "<page>")));
+  expect([...asked].sort()).toEqual(["config dump", "log <page> --json --lines 200", "watch --json --read-only", "xdg-open <page>"]);
 });

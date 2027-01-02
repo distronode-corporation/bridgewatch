@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The bridgewatch pane: /bridgewatch opens it and closes it again. While it is open one
-// `bridgewatch watch --json` runs, and the pane draws what that says. Everything is read
-// through the CLI, with the configuration and the sign-in it has; this plugin keeps no token
+// `bridgewatch watch --json --read-only` runs, and the pane draws what that says. Everything is
+// read through the CLI, with the configuration and the sign-in it has; this plugin keeps no token
 // and no file, runs no command that changes anything, and puts nothing into the conversation.
 
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, RenderSurface } from "claude-code";
@@ -42,7 +42,6 @@ let run = 0;
 let snapshot: Snapshot | null = null;
 let received = 0;
 let problem: Trouble | null = null;
-let isRetried = false;
 /** The CLI that runs, and the servers a link may go to. */
 let cli = "";
 let home = "";
@@ -75,7 +74,6 @@ function later($: EngineInterface, ms: number, fn: () => void): Timer {
 function forget(): void {
   snapshot = null;
   problem = null;
-  isRetried = false;
   origins = [];
   toggled.clear();
   logs.clear();
@@ -157,19 +155,31 @@ async function readOrigins($: EngineInterface): Promise<string[]> {
   return dump === null ? [] : webOrigins(dump);
 }
 
-/** One run of `watch --json`, from finding the CLI to its end, and the next one after it. `attempt` counts the runs without a snapshot. */
+/** The version of this plugin, which is the one of the CLI it was made for. */
+async function ownVersion($: EngineInterface): Promise<string | null> {
+  try {
+    return (JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version?: string }).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** One run of `watch`, from finding the CLI to its end, and the next one after it. `attempt` counts the runs without a snapshot. */
 async function launch($: EngineInterface, mine: number, attempt: number): Promise<void> {
   cli = await findCli($);
   if (mine !== run) return;
   if (cli === "") {
-    show($, { kind: "missing", configured: null }, false);
+    show($, { kind: "missing", configured: null });
     return;
   }
   const servers = await readOrigins($);
   if (mine !== run) return;
   origins = servers;
 
-  const child = spawnCli($, ["watch", "--json"]);
+  // ⛔ --read-only: the plain `watch` writes down what it saw for every program that announces
+  // (the VS Code extension, a terminal), and the next of them to start would keep quiet about
+  // it. It also ends by itself when Claude Code is gone and nobody ended it.
+  const child = spawnCli($, ["watch", "--json", "--read-only"]);
   const lines = new LineSplitter();
   const errorLines = new LineSplitter();
   let errors = "";
@@ -219,16 +229,17 @@ async function launch($: EngineInterface, mine: number, attempt: number): Promis
     children.delete(child);
   }
   if (mine !== run) return;
-  const isFinal = end.code === EXIT.CONFIG || end.code === EXIT.USAGE;
-  show($, classifyExit(end.code, end.why), !isFinal);
-  // The same configuration gives the same answer, so that waits for Try again.
-  if (isFinal) return;
+  // The command line is always the same, so a CLI that refuses it does not know the flag.
+  const trouble: Trouble = end.code === EXIT.USAGE ? { kind: "old", needs: await ownVersion($) } : classifyExit(end.code, end.why);
+  if (mine !== run) return;
+  show($, trouble);
+  // The same CLI and the same configuration give the same answer, so that waits for Try again.
+  if (end.code === EXIT.CONFIG || end.code === EXIT.USAGE) return;
   later($, BACKOFF_MS[Math.min(tries, BACKOFF_MS.length - 1)]!, () => void launch($, mine, tries + 1));
 }
 
-function show($: EngineInterface, p: Trouble, retried: boolean): void {
+function show($: EngineInterface, p: Trouble): void {
   problem = p;
-  isRetried = retried;
   $.ui.invalidate("ui.render");
 }
 
@@ -376,7 +387,7 @@ export const register: Register = (on) => {
           );
       }
     };
-    const missing = problem === null ? [] : problemLines(problem, isRetried);
+    const missing = problem === null ? [] : problemLines(problem);
     const lines = snapshot === null ? [] : snapshotLines(snapshot, { now, received, toggled, logs, origins });
     return (
       <Box flexDirection="column">

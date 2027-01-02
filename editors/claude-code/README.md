@@ -12,9 +12,11 @@ reached. The same command closes it.
 - **Why it failed.** A failed watch opens by itself to its failed jobs, each with its first
   failing line, and its bridges. Open a job to read the lines of its log from there on.
 - **Links** open the pipeline, the job or the commit in your browser.
-- **It stays current.** The pane follows `bridgewatch watch --json`, which runs only while the
-  pane is open.
-- **It only reads.** No retry, no play, no cancel.
+- **It stays current.** The pane follows `bridgewatch watch`, which runs only while the pane is
+  open.
+- **It only reads.** No retry, no play, no cancel. It takes no notification from the app, a
+  terminal or VS Code either: what the pane shows, they still announce. Only a sign-in that is
+  renewed on the way is saved ([How it works](#how-it-works)).
 
 Move with Tab and the arrow keys, and open and close a line with Enter, or click it. In the
 terminal, Escape takes you back to the prompt while the pane stays, and Ctrl+X, then Tab, into the
@@ -30,8 +32,8 @@ pane again.
   `npm install -g bridgewatch`), with a configured watch and a signed-in account
   ([quick start](https://github.com/distronode-corporation/bridgewatch#quick-start)).
 
-When the CLI, its configuration or a sign-in is missing, the pane says which, and the command
-that helps.
+When the CLI, its configuration or a sign-in is missing, or the CLI is too old, the pane says
+which, and the command that helps.
 
 ## Try it
 
@@ -47,10 +49,15 @@ Then type `/bridgewatch`.
 
 - The pane runs the CLI you have, without a shell and from your home directory, and shows what
   it says. It uses the CLI's own configuration and sign-in, and holds no token.
-- It runs three commands of the CLI, and each only reads: `bridgewatch watch --json` while the
-  pane is open, `bridgewatch log <job> --json` when you open a failed job, and
+- It runs three commands of the CLI, and each only reads: `bridgewatch watch --json --read-only`
+  while the pane is open, `bridgewatch log <job> --json` when you open a failed job, and
   `bridgewatch config dump` at each start (see below). A link goes to your system's `open` or
   `xdg-open`, and `uname -s` says which of them it is.
+- **Nothing is written down,** with one exception. With `--read-only` the CLI uses the deploy times
+  it has and adds none, and keeps no record of what it saw. The other programs announce from that
+  record, so a deploy you watched here is still news there. The exception is the CLI's own: when a
+  sign-in runs out while it reads, it is renewed and the new one is saved where the old one was,
+  because the old one may not work any more.
 - **Nothing reaches your conversation.** Branch names, job names, commit titles and logs are
   written by other people, so they are shown in the pane and nowhere else, as plain text:
   escape sequences, control characters and characters nobody sees are taken out.
@@ -63,10 +70,10 @@ Then type `/bridgewatch`.
   it and nothing else, because a configuration can hold secrets too. This is for now: once the
   CLI names the servers in what `watch --json` prints, the plugin no longer reads the
   configuration.
-- The `watch` process ends when the pane closes and when the session ends. When it stops by
-  itself it is started again, later each time, and the last verdicts stay on the screen under a
-  message that says so. After "Try again", and when an update cannot be read, no older verdict is
-  shown.
+- The `watch` process ends when the pane closes and when the session ends, and at its next poll
+  when Claude Code is gone without having ended it. When it stops by itself it is started again,
+  later each time, and the last verdicts stay on the screen under a message that says so. After
+  "Try again", and when an update cannot be read, no older verdict is shown.
 
 ## Limits
 

@@ -2,7 +2,7 @@
   "name": "bridgewatch",
   "displayName": "Bridgewatch",
   "version": "2.4.0",
-  "description": "Did your push deploy? A pane with the bridgewatch verdict for GitLab CI and GitHub Actions, through the bridgewatch CLI you already use. Only reads.",
+  "description": "Did your push deploy? A pane with the bridgewatch verdict for GitLab CI and GitHub Actions, through the bridgewatch CLI you already use. It retries, starts and cancels nothing.",
   "author": {
     "name": "Distronode Corporation"
   },
