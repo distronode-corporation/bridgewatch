@@ -5,7 +5,7 @@
 version: 2
 
 # Three ecosystems because bridgewatch's lockfiles age independently (Cargo.lock, and the
-# npm lockfiles at the root, in editors/vscode/ and in .github/publish/), and one of
+# npm lockfiles at the root, in editors/vscode/ and under .github/), and one of
 # them is easy to forget: the action SHAs. Every `uses:` in this
 # directory is pinned to a commit with a `# vX.Y.Z` comment (the convention the
 # sibling repo distronode-corporation/district-scheduler uses), which is right for
@@ -96,3 +96,11 @@ updates:
     groups:
       publish-minor:
         update-types: [minor, patch]
+
+  # Claude Code, which ci.yml tests the plugin in editors/claude-code/ with.
+  - package-ecosystem: npm
+    directory: /.github/claude-code
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

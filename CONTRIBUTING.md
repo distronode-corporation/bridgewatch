@@ -94,7 +94,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo check -p bridgewatch-app --locked
-python3 scripts/check-version.py            # Cargo.toml and the three package.json agree; tauri.conf.json sets no version 
+python3 scripts/check-version.py            # Cargo.toml, the three package.json and plugin.json agree; tauri.conf.json sets no version 
 python3 scripts/check-version.py --self-test  # the version check refuses what it should
 python3 src-tauri/icons/generate.py --check # tray icons match the generator
 npm run typecheck                           # tsc
@@ -115,15 +115,17 @@ version="$(node -p 'require("./package.json").version')"
 node scripts/check-vsix.mjs "bridgewatch-${version}.vsix" "$version"   # the exact file list
 ```
 
-The Claude Code plugin has its gate in two places. From `editors/claude-code/`, with Claude Code
-installed (no sign-in is needed):
+The Claude Code plugin has its gate in two places. CI's `claude-code-plugin` job runs, with the
+Claude Code of `.github/claude-code/package-lock.json` (no sign-in is needed), what this runs from
+`editors/claude-code/` with yours:
 
 ```
 claude plugin test .                        # every test, in Claude Code's own test kit
 claude plugin validate --strict .           # the manifest, and tsc over hooks/, shared/ and tests/
 ```
 
-And from `editors/vscode/`, which has the packages the plugin's directory does not:
+And the `vscode` job runs, from `editors/vscode/`, which has the packages the plugin's directory
+does not:
 
 ```
 npx vitest run --config vitest.claude-code.config.mts --coverage   # the files that need no Claude Code; 100% floors
@@ -267,8 +269,8 @@ compares a floor with its previous value.
 
 ## Dependencies
 
-Rust dependencies are locked in `Cargo.lock` and the frontend's, the VS Code extension's and the
-npm publisher's in their `package-lock.json` files (CI builds with `--locked` and `npm ci`).
+Rust dependencies are locked in `Cargo.lock` and the frontend's, the VS Code extension's, the
+npm publisher's and CI's Claude Code in their `package-lock.json` files (CI builds with `--locked` and `npm ci`).
 Dependabot proposes Cargo, npm and GitHub Actions updates weekly, once a release is 7 days old (a
 security update skips that wait once a fixed version exists). On every pull request cargo-deny
 checks advisories, licences and sources against `deny.toml`, and GitHub's dependency review runs;
@@ -286,7 +288,7 @@ Pull requests run `.github/workflows/ci.yml`, and every job of it that runs must
 The `main` ruleset requires eleven checks to pass before a merge: nine of those jobs (the three
 `rust` legs, `msrv`, `repo`, `frontend`, `cargo-deny`, `zizmor` and `dependency-review`),
 `review-threads` and `dco`, each from its own workflow. The other `ci.yml` jobs (`coverage`, `repeatable`,
-the three `cli` legs, `npm-rehearsal`, `vscode` and the four `launcher` legs) run on every pull request
+the three `cli` legs, `npm-rehearsal`, `vscode`, `claude-code-plugin` and the four `launcher` legs) run on every pull request
 but are not required checks yet, so the reviewer checks them. Docs change in the same pull request as
 the behaviour they describe (see [Docs](#docs)).
 

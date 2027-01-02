@@ -120,9 +120,9 @@ jobs:
           fi
           echo "$GITHUB_SHA is on main"
 
-      # The four version literals (Cargo.toml, package.json, the npm package's
-      # packaging/npm/package.json and the VS Code extension's
-      # editors/vscode/package.json) agree with each other AND with the tag. Without
+      # The five version literals (Cargo.toml, package.json, the npm package's
+      # packaging/npm/package.json, the VS Code extension's editors/vscode/package.json
+      # and the Claude Code plugin's plugin.json) agree with each other AND with the tag. Without
       # this a `v1.0.1` tag on an unbumped tree ships ten files named `1.0.0`,
       # because Tauri names every bundle after Cargo.toml's version (tauri.conf.json
       # deliberately sets none) and nothing else compares it with the tag, and the
