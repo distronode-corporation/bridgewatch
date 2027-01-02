@@ -20,7 +20,7 @@ use bridgewatch_core::actions::{self, JobAction, JobTarget, PipelineAction, Pipe
 use bridgewatch_core::client::http::Tail;
 use bridgewatch_core::client::log::{self as joblog, LOG_TAIL_LINES, MAX_LINE_CHARS};
 use bridgewatch_core::client::{
-    CiClient, ClientError, ConditionalTransport, HttpRequest, HttpResponse, RequestRing,
+    CiClient, ClientError, ConditionalTransport, HttpRequest, HttpResponse, Reach, RequestRing,
     ScriptTransport, Transport, client_for,
 };
 use bridgewatch_core::config::{self, Account, OAuthSource, ProjectRef, Provider, TokenSource};
@@ -318,6 +318,39 @@ async fn a_redirect_to_anything_but_https_or_to_nowhere_is_refused_and_not_follo
     }
 }
 
+/// The server says where its log is, and the account says where that may be. The
+/// request to the server itself is held to nothing: the user wrote its address.
+#[tokio::test]
+async fn a_logs_address_is_held_to_what_the_accounts_server_allows() {
+    let own = |server: &str| Reach::NotHere {
+        server: server.into(),
+    };
+    for (provider, base_url, reach) in [
+        (Provider::Github, "https://api.github.com", Reach::Public),
+        (Provider::Github, "https://api.acme.ghe.com", Reach::Public),
+        (
+            Provider::Github,
+            "https://ghes.example.com",
+            own("ghes.example.com"),
+        ),
+        (Provider::Gitlab, "https://gitlab.com", Reach::Public),
+        (Provider::Gitlab, "http://10.0.0.5:8080", own("10.0.0.5")),
+    ] {
+        let t = Arc::new(ScriptTransport::new());
+        t.reply_with("/jobs/42/", redirect(302, Some(BLOB)));
+        t.reply("results.blob.example", 200, "tail\n");
+        let account = Account {
+            base_url: base_url.into(),
+            ..account(provider, false)
+        };
+        let token = Secret::new("TOKEN-SECRET-0001");
+        let client = client_for(&account, &token, t.clone(), RequestRing::new(4)).unwrap();
+        client.job_log_tail(&project(), 42, 4096).await.unwrap();
+        let sent: Vec<Reach> = t.requests().into_iter().map(|r| r.reach).collect();
+        assert_eq!(sent, [Reach::Anywhere, reach], "{base_url}");
+    }
+}
+
 #[tokio::test]
 async fn a_signed_url_that_refuses_is_not_read_as_the_accounts_token() {
     let t = Arc::new(ScriptTransport::new());
@@ -413,7 +446,7 @@ async fn a_credential_left_on_an_anonymous_request_is_taken_off_by_the_sign_in_l
     )
     .unwrap();
     let transport = OAuthTransport::new(t.clone(), Arc::new(session));
-    let mut request = joblog::follow(Some(BLOB), 10, false, "/x").unwrap();
+    let mut request = joblog::follow(Some(BLOB), 10, false, "/x", Reach::Public).unwrap();
     request
         .headers
         .push(("Authorization".into(), "Bearer LEFT-BEHIND".into()));
@@ -457,6 +490,7 @@ async fn a_log_request_is_never_cached_or_made_conditional() {
             headers: vec![],
             body: None,
             anonymous: false,
+            reach: Default::default(),
             tail_bytes: Some(10),
         };
         conditional.execute(request).await.unwrap();

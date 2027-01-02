@@ -456,6 +456,7 @@ fn debug_never_prints_the_credential_header() {
         headers: vec![("PRIVATE-TOKEN".into(), "glpat-SECRET".into())],
         body: None,
         anonymous: false,
+        reach: Default::default(),
         tail_bytes: None,
     };
     let rendered = format!("{request:?} {request:#?}");
@@ -929,6 +930,7 @@ async fn a_response_keeps_the_etag_and_link_headers_verbatim() {
             headers: Vec::new(),
             body: None,
             anonymous: false,
+            reach: Default::default(),
             tail_bytes: None,
         })
         .await

@@ -29,6 +29,8 @@
 //! [`HttpRequest::anonymous`], which is what stops
 //! [`crate::oauth::OAuthTransport`] from adding the sign-in to it. The signed
 //! URL is its own authorisation; the account's token has no business there.
+//! Where its address may be depends on the account's server ([`Reach::of_log`]),
+//! and the transport holds it to that.
 //!
 //! ⛔ And the signed URL's query string IS a credential for that blob, for as
 //! long as it lives, so it never reaches the request ring or a log line: the
@@ -57,6 +59,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ClientError;
 use super::http::HttpRequest;
+use super::reach::Reach;
 use crate::config::Provider;
 
 /// How many lines of a log are kept.
@@ -828,12 +831,13 @@ fn palette(n: u8) -> String {
 /// marked [`HttpRequest::anonymous`]; see the module documentation. `range`
 /// asks for the tail with `Range: bytes=-N` (GitLab's CDN honours it,
 /// GitHub's blob store ignores it), and the transport keeps only the tail
-/// either way.
+/// either way. `reach` is where the address may be.
 pub fn follow(
     location: Option<&str>,
     tail_bytes: usize,
     range: bool,
     from: &str,
+    reach: Reach,
 ) -> Result<HttpRequest, ClientError> {
     let refuse = |why: &str| ClientError::Unsupported {
         message: format!(
@@ -877,6 +881,7 @@ pub fn follow(
         headers,
         body: None,
         anonymous: true,
+        reach,
         tail_bytes: Some(tail_bytes),
     })
 }

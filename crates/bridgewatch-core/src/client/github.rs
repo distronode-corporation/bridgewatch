@@ -81,6 +81,7 @@ use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpRequest, HttpResponse, ListSize, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
+use super::reach::Reach;
 use super::wire::github as wire;
 use super::{AnnotationAnswer, CiClient, ClientError, ListQuery};
 use crate::config::{Account, ProjectRef, Provider};
@@ -593,7 +594,13 @@ impl GitHubClient {
         let response = if joblog::is_redirect(first.status) {
             // No `Range`: the blob store was measured ignoring a suffix range,
             // and the transport keeps only the tail either way.
-            let next = joblog::follow(first.location.as_deref(), max_bytes, false, &path)?;
+            let next = joblog::follow(
+                first.location.as_deref(),
+                max_bytes,
+                false,
+                &path,
+                Reach::of_log(self.conn.base_url()),
+            )?;
             let next_path = next.path.clone();
             self.conn
                 .send(next, |r| joblog::blob_error(r.status, &next_path))

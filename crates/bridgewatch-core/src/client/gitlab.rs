@@ -25,6 +25,7 @@ use serde::de::DeserializeOwned;
 
 use super::http::{Conn, HttpResponse, ListSize, RequestRing, Transport};
 use super::log::{self as joblog, JobActionOutcome, LogTail, LogView};
+use super::reach::Reach;
 use super::wire::gitlab as wire;
 use super::{CiClient, ClientError};
 use crate::config::{Account, ProjectRef, Provider};
@@ -442,7 +443,13 @@ impl GitLabClient {
             })
             .await?;
         let response = if joblog::is_redirect(first.status) {
-            let next = joblog::follow(first.location.as_deref(), max_bytes, true, &path)?;
+            let next = joblog::follow(
+                first.location.as_deref(),
+                max_bytes,
+                true,
+                &path,
+                Reach::of_log(self.conn.base_url()),
+            )?;
             let next_path = next.path.clone();
             self.conn
                 .send(next, |r| match r.status {

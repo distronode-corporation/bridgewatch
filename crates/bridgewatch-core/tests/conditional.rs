@@ -526,6 +526,7 @@ fn request(url: &str) -> HttpRequest {
         headers: Vec::new(),
         body: None,
         anonymous: false,
+        reach: Default::default(),
         tail_bytes: None,
     }
 }
@@ -800,6 +801,7 @@ async fn over_real_http_the_validator_is_sent_and_the_304_is_served() {
         headers: Vec::new(),
         body: None,
         anonymous: false,
+        reach: Default::default(),
         tail_bytes: None,
     };
 
@@ -853,6 +855,7 @@ async fn the_gitlab_rate_limit_spelling_wins_over_github_s() {
             headers: Vec::new(),
             body: None,
             anonymous: false,
+            reach: Default::default(),
             tail_bytes: None,
         })
         .await
@@ -869,6 +872,7 @@ fn plain_get(path: &str) -> HttpRequest {
         headers: Vec::new(),
         body: None,
         anonymous: false,
+        reach: Default::default(),
         tail_bytes: None,
     }
 }

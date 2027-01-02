@@ -79,6 +79,19 @@ redirect itself, only to an `https` URL, and sends no token or credential header
 the signature in the URL is the authorisation, and the request log shows that leg as
 `(redirect) host/path` without the signature.
 
+A log that gitlab.com, github.com or a `ghe.com` address sends bridgewatch to has to be at a
+public address. A server of your own may keep its logs anywhere in your network, but not at a
+loopback address of this computer (`localhost`) or at a link-local one, unless the server is
+there too. Otherwise the log is not read, and the message says where it is kept. When a name
+has a link-local address beside others, as names in a local network often do, that one is left
+out and the others are used.
+
+Some VPN and proxy apps, and some company networks, answer a name with an address of their own,
+often from `198.18.0.0/15`, `100.64.0.0/10` or `10.0.0.0/8`. None of these is a public one, so
+logs of gitlab.com, github.com and `*.ghe.com` are not read there. Let the app or the network
+pass the log's host through, or use a proxy. Through a proxy bridgewatch cannot see where a
+name leads, and does not check it.
+
 `[ui].jobs` picks what an expanded row lists: `all` (every job, the default) or
 `failures` (only failed jobs, tolerated failures and manual gates, and only the bridges
 that have something to say). `watches.show.jobs` overrides it per watch. This is
