@@ -30,6 +30,13 @@ src/                       Svelte 5 + TypeScript frontend: popover, job view, Se
 editors/vscode/            The VS Code extension (TypeScript): wraps the CLI's `watch`,
                            `wait` and `log --json`; its own package.json, tests against
                            a fake CLI in test/fixtures/, and an esbuild bundle.
+editors/claude-code/       The Claude Code plugin. Its shared/ holds what both read of the
+                           CLI: the snapshot, the event lines, the problems and the
+                           words. A plugin can load only files in its own directory, so
+                           they live there, and editors/vscode/src/ links to them
+                           (symbolic links: keep them as links). On Windows, where the
+                           extension does not run either, git may check a link out as a
+                           text file: work on it in WSL, or with `core.symlinks` on.
 examples/                  The shipped example configs: distronode.toml (GitLab) and
                            github.toml (GitHub).
 scripts/                   record-fixture.sh, check-version.py, check-coverage.py and
