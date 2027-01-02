@@ -10,7 +10,7 @@ import { type Line, LOG_LINES, type LogView, MAX_LINES, type PaneState, type Tro
 import { type Snapshot, logTail, snapshot } from "../shared/snapshot";
 import { INVENTED, NOW, SERVER, before, bridge, failed, job, row, snapshotOf, watch } from "./data";
 
-const state = (over: Partial<PaneState> = {}): PaneState => ({ now: NOW, received: NOW, toggled: new Map(), logs: new Map(), origins: [SERVER], ...over });
+const state = (over: Partial<PaneState> = {}): PaneState => ({ now: NOW, received: NOW, toggled: new Map(), logs: new Map(), ...over });
 const open = (...keys: string[]): Partial<PaneState> => ({ toggled: new Map(keys.map((k) => [k, true])) });
 const WATCH = "watch:web-main";
 const read = (...args: Parameters<typeof snapshotOf>): Snapshot => snapshot(snapshotOf(...args));
@@ -149,8 +149,19 @@ test("a job opens to its log", () => {
   expect(job501(opened({ kind: "none" }))).toEqual([fold("▾"), failure, "          The log could not be read. (quiet)", link]);
   expect(job501(opened({ kind: "lines", lines: ["one", "two"], fromFailure: true }))).toEqual([fold("▾"), "          one", "          two", link]);
   expect(job501(opened({ kind: "lines", lines: ["one"], fromFailure: false }))).toEqual([fold("▾"), "          The end of the log: (quiet)", "          one", link]);
-  // No link to a server nobody configured.
-  expect(job501({ ...opened(), origins: [] })).toEqual([fold("▾"), failure]);
+});
+
+test("a link is opened only on a server of its own watch's account", () => {
+  const links = (account: string | undefined, origins: Record<string, string[]> | undefined): string[] =>
+    snapshotLines(snapshot({ ...snapshotOf([watch({ rows: [failed()], account })]), origins }), state(open(`${WATCH}/job:501`))).flatMap((l) => (l.kind === "links" ? l.links.map((k) => k.label) : []));
+  const both = { work: ["https://api.example.com", SERVER], home: ["https://github.com"] };
+  expect(links("work", both)).toEqual(["Open job", "Open pipeline #318", "Open commit"]);
+  // A server somebody configured, but not for this watch.
+  expect(links("home", both)).toEqual([]);
+  expect(links("gone", both)).toEqual([]);
+  expect(links(undefined, both)).toEqual([]);
+  // A CLI that names no servers.
+  expect(links("work", undefined)).toEqual([]);
 });
 
 test("a job that is listed twice is one line, so every line has a key of its own", () => {

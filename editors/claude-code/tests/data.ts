@@ -62,9 +62,9 @@ export const row = (over: Fields = {}): Fields => ({
   ...over,
 });
 
-export const watch = (over: Fields = {}): Fields => ({ id: "web-main", role: "primary", icon_state: null, rows: [row()], error: null, ...over });
+export const watch = (over: Fields = {}): Fields => ({ id: "web-main", role: "primary", icon_state: null, rows: [row()], error: null, account: "work", ...over });
 
-export const snapshotOf = (watches: Fields[], errors: string[] = []): Fields => ({ icon_state: "deployed", watches, errors, last_poll: before(0) });
+export const snapshotOf = (watches: Fields[], errors: string[] = []): Fields => ({ icon_state: "deployed", watches, errors, last_poll: before(0), origins: { work: [SERVER] } });
 
 /** A pipeline that failed: a job of its own child pipeline, next to one that passed. */
 export const failed = (over: Fields = {}): Fields =>

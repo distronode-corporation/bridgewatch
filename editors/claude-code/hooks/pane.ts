@@ -7,7 +7,7 @@
 // these lines into elements. Every text that comes from outside goes through `plain` here.
 
 import { type Problem, INSTALL_URL, SETUP_URL, SIGN_IN_URL, redact, signInProblem } from "../shared/problems";
-import { type BridgeView, type IconState, type JobView, type LogTail, type PipelineView, type Snapshot, type WatchView, newestRow, rowState, watchLabel } from "../shared/snapshot";
+import { type BridgeView, type IconState, type JobView, type LogTail, type PipelineView, type Snapshot, type WatchView, newestRow, originsOf, rowState, watchLabel } from "../shared/snapshot";
 import { STATE_WORDS, age, bridgeState, etaRemaining, etaWords, formatDuration, jobSeconds, verdictWords } from "../shared/words";
 import { commitUrl, pageUrl } from "./links";
 import { MAX_TEXT, plain } from "./text";
@@ -43,9 +43,9 @@ export type PaneState = {
   toggled: ReadonlyMap<string, boolean>;
   /** The logs read so far, by the key of the job's line. */
   logs: ReadonlyMap<string, LogView>;
-  /** The servers a link may go to. */
-  origins: readonly string[];
 };
+/** The same for one watch, with the servers its links may go to. */
+type WatchState = PaneState & { origins: readonly string[] };
 
 /** The longest name of a watch, a job or a bridge. */
 const MAX_NAME = 80;
@@ -102,7 +102,7 @@ function stateWords(w: WatchView, newest: PipelineView | undefined, o: PaneState
 }
 
 /** A failed job: the first failing line is always there, and opening it shows what the log says from there. */
-function jobLines(j: JobView, where: string, depth: number, o: PaneState): Line[] {
+function jobLines(j: JobView, where: string, depth: number, o: WatchState): Line[] {
   const key = `${where}/job:${j.id}`;
   const open = o.toggled.get(key) ?? false;
   const seconds = jobSeconds(j, o.now);
@@ -136,7 +136,7 @@ function jobLines(j: JobView, where: string, depth: number, o: PaneState): Line[
 const holdsFailure = (b: BridgeView): boolean => bridgeState(b.verdict) === "failed" || b.jobs.some((j) => FAILED_JOBS.has(j.class)) || b.bridges.some(holdsFailure);
 
 /** The failed jobs, then the bridges, the ones with a failure in them first. */
-function insideLines(jobs: JobView[], bridges: BridgeView[], where: string, depth: number, o: PaneState, seen: Set<number>): Line[] {
+function insideLines(jobs: JobView[], bridges: BridgeView[], where: string, depth: number, o: WatchState, seen: Set<number>): Line[] {
   const lines: Line[] = [];
   for (const j of jobs) {
     // One line per job, however often the snapshot lists it: a line's key is given once.
@@ -152,7 +152,7 @@ function insideLines(jobs: JobView[], bridges: BridgeView[], where: string, dept
   return lines;
 }
 
-function openLines(w: WatchView, p: PipelineView, where: string, o: PaneState): Line[] {
+function openLines(w: WatchView, p: PipelineView, where: string, o: WatchState): Line[] {
   const lines: Line[] = [];
   if (p.title !== null) lines.push({ kind: "text", depth: 4, text: plain(p.title), tone: "quiet" });
   const earlier = missedDeploy(w);
@@ -186,7 +186,7 @@ export function snapshotLines(s: Snapshot, o: PaneState): Line[] {
     lines.push({ kind: "fold", key, depth: 0, open, mark: missedDeploy(w) === undefined ? MARKS[state ?? "unknown"] : MISSED, name: plain(watchLabel(w), MAX_NAME), words: stateWords(w, p, o), job: null });
     if (p !== undefined) lines.push({ kind: "text", depth: 4, text: plain(words([p.ref, p.sha7, p.source === null ? null : verdictWords(p.source), age(p.created_at, o.now)], " · ")), tone: "quiet" });
     if (w.error !== null) for (const l of errorLines(w.error)) lines.push({ ...l, depth: 4 });
-    if (open && p !== undefined) lines.push(...openLines(w, p, key, o));
+    if (open && p !== undefined) lines.push(...openLines(w, p, key, { ...o, origins: originsOf(s, w.account) ?? [] }));
   }
   return lines;
 }

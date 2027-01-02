@@ -49,10 +49,9 @@ Then type `/bridgewatch`.
 
 - The pane runs the CLI you have, without a shell and from your home directory, and shows what
   it says. It uses the CLI's own configuration and sign-in, and holds no token.
-- It runs three commands of the CLI, and each only reads: `bridgewatch watch --json --read-only`
-  while the pane is open, `bridgewatch log <job> --json` when you open a failed job, and
-  `bridgewatch config dump` at each start (see below). A link goes to your system's `open` or
-  `xdg-open`, and `uname -s` says which of them it is.
+- It runs two commands of the CLI, and each only reads: `bridgewatch watch --json --read-only`
+  while the pane is open, and `bridgewatch log <job> --json` when you open a failed job. A link
+  goes to your system's `open` or `xdg-open`, and `uname -s` says which of them it is.
 - **Nothing is written down,** with one exception. With `--read-only` the CLI uses the deploy times
   it has and adds none, and keeps no record of what it saw. The other programs announce from that
   record, so a deploy you watched here is still news there. The exception is the CLI's own: when a
@@ -65,11 +64,9 @@ Then type `/bridgewatch`.
   200. Tokens in the known GitLab and GitHub formats are taken out, as is what follows
   `Bearer`, `PRIVATE-TOKEN` and `token=`; anything else a job prints is shown as it is. Those
   lines are kept in memory until the pane closes, and written nowhere.
-- **A link is opened only on a server you configured,** over http or https. To know which those
-  are, the plugin reads `bridgewatch config dump` and keeps the addresses of the servers from
-  it and nothing else, because a configuration can hold secrets too. This is for now: once the
-  CLI names the servers in what `watch --json` prints, the plugin no longer reads the
-  configuration.
+- **A link is opened only on a server of the account its watch uses,** over http or https. The
+  CLI names those servers in what it prints, so the plugin never reads your configuration, which
+  can hold secrets too.
 - The `watch` process ends when the pane closes and when the session ends, and at its next poll
   when Claude Code is gone without having ended it. When it stops by itself it is started again,
   later each time, and the last verdicts stay on the screen under a message that says so. After

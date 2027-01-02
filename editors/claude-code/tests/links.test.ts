@@ -4,64 +4,8 @@
 
 import { expect, test } from "claude-code/testing";
 
-import { commitUrl, pageUrl, webOrigins } from "../hooks/links";
+import { commitUrl, pageUrl } from "../hooks/links";
 import { SHA } from "./data";
-
-/** What `bridgewatch config dump` prints, with invented accounts. */
-const DUMP = `schema_version = 1
-
-[accounts.work]
-provider = "gitlab"
-base_url = "https://gitlab.example.com:8443/"
-username = ""
-
-[accounts.work.token]
-command = [
-    "print-token",
-    "base_url = \\"https://in-an-argument.example\\"",
-]
-
-[accounts.github]
-provider = "github"
-base_url = "https://api.github.com"
-
-[accounts."my.server"]
-base_url = "https://api.ghe.example.com/api/v3"
-provider = "github"
-
-[accounts.'old one']
-provider = "gitlab"
-base_url = "http://gitlab.internal.example"
-
-[accounts.work2]
-provider = "gitlab"
-base_url = "https://gitlab.example.com:8443"
-
-[[watches]]
-id = "web-main"
-base_url = "https://not-an-account.example"
-`;
-
-test("webOrigins: the server of every account, once, and of nothing else", () => {
-  expect(webOrigins(DUMP)).toEqual(["https://gitlab.example.com:8443", "https://github.com", "https://ghe.example.com", "http://gitlab.internal.example"]);
-});
-
-for (const [what, dump] of [
-  ["nothing", ""],
-  ["a text that is none", "error: no configuration file found"],
-  ["an account without a server", "[accounts.work]\nprovider = \"gitlab\"\n"],
-  ["a server outside every account", "base_url = \"https://gitlab.example.com\"\n"],
-  ["a table inside an account", "[accounts.work.proxy]\nbase_url = \"https://gitlab.example.com\"\n"],
-  ["a server that is no address", "[accounts.work]\nbase_url = \"gitlab example com\"\n"],
-  ["a server that is no web page", "[accounts.work]\nbase_url = \"file:///etc\"\n"],
-  ["a server with a name and a password", "[accounts.work]\nbase_url = \"https://someone:invented-secret@gitlab.example.com\"\n"],
-  ["a form this was not written for", "[accounts.work]\nbase_url = 'https://gitlab.example.com'\n"],
-  ["JSON", "{\"accounts\":{\"work\":{\"base_url\":\"https://gitlab.example.com\"}}}"],
-] as const) {
-  test(`webOrigins: ${what} gives no server`, () => {
-    expect(webOrigins(dump)).toEqual([]);
-  });
-}
 
 const ORIGINS = ["https://gitlab.example.com", "https://github.com", "http://gitlab.internal.example:8080"];
 

@@ -12,7 +12,6 @@ import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult
 import { LineSplitter, lineEvents } from "../shared/events";
 import { BACKOFF_MS, EXIT, classifyExit, installDirs } from "../shared/problems";
 import { type JobView, type Snapshot, logTail } from "../shared/snapshot";
-import { webOrigins } from "./links";
 import { type Line, type LogView, type Tone, type Trouble, logView, problemLines, snapshotLines } from "./pane";
 
 const PANE = "bridgewatch";
@@ -42,10 +41,9 @@ let run = 0;
 let snapshot: Snapshot | null = null;
 let received = 0;
 let problem: Trouble | null = null;
-/** The CLI that runs, and the servers a link may go to. */
+/** The CLI that runs, and the directory it runs in. */
 let cli = "";
 let home = "";
-let origins: string[] = [];
 /** The session runs on another computer, where a browser would be of no use. */
 let isRemote = false;
 const children = new Set<Child>();
@@ -74,7 +72,6 @@ function later($: EngineInterface, ms: number, fn: () => void): Timer {
 function forget(): void {
   snapshot = null;
   problem = null;
-  origins = [];
   toggled.clear();
   logs.clear();
 }
@@ -145,16 +142,6 @@ async function output($: EngineInterface, args: string[]): Promise<string | null
   }
 }
 
-/**
- * Which servers a link may go to, out of the CLI's configuration. Nothing else of that text is
- * kept (links.ts says why), and no answer means no links. Once the CLI has a field for it this
- * read goes away.
- */
-async function readOrigins($: EngineInterface): Promise<string[]> {
-  const dump = await output($, ["config", "dump"]);
-  return dump === null ? [] : webOrigins(dump);
-}
-
 /** The version of this plugin, which is the one of the CLI it was made for. */
 async function ownVersion($: EngineInterface): Promise<string | null> {
   try {
@@ -172,10 +159,6 @@ async function launch($: EngineInterface, mine: number, attempt: number): Promis
     show($, { kind: "missing", configured: null });
     return;
   }
-  const servers = await readOrigins($);
-  if (mine !== run) return;
-  origins = servers;
-
   // ⛔ --read-only: the plain `watch` writes down what it saw for every program that announces
   // (the VS Code extension, a terminal), and the next of them to start would keep quiet about
   // it. It also ends by itself when Claude Code is gone and nobody ended it.
@@ -388,7 +371,7 @@ export const register: Register = (on) => {
       }
     };
     const missing = problem === null ? [] : problemLines(problem);
-    const lines = snapshot === null ? [] : snapshotLines(snapshot, { now, received, toggled, logs, origins });
+    const lines = snapshot === null ? [] : snapshotLines(snapshot, { now, received, toggled, logs });
     return (
       <Box flexDirection="column">
         {problem === null ? null : (

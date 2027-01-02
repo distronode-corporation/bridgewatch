@@ -12,7 +12,6 @@ import { INVENTED, NOW, SERVER, bridge, failed, job, row, snapshotOf, watch } fr
 
 const HOME = "/home/someone";
 const CLI = "/usr/local/bin/bridgewatch";
-const DUMP = `[accounts.work]\nprovider = "gitlab"\nbase_url = "${SERVER}"\n\n[accounts.work.token]\ncommand = [\n    "print-token",\n    "${INVENTED}",\n]\n`;
 
 const WATCH = [CLI, "watch", "--json", "--read-only"];
 
@@ -50,7 +49,7 @@ const line = (value: unknown): Out => ({ text: `${JSON.stringify(value)}\n` });
 
 function world(on: On, options: { files?: string[]; env?: Record<string, string>; runs?: Record<string, Run[]>; system?: string; manifest?: string; copyFails?: boolean; isHeadless?: boolean } = {}): World {
   const files = options.files ?? [CLI];
-  const runs: Record<string, Run[]> = { config: [{ out: [{ text: DUMP }], code: 0 }], ...options.runs };
+  const runs: Record<string, Run[]> = { ...options.runs };
   const live = new Set<string[]>();
   let wake: (() => void) | undefined;
   let more: (Out | { code: number })[] = [];
@@ -191,12 +190,9 @@ test("one command opens the pane and closes it, and puts nothing into the conver
       "Tab and Enter open a line. /bridgewatch closes the pane.",
     ].join("\n"),
   );
-  // One short read of the configuration, then the one process that stays, both from the home directory.
-  expect(w.started).toEqual([
-    [CLI, "config", "dump"],
-    WATCH,
-  ]);
-  expect(w.folders).toEqual([HOME, HOME]);
+  // One process, from the home directory. The configuration, which can hold a secret, is never asked for.
+  expect(w.started).toEqual([WATCH]);
+  expect(w.folders).toEqual([HOME]);
   expect(w.running()).toEqual([WATCH]);
   expect(await $.command.run(COMMAND)).toEqual({});
   await w.clock.settle();
@@ -302,13 +298,12 @@ test("finds the CLI on PATH first, never in a folder that is not a full path", a
   const w = world(on, { files: ["relative/bin/bridgewatch", "/usr/bin/bridgewatch", CLI] });
   await $.command.run(COMMAND);
   await w.clock.settle();
-  expect(w.started.map((a) => a[0])).toEqual(["/usr/bin/bridgewatch", "/usr/bin/bridgewatch"]);
+  expect(w.started.map((a) => a[0])).toEqual(["/usr/bin/bridgewatch"]);
 });
 
 test("no configuration, or one that does not load: waits for the person", async ($, on) => {
   const w = world(on, {
     runs: {
-      config: [{ out: [{ stream: "stderr", text: "error: cannot load configuration: no configuration file found\n" }], code: 78 }],
       watch: [{ out: [{ stream: "stderr", text: `warning: accounts.work.token: runs a program: "print-token ${INVENTED}"\nerror: cannot load configuration: no conf` }, { stream: "stderr", text: "iguration file found" }], code: 78 }],
     },
   });
@@ -526,7 +521,7 @@ test("opens a page with the system's opener, as one argument", async ($, on) => 
   await ui.press({ key: "watch:web-main/pipeline" });
   await ui.press({ key: "watch:web-main/commit" });
   await w.clock.advance(3_000);
-  expect(w.started.slice(2)).toEqual([
+  expect(w.started.slice(1)).toEqual([
     ["xdg-open", `${SERVER}/octo/web/-/pipelines/4821`],
     ["xdg-open", `${SERVER}/octo/web/-/commit/3f2a91c0d4e5b6a7980123456789abcdef012345`],
   ]);
@@ -569,18 +564,14 @@ test("over SSH a link is one the terminal opens, or is copied; no opener is star
   expect(await ui.find({ type: "Link" })).toMatchObject({ props: { href: `${SERVER}/octo/web/-/pipelines/4821`, label: "Open pipeline #318" } });
   expect(texts(await ui.drawn())).toContain("[Copy link to pipeline #318]\n[Copy link to commit]");
   await ui.press({ key: "watch:web-main/commit" });
-  expect(w.started).toHaveLength(2);
+  expect(w.started).toEqual([WATCH]);
   // No clipboard either: then the address itself is said.
   expect(w.toasts).toEqual([`No browser could be started here: ${SERVER}/octo/web/-/commit/3f2a91c0d4e5b6a7980123456789abcdef012345`]);
 });
 
-test("nothing of the configuration is shown or kept but the servers, and without them there are no links", async ($, on) => {
-  const w = world(on, {
-    runs: {
-      config: [{ out: [{ stream: "stderr", text: `warning: runs "print-token ${INVENTED}"\nerror: ${INVENTED}\n` }, { text: `${DUMP}${INVENTED}` }], code: 78 }],
-      watch: [{ out: [{ stream: "stderr", text: `warning: runs "print-token ${INVENTED}"\n` }, line(snapshotOf([watch({ rows: [failed()] })]))] }],
-    },
-  });
+test("what the CLI warns of is not shown, and a snapshot that names no server gives no links", async ($, on) => {
+  const nameless = { ...snapshotOf([watch({ rows: [failed()] })]), origins: undefined };
+  const w = world(on, { runs: { watch: [{ out: [{ stream: "stderr", text: `warning: runs "print-token ${INVENTED}"\n` }, line(nameless)] }] } });
   await $.command.run(COMMAND);
   await w.clock.settle();
   const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
@@ -637,5 +628,5 @@ test("only reading commands of the CLI are ever started", async ($, on) => {
   for (const key of keys.slice(1)) await ui.press({ key });
   await w.clock.advance(3_000);
   const asked = new Set(w.started.map((a) => (a[0] === CLI ? a.slice(1) : a).join(" ").replace(/https:\S*/, "<page>")));
-  expect([...asked].sort()).toEqual(["config dump", "log <page> --json --lines 200", "watch --json --read-only", "xdg-open <page>"]);
+  expect([...asked].sort()).toEqual(["log <page> --json --lines 200", "watch --json --read-only", "xdg-open <page>"]);
 });
