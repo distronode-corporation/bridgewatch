@@ -38,6 +38,10 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   seen" when none had. It runs the CLI with your existing configuration and sign-in, only
   reads, and puts nothing into the conversation. It is in `editors/claude-code/`, and its
   README says how to try it (#265).
+- **`bridgewatch watch --json --read-only`**, for a program that only shows the watches beside
+  others that announce them. It prints the snapshot on every poll and no notifications, writes
+  neither the notification ledger nor the deploy times, and ends at the next poll once nobody reads
+  it. A sign-in that runs out is still renewed and saved, as by every command.
 
 ### Changed
 

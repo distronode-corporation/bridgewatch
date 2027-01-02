@@ -432,6 +432,33 @@ async fn a_settled_row_carries_no_estimate_and_serialises_without_the_key() {
     );
 }
 
+/// A program that shows the watches beside others that announce reads what they
+/// recorded, and learns for itself only.
+#[tokio::test]
+async fn a_read_only_poller_keeps_what_it_loaded_and_writes_neither_file() {
+    let dir = support::fixtures_dir().join("4cfaced9-deployed");
+    for read_only in [false, true] {
+        let history = seeded_history(&[600, 660, 720]);
+        let recorded = std::fs::read_to_string(history.path()).expect("reads");
+        let ledger = TempPath::new("bw-eta-ledger");
+        let mut poller = poller_over(&dir, &[])
+            .with_eta_history(history.path())
+            .with_ledger(ledger.path());
+        if read_only {
+            poller = poller.read_only();
+        }
+        poller.tick().await;
+        poller.save_pending();
+        let known = poller.eta_history().samples(MAIN_PUSH);
+        assert_eq!(known.len(), 4, "the three loaded and its own: {known:?}");
+        assert_eq!(
+            std::fs::read_to_string(history.path()).expect("reads") == recorded,
+            read_only
+        );
+        assert_eq!(!ledger.path().exists(), read_only);
+    }
+}
+
 #[tokio::test]
 async fn a_new_sample_is_written_to_the_file_and_a_tick_without_one_writes_nothing() {
     let dir = support::fixtures_dir().join("4cfaced9-deployed");

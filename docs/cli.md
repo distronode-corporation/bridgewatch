@@ -21,6 +21,8 @@ bridgewatch watch                        # poll until Ctrl-C, one line per chang
 bridgewatch watch --json                 # one JSON object per line: a snapshot per change of a
                                          # pipeline, a job or a step,
                                          # {"notify": {...}} per notification
+bridgewatch watch --json --read-only     # a snapshot per poll; announces nothing and keeps no
+                                         # record of what it saw
 bridgewatch watch --ticks 3              # stop after three ticks
 
 bridgewatch wait                         # block until HEAD's pipeline has a verdict, exit with it
@@ -80,6 +82,17 @@ processes at once (one in a terminal, one started by the VS Code extension) shar
 each tells its own reader everything, and a save keeps what the others recorded. Ctrl-C or
 SIGTERM stops `watch` with the last verdict's exit code. See
 [What the ledger remembers](notifications.md#what-the-ledger-remembers).
+
+**`watch --json --read-only`** is for a program that only shows the watches, beside others that
+announce them: the [pane for Claude Code](../editors/claude-code/README.md) runs it. It prints no
+`{"notify": ...}` line and writes neither `notify-cli.json` nor the deploy times in
+[`eta.json`](app.md#deploy-eta), so a `watch` that starts later still announces what this one saw.
+The estimates it prints come from the times the others recorded. It prints the snapshot on every
+poll, changed or not, and ends at the first poll that finds nobody reading, with the last verdict's
+exit code: so it does not outlive a program that crashed. One thing is still saved, as by every
+command: a [sign-in](../SECURITY.md#sign-in-tokens-oauth) that runs out is renewed, and the new one
+is stored, because the old one may not work any more. Without `--json` it is a usage error
+(exit 64), as the flag itself is for an older CLI.
 
 **`wait`** is for scripts and coding agents: push, then `bridgewatch wait`, and the exit
 code says whether it went green and whether it deployed, with the codes `check` uses

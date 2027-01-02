@@ -15,7 +15,7 @@ mod render;
 mod wait;
 
 use std::future::Future;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -384,6 +384,13 @@ struct WatchArgs {
     /// change, and {"notify": {..}} for each notification.
     #[arg(long)]
     json: bool,
+    /// With --json: only show the watches. No notification is announced and
+    /// neither the notification ledger nor the deploy times are written, so the
+    /// programs that announce still do. The snapshot is printed on every poll,
+    /// and the run ends at the next one once nobody reads it. A sign-in that
+    /// runs out is renewed and saved, as by every command.
+    #[arg(long, requires = "json")]
+    read_only: bool,
     /// Stop after this many ticks and exit with the last tick's verdict code.
     /// Mostly for testing.
     #[arg(long, value_name = "N")]
@@ -1604,9 +1611,19 @@ async fn stop_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Print `line`, and say whether somebody still reads: `false` once the other
+/// end of the pipe is closed, where `println!` would panic.
+fn print_to_reader(line: &str) -> std::io::Result<bool> {
+    match writeln!(std::io::stdout(), "{line}") {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// [`watch`], stopped by `interrupt` and keeping its notification ledger at
-/// `ledger` (unless a fixture is played): [`stop_signal`] and the CLI's ledger,
-/// from `watch`.
+/// `ledger` (unless a fixture is played or it only reads): [`stop_signal`] and
+/// the CLI's ledger, from `watch`.
 async fn watch_until<F: Future>(
     config_args: &ConfigArgs,
     args: WatchArgs,
@@ -1623,7 +1640,9 @@ async fn watch_until<F: Future>(
     // A fixture run is a rehearsal: it must not write the real ledger, or the
     // next launch of the app would believe it had already announced a
     // recorded pipeline.
-    let mut poller = if args.fixture.is_some() {
+    let mut poller = if args.read_only {
+        poller.read_only()
+    } else if args.fixture.is_some() {
         poller
     } else {
         poller.with_ledger(ledger)
@@ -1670,6 +1689,10 @@ async fn watch_until<F: Future>(
         apply_selection_state(&mut tick.snapshot, &args.watches);
         verdict = exit_code(&tick.snapshot);
         ticks += 1;
+        if args.read_only {
+            // Announced by the programs that keep a ledger.
+            tick.notifications.clear();
+        }
 
         // Only print when something moved: a watch loop that repeats itself
         // every twenty seconds is a log nobody reads.
@@ -1688,7 +1711,14 @@ async fn watch_until<F: Future>(
                 render::fingerprint(&tick.snapshot),
             )
         };
-        if previous.as_deref() != Some(fingerprint.as_str()) {
+        if args.read_only {
+            // ⛔ On every poll: what started this may be gone without having
+            // ended it (an editor that crashed), and only a write finds that
+            // out. A quiet project printed nothing and was polled for ever.
+            if !print_to_reader(&line)? {
+                break verdict;
+            }
+        } else if previous.as_deref() != Some(fingerprint.as_str()) {
             println!("{line}");
             previous = Some(fingerprint);
         }
@@ -2483,6 +2513,7 @@ mod tests {
             let args = WatchArgs {
                 watches: Vec::new(),
                 json: false,
+                read_only: false,
                 ticks: None,
                 fixture: Some(fixture),
             };
@@ -2512,6 +2543,7 @@ mod tests {
                 let args = WatchArgs {
                     watches: Vec::new(),
                     json,
+                    read_only: false,
                     ticks: Some(2),
                     fixture: Some(fixture.clone()),
                 };
@@ -2559,6 +2591,7 @@ mod tests {
                 let args = WatchArgs {
                     watches: Vec::new(),
                     json,
+                    read_only: false,
                     ticks: Some(2),
                     fixture: None,
                 };

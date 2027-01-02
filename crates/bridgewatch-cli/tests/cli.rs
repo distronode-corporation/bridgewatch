@@ -2100,10 +2100,7 @@ fn saved_once_the_file_is_free(
     ]);
     let dir = TempDir::new("eta-held");
     let config = loopback_config(&dir, &base, "deploy_markers = [\"ship\"]\n");
-    let state = match cfg!(target_os = "macos") {
-        true => dir.0.join("Library/Application Support/bridgewatch"),
-        false => dir.0.join("bridgewatch"),
-    };
+    let state = state_dir(&dir);
     std::fs::create_dir_all(&state).expect("state directory");
     let held = std::fs::File::create(state.join("eta.json.lock")).expect("lock file");
     held.lock().expect("locks");
@@ -2686,6 +2683,193 @@ fn watch_json_prints_a_line_when_only_a_job_moved() {
         ["pending", "running"]
     );
     assert_eq!(lines(&[]).len(), 1);
+}
+
+/// What bridgewatch keeps between runs, with `HOME` at `dir`.
+fn state_dir(dir: &TempDir) -> PathBuf {
+    match cfg!(target_os = "macos") {
+        true => dir.0.join("Library/Application Support/bridgewatch"),
+        false => dir.0.join("bridgewatch"),
+    }
+}
+
+/// A GitLab whose one pipeline deploys between two polls, and the watch of it.
+fn deploying(dir: &TempDir) -> PathBuf {
+    let row = |status: &str, updated: &str| {
+        format!(
+            r#"{{"id":9,"status":"{status}","ref":"main","sha":"{DEPLOYED_SHA}","source":"push","created_at":"2026-01-05T10:00:00Z","updated_at":"{updated}","web_url":"http://x/9"}}"#
+        )
+    };
+    let job = |status: &str| {
+        ok(&format!(
+            r#"[{{"id":1,"name":"ship","stage":"deploy","status":"{status}","allow_failure":false,"finished_at":"2026-01-05T10:10:00Z","web_url":"http://x/1"}}]"#
+        ))
+    };
+    let running = row("running", "2026-01-05T10:05:00Z");
+    let done = row("success", "2026-01-05T10:10:00Z");
+    let (base, _) = routed(vec![
+        ("/pipelines/9/jobs", vec![job("running"), job("success")]),
+        ("/pipelines/9/bridges", vec![ok("[]")]),
+        ("/pipelines/9", vec![ok(&done)]),
+        (
+            "/pipelines",
+            vec![ok(&format!("[{running}]")), ok(&format!("[{done}]"))],
+        ),
+    ]);
+    loopback_config(
+        dir,
+        &base,
+        "deploy_markers = [\"ship\"]\npoll = { live_secs = 1, idle_secs = 1 }\n",
+    )
+}
+
+/// ⛔ `watch --json --read-only` is one of several readers, and the others announce. It
+/// wrote the ledger they share, so what it had seen was not announced by the `watch` that
+/// started after it, and it added to the shared deploy times.
+#[test]
+fn a_read_only_watch_announces_nothing_and_leaves_both_files_alone() {
+    let ticks = ["watch", "--json", "--ticks", "2"];
+    let notes = |out: &Output| {
+        stdout(out)
+            .lines()
+            .filter(|l| l.starts_with(r#"{"notify""#))
+            .count()
+    };
+
+    // What the plain form does, so that the absence below means something.
+    let dir = TempDir::new("not-read-only");
+    let config = deploying(&dir);
+    let out = run(against(&config, &dir).args(ticks));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(notes(&out), 1, "{}", stdout(&out));
+    for file in ["notify-cli.json", "eta.json"] {
+        assert!(state_dir(&dir).join(file).exists(), "{file}");
+    }
+
+    let dir = TempDir::new("read-only");
+    let config = deploying(&dir);
+    let out = run(against(&config, &dir).args(ticks).arg("--read-only"));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(notes(&out), 0, "{}", stdout(&out));
+    assert!(stdout(&out).contains(r#""state":"deployed""#));
+    assert!(!state_dir(&dir).exists(), "nothing was written");
+}
+
+/// The estimate comes out of what the other programs recorded, and the file stays
+/// byte for byte as it was.
+#[test]
+fn a_read_only_watch_uses_the_recorded_deploy_times_and_adds_none() {
+    let dir = TempDir::new("read-only-eta");
+    let config = deploying(&dir);
+    let out = run(against(&config, &dir).args(["watch", "--ticks", "2"]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    // The same samples, of older pipelines: this run has one of its own to add.
+    let file = state_dir(&dir).join("eta.json");
+    let mut recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for samples in recorded["watches"].as_object_mut().unwrap().values_mut() {
+        *samples = (1..=5)
+            .map(|id| serde_json::json!({ "pipeline_id": id, "secs": 600 }))
+            .collect();
+    }
+    let recorded = recorded.to_string();
+    std::fs::write(&file, &recorded).unwrap();
+    let ledger = std::fs::read_to_string(state_dir(&dir).join("notify-cli.json")).unwrap();
+
+    // The same address, or the samples would be another watch's.
+    let out = run(against(&config, &dir).args(["watch", "--json", "--read-only", "--ticks", "1"]));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), recorded);
+    assert_eq!(
+        std::fs::read_to_string(state_dir(&dir).join("notify-cli.json")).unwrap(),
+        ledger
+    );
+}
+
+/// Every poll is a line, so that the next one finds out when nobody reads any more.
+#[test]
+fn a_read_only_watch_prints_every_poll() {
+    let dir = TempDir::new("read-only-polls");
+    let config = dir.write(
+        "config.toml",
+        &format!("{MINIMAL}poll = {{ live_secs = 1, idle_secs = 1 }}\n"),
+    );
+    for (flag, lines) in [(None, 1), (Some("--read-only"), 2)] {
+        let out = run(bin()
+            .arg("--config")
+            .arg(&config)
+            .args(["watch", "--json", "--ticks", "2"])
+            .args(flag)
+            .arg("--fixture")
+            .arg(fixture("4cfaced9-deployed")));
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        assert_eq!(stdout(&out).lines().count(), lines, "{flag:?}");
+    }
+}
+
+/// ⛔ An editor that crashes ends nothing it started. A watch of a quiet project printed
+/// nothing, so it never met the closed pipe and polled for ever.
+#[test]
+fn a_read_only_watch_ends_once_its_reader_is_gone() {
+    use std::io::BufRead as _;
+    let dir = TempDir::new("read-only-reader");
+    let config = dir.write(
+        "config.toml",
+        &format!("{MINIMAL}poll = {{ live_secs = 1, idle_secs = 1 }}\n"),
+    );
+    let mut child = bin()
+        .arg("--config")
+        .arg(&config)
+        .args(["watch", "--json", "--read-only", "--fixture"])
+        .arg(fixture("4cfaced9-deployed"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the binary runs");
+    let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    assert!(first.contains("icon_state"), "{first}");
+    drop(reader);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the watch went on with nobody to read it");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(code(&out), 0, "the last verdict: {}", stderr(&out));
+    assert!(!stderr(&out).contains("panicked"), "{}", stderr(&out));
+}
+
+/// An output that cannot be written for another reason is an error, not a quiet end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_watch_says_when_its_output_cannot_be_written() {
+    let dir = TempDir::new("read-only-full");
+    let config = dir.write("config.toml", MINIMAL);
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = run(bin()
+        .arg("--config")
+        .arg(&config)
+        .args(["watch", "--json", "--read-only", "--fixture"])
+        .arg(fixture("4cfaced9-deployed"))
+        .stdout(full));
+    assert_eq!(code(&out), 70, "{}", stderr(&out));
+}
+
+/// It is for programs, which read the JSON.
+#[test]
+fn a_read_only_watch_without_json_is_a_usage_error() {
+    let out = run(bin().args(["watch", "--read-only"]));
+    assert_eq!(code(&out), 64, "{}", stderr(&out));
+    assert!(stderr(&out).contains("--json"), "{}", stderr(&out));
 }
 
 // ---------------------------------------------------------------------------

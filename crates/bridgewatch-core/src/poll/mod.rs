@@ -524,6 +524,18 @@ impl Poller {
         self
     }
 
+    /// Write neither the ledger nor the deploy times from here on. What was
+    /// loaded is kept, and so is what each tick learns, in memory.
+    ///
+    /// For a program that only shows the watches beside others that announce:
+    /// a pipeline it recorded in a ledger they share would be announced by none
+    /// of them.
+    pub fn read_only(mut self) -> Self {
+        self.ledger_path = None;
+        self.eta_path = None;
+        self
+    }
+
     /// Save what no tick could, because another process held the lock: for a
     /// program that polls no more with this poller, as it is about to exit or
     /// to build another. Does nothing when everything is saved, and waits up to
