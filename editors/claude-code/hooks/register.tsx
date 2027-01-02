@@ -235,7 +235,9 @@ async function fold($: EngineInterface, line: Line & { kind: "fold" }): Promise<
   if (line.job === null || line.open || (logs.get(line.key)?.kind ?? "none") !== "none" || !/^https?:\/\//.test(url)) return;
   const mine = run;
   logs.set(line.key, { kind: "reading" });
-  const log = readLog(await output($, ["log", url, "--json", "--lines", LOG_TAIL]), line.job.failure);
+  // Two accounts can share a server. In one argument, so that no name is an option either.
+  const account = line.job.account === null ? [] : [`--account=${line.job.account}`];
+  const log = readLog(await output($, ["log", url, "--json", "--lines", LOG_TAIL, ...account]), line.job.failure);
   if (mine !== run) return;
   logs.set(line.key, log);
   $.ui.invalidate("ui.render");

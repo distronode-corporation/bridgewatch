@@ -19,8 +19,8 @@ export type Mark = { sign: string; tone: Tone };
 
 /** A line of the pane; `depth` is the column it starts in. */
 export type Line =
-  /** Opens and closes what is under it. A failed job says where its log is, and the line it failed with. */
-  | { kind: "fold"; key: string; depth: number; open: boolean; mark: Mark; name: string; words: string; job: Pick<JobView, "web_url" | "failure"> | null }
+  /** Opens and closes what is under it. A failed job says where its log is, whose sign-in reads it, and the line it failed with. */
+  | { kind: "fold"; key: string; depth: number; open: boolean; mark: Mark; name: string; words: string; job: (Pick<JobView, "web_url" | "failure"> & { account: string | null }) | null }
   | { kind: "item"; depth: number; mark: Mark; name: string; words: string }
   | { kind: "text"; depth: number; text: string; tone: Tone | null }
   | { kind: "links"; depth: number; links: { key: string; label: string; url: string }[] };
@@ -44,8 +44,8 @@ export type PaneState = {
   /** The logs read so far, by the key of the job's line. */
   logs: ReadonlyMap<string, LogView>;
 };
-/** The same for one watch, with the servers its links may go to. */
-type WatchState = PaneState & { origins: readonly string[] };
+/** The same for one watch, with its account and the servers its links may go to. */
+type WatchState = PaneState & { account: string | null; origins: readonly string[] };
 
 /** The longest name of a watch, a job or a bridge. */
 const MAX_NAME = 80;
@@ -116,7 +116,7 @@ function jobLines(j: JobView, where: string, depth: number, o: WatchState): Line
       mark: tolerated ? MARKS.deployed_with_failure : MARKS.failed,
       name: plain(j.name, MAX_NAME),
       words: words([tolerated ? "failed, allowed to fail" : "failed", seconds === null ? null : formatDuration(seconds)], ", "),
-      job: j,
+      job: { web_url: j.web_url, failure: j.failure, account: o.account },
     },
   ];
   const text = (t: string, tone: Tone | null): number => lines.push({ kind: "text", depth: depth + 4, text: t, tone });
@@ -186,7 +186,7 @@ export function snapshotLines(s: Snapshot, o: PaneState): Line[] {
     lines.push({ kind: "fold", key, depth: 0, open, mark: missedDeploy(w) === undefined ? MARKS[state ?? "unknown"] : MISSED, name: plain(watchLabel(w), MAX_NAME), words: stateWords(w, p, o), job: null });
     if (p !== undefined) lines.push({ kind: "text", depth: 4, text: plain(words([p.ref, p.sha7, p.source === null ? null : verdictWords(p.source), age(p.created_at, o.now)], " · ")), tone: "quiet" });
     if (w.error !== null) for (const l of errorLines(w.error)) lines.push({ ...l, depth: 4 });
-    if (open && p !== undefined) lines.push(...openLines(w, p, key, { ...o, origins: originsOf(s, w.account) ?? [] }));
+    if (open && p !== undefined) lines.push(...openLines(w, p, key, { ...o, account: w.account, origins: originsOf(s, w.account) ?? [] }));
   }
   return lines;
 }

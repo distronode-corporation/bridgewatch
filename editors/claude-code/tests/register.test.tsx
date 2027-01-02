@@ -476,8 +476,24 @@ test("a failed job opens to what its log says from the first failing line on, re
   expect(texts(await ui.drawn())).toContain("▸ ✗ unit tests  failed, 3m 07s\nAssertionError: expected 200, got 503\n✓ docs");
   await ui.press({ key: JOB });
   await w.clock.settle();
-  expect(w.started.filter((a) => a[1] === "log")).toEqual([[CLI, "log", `${SERVER}/octo/web/-/jobs/501`, "--json", "--lines", "200"]]);
+  expect(w.started.filter((a) => a[1] === "log")).toEqual([[CLI, "log", `${SERVER}/octo/web/-/jobs/501`, "--json", "--lines", "200", "--account=work"]]);
 });
+
+// Two accounts can share a server, and then the CLI cannot tell from a job's address whose sign-in
+// reads its log. A CLI older than the field names no account, and a name may start like an option.
+for (const [account, asked] of [["second", ["--account=second"]], ["-c", ["--account=-c"]], [null, []]] as const) {
+  test(`a log is read with the account of its watch: ${account}`, async ($, on) => {
+    const two = { ...snapshotOf([watch({ account, rows: [failed()] })]), origins: account === null ? undefined : { work: [SERVER], [account]: [SERVER] } };
+    const w = world(on, { runs: { watch: [{ out: [line(two)] }], log: [{ out: [line(LOG)], code: 0 }] } });
+    await $.command.run(COMMAND);
+    await w.clock.settle();
+    const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+    await ui.press({ key: JOB });
+    await w.clock.settle();
+    expect(w.started.filter((a) => a[1] === "log")).toEqual([[CLI, "log", `${SERVER}/octo/web/-/jobs/501`, "--json", "--lines", "200", ...asked]]);
+    expect(texts(await ui.drawn())).toContain("at health.test.ts:41:28");
+  });
+}
 
 for (const [what, run] of Object.entries({
   "that fails": { out: [{ stream: "stderr", text: `error: ${INVENTED}\n` }], code: 70 },
@@ -628,5 +644,5 @@ test("only reading commands of the CLI are ever started", async ($, on) => {
   for (const key of keys.slice(1)) await ui.press({ key });
   await w.clock.advance(3_000);
   const asked = new Set(w.started.map((a) => (a[0] === CLI ? a.slice(1) : a).join(" ").replace(/https:\S*/, "<page>")));
-  expect([...asked].sort()).toEqual(["log <page> --json --lines 200", "watch --json --read-only", "xdg-open <page>"]);
+  expect([...asked].sort()).toEqual(["log <page> --json --lines 200 --account=work", "watch --json --read-only", "xdg-open <page>"]);
 });

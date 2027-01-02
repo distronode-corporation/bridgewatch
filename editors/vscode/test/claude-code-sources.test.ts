@@ -53,7 +53,8 @@ test("the events it hooks are these", () => {
 });
 
 test("the CLI is only asked to read", () => {
-  expect(found(hooks, /\b(?:spawnCli|output)\(\$, \[([^\]]*)\]/g)).toEqual(['"log", url, "--json", "--lines", LOG_TAIL', '"watch", "--json", "--read-only"']);
+  expect(found(hooks, /\b(?:spawnCli|output)\(\$, \[([^\]]*)\]/g)).toEqual(['"log", url, "--json", "--lines", LOG_TAIL, ...account', '"watch", "--json", "--read-only"']);
+  expect(found(hooks, /\baccount = (.*);/g)).toEqual(["line.job.account === null ? [] : [`--account=${line.job.account}`]"]);
   expect(found(hooks, /(\b(?:spawnCli|output)\(\$, [^[])/g)).toEqual(["spawnCli($, a"]);
   expect(found(hooks, /\bargv: (\[[^\]]*\])/g)).toEqual(["[cli, ...args]", "[opener, url]"]);
 });
