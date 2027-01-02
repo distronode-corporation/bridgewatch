@@ -115,6 +115,20 @@ version="$(node -p 'require("./package.json").version')"
 node scripts/check-vsix.mjs "bridgewatch-${version}.vsix" "$version"   # the exact file list
 ```
 
+The Claude Code plugin has its gate in two places. From `editors/claude-code/`, with Claude Code
+installed (no sign-in is needed):
+
+```
+claude plugin test .                        # every test, in Claude Code's own test kit
+claude plugin validate --strict .           # the manifest, and tsc over hooks/, shared/ and tests/
+```
+
+And from `editors/vscode/`, which has the packages the plugin's directory does not:
+
+```
+npx vitest run --config vitest.claude-code.config.mts --coverage   # the files that need no Claude Code; 100% floors
+```
+
 CI additionally runs `cargo check` at the declared minimum Rust version (the `msrv`
 job) and, on macOS, for `x86_64-apple-darwin`. Clippy is `-D warnings`, so a warning is a
 failure. There is no formatting bot; run `cargo fmt --all` yourself. Installers are
@@ -235,6 +249,11 @@ Coverage is measured in CI, and floors only go up:
   all four over `editors/vscode/src/` (`editors/vscode/vitest.config.mts`). Its tests run a
   fake CLI script (`test/fixtures/fake-bridgewatch.mjs`) that replays output recorded from
   the real CLI, rather than mocking the process.
+- Claude Code plugin: `npx vitest run --config vitest.claude-code.config.mts --coverage` in
+  `editors/vscode/` fails under 100% on all four over `editors/claude-code/hooks/*.ts`.
+  `hooks/register.tsx`, the part that only runs inside Claude Code, is not measured: its tests
+  run under `claude plugin test`, which reports no coverage. `shared/` counts with the VS Code
+  extension.
 
 The last measured numbers, per crate and in total, with the command and the date, are in
 [docs/coverage.md](docs/coverage.md).

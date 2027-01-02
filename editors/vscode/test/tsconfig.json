@@ -1,4 +1,4 @@
 {
   "extends": "../tsconfig.json",
-  "include": ["**/*.ts", "../src/**/*.ts", "../vitest.config.mts"]
+  "include": ["**/*.ts", "../src/**/*.ts", "../vitest.config.mts", "../vitest.claude-code.config.mts"]
 }

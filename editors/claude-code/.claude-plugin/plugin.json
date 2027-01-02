@@ -1,0 +1,13 @@
+{
+  "name": "bridgewatch",
+  "displayName": "Bridgewatch",
+  "version": "2.4.0",
+  "description": "Did your push deploy? A pane with the bridgewatch verdict for GitLab CI and GitHub Actions, through the bridgewatch CLI you already use. Only reads.",
+  "author": {
+    "name": "Distronode Corporation"
+  },
+  "homepage": "https://github.com/distronode-corporation/bridgewatch/tree/main/editors/claude-code#readme",
+  "repository": "https://github.com/distronode-corporation/bridgewatch",
+  "license": "Apache-2.0",
+  "keywords": ["ci", "gitlab", "github-actions", "deploy", "pipeline"]
+}
