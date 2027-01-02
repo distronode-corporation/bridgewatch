@@ -1448,7 +1448,8 @@ describe("Open Log and Open in Browser", () => {
 
   it("holds a notification's link, and a failure's, to the account of the watch it names", async () => {
     fake.state.config.set("bridgewatch.notifications", "all");
-    fake.state.answers.push(...Array<string>(4).fill("Open in Browser"));
+    // One for each message: the two refusals take theirs as well.
+    fake.state.answers.push(...Array<string>(6).fill("Open in Browser"));
     const url = "https://gitlab.example/p/-/pipelines/42";
     const notes = [{}, { watch: "lan-push" }, { kind: "deployed" }, { kind: "deployed", watch: "lan-push" }].map((over) => `${notifyLine({ ...over, url })}\n`);
     await start({ watch: { stdout: [`${JSON.stringify(twoAccounts())}\n`, ...notes], hang: true } });

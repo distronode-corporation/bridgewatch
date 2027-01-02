@@ -600,8 +600,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        Ended, Plan, finish, human, normalise_sha, parse_duration, pick_watch, refusal, start,
-        wait_for,
+        Ended, Origins, Plan, finish, human, normalise_sha, parse_duration, pick_watch, refusal,
+        start, wait_for,
     };
     use std::collections::BTreeMap;
     use std::path::Path;
