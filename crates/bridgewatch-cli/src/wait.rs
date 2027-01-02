@@ -23,6 +23,7 @@ use bridgewatch_core::poll::{CommitLookup, Poller, Tick};
 use bridgewatch_core::verdict::{IconState, PipelineView, Snapshot};
 use clap::Args;
 
+use super::render::{Origins, origins};
 use super::{ConfigArgs, Failure, Outcome, build_poller, exit, load, start_logging};
 
 #[derive(Debug, Args)]
@@ -232,6 +233,8 @@ fn report(
 ) -> String {
     let mut report = serde_json::json!({
         "watch": plan.watch,
+        // As in a snapshot, for `log --account` on the job it names.
+        "account": plan.account,
         "sha": plan.sha,
         "state": row.map(|r| r.state.as_str()),
         "exit": code,
@@ -240,6 +243,8 @@ fn report(
         // status that is not known.
         "reason": reason,
         "pipeline": row,
+        // As in a line of `watch --json`, for the links of `pipeline`.
+        "origins": plan.origins,
     });
     // Only on a watch that has one, as in a snapshot.
     if let Some(name) = &plan.name {
@@ -272,6 +277,8 @@ struct Plan {
     name: Option<String>,
     /// The watch's account, named in a refusal.
     account: String,
+    /// Where each account's links may be opened, for the JSON.
+    origins: Origins,
     sha: String,
     timeout: Option<Duration>,
     grace: Duration,
@@ -372,6 +379,7 @@ pub async fn run(config_args: &ConfigArgs, args: WaitArgs) -> Outcome {
         watch,
         name,
         account,
+        origins: origins(&config),
         sha,
         timeout: args.timeout,
         grace: args.no_pipeline_grace,
@@ -592,8 +600,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        Ended, Plan, finish, human, normalise_sha, parse_duration, pick_watch, refusal, start,
-        wait_for,
+        Ended, Origins, Plan, finish, human, normalise_sha, parse_duration, pick_watch, refusal,
+        start, wait_for,
     };
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -671,6 +679,10 @@ show = { settled = 1 }
             watch: "main-push".into(),
             name: None,
             account: "gitlab".into(),
+            origins: Origins::from([(
+                "gitlab".to_string(),
+                ["https://gitlab.com".to_string()].into(),
+            )]),
             sha: A.into(),
             // An hour, so a wait that never answers fails as `TimedOut`
             // rather than hanging the test run.
@@ -698,6 +710,11 @@ show = { settled = 1 }
         assert_eq!(
             (&report["watch"], &report["name"]),
             (&"main-push".into(), &"Website".into())
+        );
+        assert_eq!(report["account"], named.account.as_str());
+        assert_eq!(
+            report["origins"],
+            serde_json::json!({ "gitlab": ["https://gitlab.com"] })
         );
         assert_eq!(json(&plan()).get("name"), None);
     }

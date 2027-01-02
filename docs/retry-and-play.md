@@ -26,8 +26,9 @@ actions = true
   <pipeline-url>`, see [CLI](cli.md). The popover does not offer cancel or the pipeline
   writes.
 - **VS Code:** the extension offers the same writes on its rows for the same accounts, plus
-  cancel and a pipeline's retry of its failed jobs, asks in a dialog, then runs the CLI with
-  `--yes`; see [Retry, play and cancel in VS Code](vscode.md#retry-play-and-cancel).
+  cancel and a pipeline's retry of its failed jobs (on GitLab its canceled jobs too), asks
+  in a dialog, then runs the CLI with `--yes`; see [Retry, play and cancel in VS
+  Code](vscode.md#retry-play-and-cancel).
 
 What the token needs:
 

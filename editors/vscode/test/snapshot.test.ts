@@ -13,6 +13,7 @@ import {
   logTail,
   newestRow,
   notification,
+  originsOf,
   pipeline,
   primaryWatches,
   rowState,
@@ -52,6 +53,8 @@ describe("snapshot", () => {
     expect(() => snapshot({ icon_state: "failed", watches: {}, errors: [], last_poll: "x" })).toThrow("snapshot.watches is not a list");
     expect(() => snapshot({ icon_state: "failed", watches: [], errors: [1], last_poll: "x" })).toThrow("snapshot.errors[0] is not a string");
     expect(() => snapshot({ icon_state: "failed", watches: [], errors: [] })).toThrow("snapshot.last_poll is not a string");
+    expect(() => snapshot({ icon_state: "failed", watches: [], errors: [], last_poll: "x", origins: ["https://x"] })).toThrow("snapshot.origins is not an object");
+    expect(() => snapshot({ icon_state: "failed", watches: [], errors: [], last_poll: "x", origins: { a: "https://x" } })).toThrow("snapshot.origins.a is not a list");
     const bad = (rowOver: Record<string, unknown>) => ({
       icon_state: "failed",
       watches: [{ id: "w", role: "primary", icon_state: "failed", rows: [row(rowOver)], error: null }],
@@ -178,7 +181,9 @@ describe("notification, log and wait", () => {
     const none = waitResult({ watch: "w", sha: "1234567", state: null, exit: 4, timed_out: false, reason: "no pipeline for 1234567 after 10m", pipeline: null });
     expect([none.state, none.pipeline]).toEqual([null, null]);
     const absent = waitResult({ watch: "w", sha: "1234567", exit: 124, timed_out: true });
-    expect([absent.state, absent.pipeline, absent.reason]).toEqual([null, null, null]);
+    expect([absent.state, absent.pipeline, absent.reason, absent.origins]).toEqual([null, null, null, null]);
+    const own = waitResult({ watch: "w", sha: "1234567", exit: 4, timed_out: false, account: "a", origins: { a: ["https://x"] } });
+    expect([originsOf(own, own.account), originsOf(own, "b"), originsOf(absent, null), originsOf(null, null)]).toEqual([["https://x"], [], null, []]);
     expect(() => pipeline("x", "p")).toThrow("p is not an object");
   });
 });

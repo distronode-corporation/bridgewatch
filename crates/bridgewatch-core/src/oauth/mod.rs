@@ -434,6 +434,21 @@ pub fn origin_of(url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
+/// The origins an account's links may be on: its `base_url`, and for a github
+/// account the web origin as well ([`crate::client::github::web_origin`]).
+/// The one rule for it, shared by the app's link check and `watch --json`,
+/// whose reader opens links itself.
+pub fn link_origins(account: &Account) -> Vec<String> {
+    let base = account.base_url.trim().to_string();
+    match account.provider {
+        Provider::Gitlab => vec![base],
+        Provider::Github => {
+            let web = crate::client::github::web_origin(&base);
+            vec![base, web]
+        }
+    }
+}
+
 /// The host (and any non-default port) of an http(s) URL, as [`origin_of`]
 /// normalises it: for sentences and for the CLI keyring service names.
 pub fn host_of(url: &str) -> Option<String> {

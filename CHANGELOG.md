@@ -142,6 +142,17 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   notification is one line too. `--json` gives the names as they are.
 - An error text from GitLab, GitHub or a proxy in between that repeats the token it was sent is
   shown and logged without it.
+- `watch --json` prints a line for every job and step that starts, finishes or is retried,
+  so the VS Code view shows them at once. It waited for the pipeline's own state to change (#237).
+- **VS Code** retries, plays, cancels and reads logs as the watch's own account when two
+  accounts share a host. The JSON gains `account` on a watch and in `wait --json` (#237).
+- **Canceling a GitLab pipeline** says that the pipelines it started can be canceled with
+  it. The question said they were left as they are (#237).
+- **Retrying a GitLab pipeline** says that its canceled jobs run again too (#237).
+- `cancel` and `retry --failed` refuse a GitHub run's `/attempts/<n>` page, and `cancel` a
+  job from an earlier attempt: GitHub would act on the attempt running now (#237).
+- **VS Code** opens a link only on the host of its watch's account. The JSON of `watch` and
+  `wait` gains `origins` for it, by account (#237).
 
 ## [2.4.0] - 2026-12-28
 

@@ -485,6 +485,15 @@ describe("problems", () => {
 });
 
 describe("failure notifications", () => {
+  it("opens the failure's log as the account of the watch it is on", async () => {
+    fake.state.answers.push("Open Log");
+    const s = failedSnapshot() as { watches: Record<string, unknown>[] };
+    s.watches[0].account = "work";
+    await start({ watch: { stdout: [`${JSON.stringify(s)}\n${notifyLine()}\n`], hang: true }, log: { stdout: [JSON.stringify({ lines: ["boom"], truncated: false })] } });
+    await until(() => fake.state.shown.length === 1, 5000, "the log");
+    expect(call("log")?.slice(2, 4)).toEqual(["--account", "work"]);
+  });
+
   it("names the first failing line and opens its log", async () => {
     fake.state.answers.push("Open Log");
     await start({
@@ -992,7 +1001,7 @@ describe("Cancel and Retry Failed Jobs", () => {
 
   it("holds a GitHub job's cancel while its run's cancel is in flight, both being the run's", async () => {
     const RUN = "https://github.com/o/r/actions/runs/3";
-    const gh = { provider: "github", rows: [row({ id: 3, iid: 3, live: true, status: "running", state: "running", web_url: `${RUN}/attempts/1`, parent_jobs: [
+    const gh = { provider: "github", rows: [row({ id: 3, iid: 3, live: true, status: "running", state: "running", web_url: RUN, parent_jobs: [
       job({ id: 7, name: "test:unit", class: "live", status: "running", web_url: `${RUN}/job/7` }),
       job({ id: 9, name: "lint", class: "live", status: "running", web_url: `${RUN}/job/9` }),
     ] })] };
@@ -1005,21 +1014,21 @@ describe("Cancel and Retry Failed Jobs", () => {
     expect([named("test:unit").job?.cancel, named("lint").job?.cancel, named("lint").job?.retry]).toEqual([false, false, false]);
     await run("bridgewatch.cancelJob", unit);
     await sent;
-    expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", `${RUN}/attempts/1`, "--yes"]]);
+    expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", RUN, "--yes"]]);
     expect(fake.state.messages.filter((m) => m.modal)).toHaveLength(1);
   });
 
-  it("cancels the pipeline alone, saying its children are left, and words a quiet success itself", async () => {
+  it("cancels the pipeline, saying what it started can go with it, and words a quiet success itself", async () => {
     await begin({ cancel: { stdout: [], delayMs: 200 } }, {}, );
     fake.state.answers.push("Cancel Pipeline");
     const sent = run("bridgewatch.cancelPipeline", named("#3"));
     await until(() => named("#3").icon.id === "sync~spin", 5000, "the spinner");
     // In flight: a second click asks nothing.
-    await run("bridgewatch.cancelPipeline", { ...named("#3"), pipeline: { url: `${PIPE}/3`, label: "pipeline #3", watch: "main-push", children: true, cancel: true, retry: false } });
+    await run("bridgewatch.cancelPipeline", { ...named("#3"), pipeline: { url: `${PIPE}/3`, label: "pipeline #3", watch: "main-push", provider: "gitlab", children: true, cancel: true, retry: false } });
     await sent;
     expect(rig.calls().filter((c) => c[0] === "cancel")).toEqual([["cancel", `${PIPE}/3`, "--yes"]]);
     expect(fake.state.messages.map((m) => m.text)).toEqual([
-      "Cancel pipeline #3 on main-push? Its child pipelines are left as they are: act on each from its own row.",
+      "Cancel pipeline #3 on main-push? Pipelines it started can be canceled with it, also ones not shown here.",
       "Bridgewatch: canceled pipeline #3.",
     ]);
     // Nothing offered, nothing sent: a node without the write, or none at all.
@@ -1030,16 +1039,34 @@ describe("Cancel and Retry Failed Jobs", () => {
   });
 
   it("retries the failed jobs of a child pipeline with --failed, and explains an account without actions", async () => {
-    await begin({ retry: { runs: [{ stdout: ["retrying the failed jobs of pipeline 8\n"] }, { stderr: "error: account \"gl\": running jobs is switched off for this account\n", exit: 78 }] } });
+    await begin({ retry: { runs: [{ stdout: ["retrying the failed and canceled jobs of pipeline 8\n"] }, { stderr: "error: account \"gl\": running jobs is switched off for this account\n", exit: 78 }] } });
     fake.state.answers.push("Retry Failed Jobs");
     await run("bridgewatch.retryFailedJobs", named("trigger:web"));
     expect(call("retry")).toEqual(["retry", `${PIPE}/8`, "--failed", "--yes"]);
-    expect(fake.state.messages.map((m) => m.text)).toEqual(["Retry the failed jobs of child pipeline #8 of trigger:web on main-push?", "Bridgewatch: retrying the failed jobs of pipeline 8."]);
+    expect(fake.state.messages.map((m) => m.text)).toEqual(["Retry the failed and canceled jobs of child pipeline #8 of trigger:web on main-push?", "Bridgewatch: retrying the failed and canceled jobs of pipeline 8."]);
     expect(fake.state.output).toContainEqual({ level: "info", text: `retry: ${PIPE}/8 --failed` });
     fake.state.answers.push("Retry Failed Jobs");
     await run("bridgewatch.retryFailedJobs", named("trigger:web"));
     await until(() => fake.state.messages.length === 4, 5000, "the refusal");
     expect(fake.state.messages[3].text).toBe("Bridgewatch: the account of main-push does not allow retry, play or cancel. Set actions = true on it to allow them.");
+  });
+
+  it("runs every write and every log read as the watch's account, which a host alone does not name", async () => {
+    const log = { stdout: [JSON.stringify({ lines: ["boom"], truncated: false })] };
+    await begin({ cancel: { stdout: [] }, retry: { stdout: [] }, log }, { account: "work" });
+    for (const [id, label, yes] of [["cancelJob", "test:unit", "Cancel Job"], ["cancelPipeline", "#3", "Cancel Pipeline"], ["retryFailedJobs", "trigger:web", "Retry Failed Jobs"]]) {
+      // The answer to the question, then to the message that says it was done.
+      fake.state.answers.push(yes, undefined);
+      await run(`bridgewatch.${id}`, named(label));
+    }
+    await run("bridgewatch.openLog", named("test:unit"));
+    const JOB = "https://gitlab.example/p/-/jobs/7";
+    expect(rig.calls().filter((c) => c[0] !== "watch")).toEqual([
+      ["cancel", JOB, "--account", "work", "--yes"],
+      ["cancel", `${PIPE}/3`, "--account", "work", "--yes"],
+      ["retry", `${PIPE}/8`, "--failed", "--account", "work", "--yes"],
+      ["log", JOB, "--account", "work", "--json", "--lines", "2000", "--styles"],
+    ]);
   });
 
   it("offers Cancel or Retry Failed Jobs of the newest pipeline in Pipeline Actions", async () => {
@@ -1060,7 +1087,7 @@ describe("Cancel and Retry Failed Jobs", () => {
     fake.state.answers.push("Retry Failed Jobs");
     await fake.state.commands.get("bridgewatch.pipelineActions")!();
     expect(call("retry")).toEqual(["retry", `${PIPE}/3`, "--failed", "--yes"]);
-    expect(fake.state.messages.at(-1)!.text).toBe("Bridgewatch: retrying the failed jobs of pipeline #3.");
+    expect(fake.state.messages.at(-1)!.text).toBe("Bridgewatch: retrying the failed and canceled jobs of pipeline #3.");
   });
 });
 
@@ -1307,6 +1334,7 @@ describe("Open Log and Open in Browser", () => {
     children: [],
     expanded: false,
     url: null,
+    account: null,
     jobUrl: null,
     job: null,
     pipeline: null,
@@ -1375,8 +1403,8 @@ describe("Open Log and Open in Browser", () => {
   });
 
   it("opens only web pages", async () => {
-    await start({ watch: { hang: true } });
-    await until(() => rig.calls().length === 1, 5000, "the watch");
+    await start({ watch: { stdout: [`${JSON.stringify(failedSnapshot())}\n`], hang: true } });
+    await until(() => roots().length === 1, 5000, "the view");
     const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
     await open(node({ url: "https://gitlab.example/p" }));
     await open(node({ url: "file:///etc/passwd" }));
@@ -1387,6 +1415,56 @@ describe("Open Log and Open in Browser", () => {
     await log(node({ jobUrl: "command:workbench.action.terminal.new" }));
     await log(undefined);
     expect(rig.calls()).toEqual([["watch", "--json"]]);
+  });
+
+  /** Two accounts: `work`, whose watch failed, and `lan`, whose watch has nothing to show. */
+  const ORIGINS = { work: ["https://gitlab.example"], lan: ["not an origin", "http://git.lan:8080"] };
+  const twoAccounts = (): Record<string, unknown> => {
+    const s = failedSnapshot([{ id: "lan-push", role: "primary", account: "lan", icon_state: null, rows: [], error: null }]);
+    (s.watches as Record<string, unknown>[])[0].account = "work";
+    return { ...s, origins: ORIGINS };
+  };
+  const refused = (...hosts: string[]) => hosts.map((h) => `Bridgewatch: not opened: ${h} is not the host of its watch's account.`);
+
+  it("opens a row's link only on the origin of its own watch's account", async () => {
+    await start({ watch: { stdout: [`${JSON.stringify(twoAccounts())}\n`], hang: true }, log: { stdout: ['{"lines": [], "truncated": false}'] } });
+    await until(() => roots().length === 2, 5000, "the view");
+    const open = fake.state.commands.get("bridgewatch.openInBrowser")!;
+    await open(node({ url: "https://gitlab.example/p/-/pipelines/42", account: "work" }));
+    await open(node({ url: "http://git.lan:8080/p", account: "lan" }));
+    expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/42", "http://git.lan:8080/p"]);
+    for (const url of ["https://example.net/p", "https://gitlab.example.example.net/p", "http://gitlab.example/p", "https://gitlab.example:8443/p", "https://me@gitlab.example/p", "https://:x@gitlab.example/p", "https://"]) await open(node({ url, account: "work" }));
+    // The other account's host is as foreign as any, and an account nobody named has none.
+    await open(node({ url: "https://gitlab.example/p", account: "lan" }));
+    await open(node({ url: "http://git.lan:8080/p", account: "work" }));
+    for (const account of ["constructor", null]) await open(node({ url: "https://gitlab.example/p", account }));
+    await fake.state.commands.get("bridgewatch.openLog")!(node({ jobUrl: "http://git.lan:8080/p/-/jobs/1", account: "work" }));
+    await fake.state.commands.get("bridgewatch.openLogInBrowser")!(fake.state.shown[0].uri);
+    expect(fake.state.opened).toHaveLength(2);
+    expect(fake.state.messages.map((m) => m.text)).toEqual(
+      refused("example.net", "gitlab.example.example.net", "gitlab.example", "gitlab.example:8443", "gitlab.example", "gitlab.example", "gitlab.example", "git.lan:8080", "gitlab.example", "gitlab.example", "git.lan:8080"),
+    );
+  });
+
+  it("holds a notification's link, and a failure's, to the account of the watch it names", async () => {
+    fake.state.config.set("bridgewatch.notifications", "all");
+    // One for each message: the two refusals take theirs as well.
+    fake.state.answers.push(...Array<string>(6).fill("Open in Browser"));
+    const url = "https://gitlab.example/p/-/pipelines/42";
+    const notes = [{}, { watch: "lan-push" }, { kind: "deployed" }, { kind: "deployed", watch: "lan-push" }].map((over) => `${notifyLine({ ...over, url })}\n`);
+    await start({ watch: { stdout: [`${JSON.stringify(twoAccounts())}\n`, ...notes], hang: true } });
+    await until(() => fake.state.messages.length === 6, 5000, "the messages");
+    expect(fake.state.opened).toEqual([url, url]);
+    expect(fake.state.messages.map((m) => m.text).filter((m) => m.includes("not opened"))).toEqual(refused("gitlab.example", "gitlab.example"));
+  });
+
+  it("opens nothing a run sent before its first snapshot", async () => {
+    fake.state.answers.push("Open in Browser");
+    await start({ watch: { stdout: [`${notifyLine()}\n`], hang: true } });
+    await messagesAtLeast(2);
+    await fake.state.commands.get("bridgewatch.openInBrowser")!(node({ url: "https://gitlab.example/p" }));
+    expect(fake.state.opened).toEqual([]);
+    expect(fake.state.messages.slice(1).map((m) => m.text)).toEqual(refused("gitlab.example", "gitlab.example"));
   });
 
   it("says when the log is empty, and names a job with no label", async () => {
@@ -1598,6 +1676,26 @@ describe("Wait for This Commit", () => {
     expect(fake.state.opened).toEqual(["https://gitlab.example/p/-/pipelines/10"]);
   });
 
+  it("holds the links of its answer to the account it names, with no snapshot yet", async () => {
+    const origins = { work: ["https://gitlab.example"], lan: ["http://git.lan:8080"] };
+    const failed = (failedSnapshot().watches as Record<string, unknown>[])[0].rows as Record<string, unknown>[];
+    const answer = (account: string) => ({ stdout: [waitJson({ state: "failed", exit: 1, pipeline: failed[0], account, origins })], exit: 1 });
+    fake.state.answers.push("Open in Browser");
+    await waitFor({ wait: { runs: [answer("work"), answer("lan"), answer("lan")] }, log: { stdout: ['{"lines": ["boom"], "truncated": false}'] } });
+    const page = "https://gitlab.example/p/-/pipelines/10";
+    expect(fake.state.opened).toEqual([page]);
+
+    fake.state.answers.push("Open in Browser");
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+    // A log opened from the answer keeps its account too.
+    fake.state.answers.push("Open Log");
+    await fake.state.commands.get("bridgewatch.waitForHead")!();
+    await fake.state.commands.get("bridgewatch.openLogInBrowser")!(fake.state.shown[0].uri);
+    expect(fake.state.opened).toEqual([page]);
+    const refused = "Bridgewatch: not opened: gitlab.example is not the host of its watch's account.";
+    expect(fake.state.messages.map((m) => m.text).filter((m) => m.includes("not opened"))).toEqual([refused, refused]);
+  });
+
   it("redacts a token split across two reads before it reaches the progress or the output", async () => {
     await waitFor({ wait: { stderr: ["waiting: token glpat-AbCdEf01", "23456789xyz\n"], stdout: [waitJson()] } });
     expect(fake.state.progress[0].reports).toEqual(["token [redacted]"]);
@@ -1619,6 +1717,13 @@ describe("Wait for This Commit", () => {
     await waiting;
     await until(() => fake.state.terminals.length === 1, 3000, "the terminal");
     expect(fake.state.terminals[0].sent).toEqual([`'${FAKE_CLI}' --config '/home/u/a.toml' auth login --account 'github'`]);
+  });
+
+  it("reads the failing job's log as the account the wait was on", async () => {
+    fake.state.answers.push("Open Log");
+    const failed = (failedSnapshot().watches as Record<string, unknown>[])[0].rows as Record<string, unknown>[];
+    await waitFor({ wait: { stdout: [waitJson({ state: "failed", exit: 1, pipeline: failed[0], account: "work" })], exit: 1 }, log: { stdout: ['{"lines": ["boom"], "truncated": false}'] } });
+    expect(call("log")?.slice(2, 4)).toEqual(["--account", "work"]);
   });
 
   it("names the first failure of a failed commit and opens its log", async () => {
@@ -2027,7 +2132,7 @@ describe("pure helpers", () => {
   });
 
   it("words every kind of wait answer", () => {
-    const base = { watch: "w", name: null, sha: SHA, exit: 0, timed_out: false, reason: null };
+    const base = { watch: "w", name: null, account: null, sha: SHA, exit: 0, timed_out: false, reason: null, origins: null };
     const p = waitResult({ ...base, state: "deployed", pipeline: row() }).pipeline;
     expect(describeWait({ ...base, state: "parked_gate", pipeline: p })).toEqual({ severity: "info", text: "ca41ab2 on w: waiting at a manual gate" });
     expect(describeWait({ ...base, state: "canceled", pipeline: p }).severity).toBe("warning");

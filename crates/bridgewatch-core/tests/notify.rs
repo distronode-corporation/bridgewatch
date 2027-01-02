@@ -460,6 +460,7 @@ fn a_watch_is_not_baselined_on_a_tick_that_failed() {
         jobs: Default::default(),
         provider: Default::default(),
         actions: false,
+        account: String::new(),
     };
     assert!(notifications_for(&watch, &offline, &mut ledger).is_empty());
     assert!(
@@ -518,6 +519,7 @@ fn a_template_that_fails_to_render_does_not_burn_the_dedupe_key() {
         jobs: Default::default(),
         provider: Default::default(),
         actions: false,
+        account: String::new(),
     };
 
     let mut ledger = NotifyLedger::default();
@@ -732,6 +734,7 @@ fn view_of(
         jobs: Default::default(),
         provider: Default::default(),
         actions: false,
+        account: String::new(),
     }
 }
 

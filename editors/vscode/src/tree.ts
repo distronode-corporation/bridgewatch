@@ -52,7 +52,9 @@ export type PipelineRef = {
   /** "pipeline #42", "child pipeline #8 of trigger:web", "workflow run ci": for the confirm text. */
   label: string;
   watch: string;
-  /** It has child pipelines, which a write to it leaves alone. */
+  /** The watch's provider: GitLab can cancel what a pipeline started with it. */
+  provider: string;
+  /** It has child pipelines, which a retry of it leaves alone. */
   children: boolean;
   /** Cancel is offered: it is running. Retry Failed Jobs: it has failed or was canceled. */
   cancel: boolean;
@@ -73,6 +75,8 @@ export type Node = {
   url: string | null;
   /** A job page URL, for Open Log. */
   jobUrl: string | null;
+  /** The watch's account, for the CLI's `--account`; null where nothing is run, or from an older CLI. */
+  account: string | null;
   /** Set on a job node only. */
   job: JobRef | null;
   /** Set on a pipeline or child pipeline node whose account allows writes and that has a pipeline page. */
@@ -132,7 +136,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
   const look = busy ? { ...jobLook(j), icon: "sync~spin", color: null } : jobLook(j);
   const secs = jobSeconds(j, ctx.now);
   const ran = secs === null ? "" : formatDuration(secs);
-  const steps = j.steps.map((s) => stepNode(`${parent}/job:${j.id}`, j, s, ctx.now));
+  const steps = j.steps.map((s) => stepNode(`${parent}/job:${j.id}`, j, s, ctx));
   const failedStep = j.steps.find((s) => stepLook(s).icon === "error");
   const ref: JobRef = {
     name: j.name,
@@ -168,6 +172,7 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
     expanded: failedStep !== undefined && j.class === "blocking_failure",
     url: j.web_url,
     jobUrl: j.web_url,
+    account: ctx.watch.account,
     job: ref,
     pipeline: null,
     contextValue: context("job", j.web_url, j.web_url, [ref.retry ? "retryable" : "", ref.play ? "playable" : "", ref.cancel ? "cancellable" : "", ref.markdown === null ? "" : "copyable"]),
@@ -175,9 +180,9 @@ function jobNode(parent: string, j: JobView, ctx: Ctx): Node {
 }
 
 /** A GitHub step: its look and how long it ran; a click opens the job's log at its section. */
-function stepNode(parent: string, j: JobView, s: JobStep, now: number): Node {
+function stepNode(parent: string, j: JobView, s: JobStep, ctx: Ctx): Node {
   const look = stepLook(s);
-  const secs = stepSeconds(s, now);
+  const secs = stepSeconds(s, ctx.now);
   const ran = secs === null ? "" : formatDuration(secs);
   return {
     id: `${parent}/step:${s.number}`,
@@ -189,6 +194,7 @@ function stepNode(parent: string, j: JobView, s: JobStep, now: number): Node {
     expanded: false,
     url: j.web_url,
     jobUrl: j.web_url,
+    account: ctx.watch.account,
     job: null,
     pipeline: null,
     step: { job: j.name, name: s.name },
@@ -223,6 +229,7 @@ function stageNode(parent: string, stage: string | null, jobs: JobView[], ctx: C
     expanded: jobs.some((j) => j.class === "blocking_failure"),
     url: null,
     jobUrl: null,
+    account: null,
     job: null,
     pipeline: null,
     contextValue: "stage",
@@ -279,6 +286,7 @@ function bridgeNode(parent: string, b: BridgeView, index: number, ctx: Ctx): Nod
     expanded: holdsFailure(b),
     url,
     jobUrl: null,
+    account: ctx.watch.account,
     job: null,
     pipeline: ref,
     contextValue: context("bridge", url, null, pipelineWords(ref)),
@@ -296,7 +304,7 @@ const FAILED = new Set(["failed", "canceled"]);
  */
 function pipelineRef(url: string | null, label: string, ctx: Ctx, children: boolean, running: boolean, failed: boolean): PipelineRef | null {
   if (url === null || !ctx.watch.actions || !isPipelinePage(url) || ctx.busy.has(writeKey(url))) return null;
-  return { url, label, watch: watchLabel(ctx.watch), children, cancel: running, retry: !running && failed };
+  return { url, label, watch: watchLabel(ctx.watch), provider: ctx.watch.provider, children, cancel: running, retry: !running && failed };
 }
 
 function pipelineWords(ref: PipelineRef | null): string[] {
@@ -355,6 +363,7 @@ function pipelineNode(w: WatchView, p: PipelineView, now: number, opts: RowOptio
     expanded: opts.newest,
     url: p.web_url,
     jobUrl: null,
+    account: ctx.watch.account,
     job: null,
     pipeline: ref,
     contextValue: context("pipeline", p.web_url, null, pipelineWords(ref)),
@@ -372,6 +381,7 @@ function errorNode(id: string, error: string): Node {
     expanded: false,
     url: null,
     jobUrl: null,
+    account: null,
     job: null,
     pipeline: null,
     contextValue: "error",
@@ -396,6 +406,7 @@ function watchNode(w: WatchView, now: number, received: number, busy: ReadonlySe
     expanded: w.role === "primary",
     url: null,
     jobUrl: null,
+    account: null,
     job: null,
     pipeline: null,
     contextValue: "watch",

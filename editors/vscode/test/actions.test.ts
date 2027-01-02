@@ -96,7 +96,6 @@ describe("Cancel and Retry Failed Jobs", () => {
       "https://gitlab.example/g/p/-/pipelines/42/",
       "http://gitlab.local/g/sub/p/-/pipelines/1",
       "https://github.com/o/r/actions/runs/5",
-      "https://github.com/o/r/actions/runs/5/attempts/2",
     ]) {
       expect(isPipelinePage(url), url).toBe(true);
     }
@@ -107,6 +106,8 @@ describe("Cancel and Retry Failed Jobs", () => {
       "https://gitlab.example/g/p/-/jobs/42",
       "https://gitlab.example/g/p/-/pipelines/42/failures",
       "https://github.com/o/r/actions/runs/5/job/6",
+      // One attempt: GitHub acts on the whole run, so the CLI refuses it.
+      "https://github.com/o/r/actions/runs/5/attempts/2",
       "https://github.com/o/r/actions",
     ]) {
       expect(isPipelinePage(url), String(url)).toBe(false);
@@ -130,8 +131,10 @@ describe("Cancel and Retry Failed Jobs", () => {
     expect(confirmText("cancel", "unit", "pipeline #4", "w")).toBe("Cancel job unit in pipeline #4 on w?");
     expect(confirmText("cancel", "unit", "workflow run #4", "w", "github")).toBe("Cancel the whole workflow run #4 on w? GitHub cancels workflow runs, not jobs, so every job in it stops, not only unit.");
     expect(confirmText("retry", "unit", "workflow run #4", "w", "github")).toBe("Retry job unit in workflow run #4 on w?");
-    expect(pipelineConfirmText("cancel", "pipeline #4", "w", false)).toBe("Cancel pipeline #4 on w?");
-    expect(pipelineConfirmText("retry", "pipeline #4", "w", true)).toBe("Retry the failed jobs of pipeline #4 on w? Its child pipelines are left as they are: act on each from its own row.");
+    expect(pipelineConfirmText("cancel", "pipeline #4", "w", false)).toBe("Cancel pipeline #4 on w? Pipelines it started can be canceled with it, also ones not shown here.");
+    expect(pipelineConfirmText("cancel", "workflow run #4", "w", false, "github")).toBe("Cancel workflow run #4 on w?");
+    expect(pipelineConfirmText("retry", "pipeline #4", "w", true)).toBe("Retry the failed and canceled jobs of pipeline #4 on w? Child pipelines it already started are left as they are: act on each from its own row.");
+    expect(pipelineConfirmText("retry", "workflow run #4", "w", true, "github")).toBe("Retry the failed jobs of workflow run #4 on w? Its child pipelines are left as they are: act on each from its own row.");
   });
 
   it("puts Cancel and Retry Failed Jobs of the pipeline after the failure's items", () => {

@@ -184,16 +184,16 @@ enum Command {
     /// is matched to a configured account by its host.
     Log(LogArgs),
     /// Retry a failed or canceled job, from its page URL; or, with --failed
-    /// and a pipeline's page URL, run that pipeline's failed jobs again. A
-    /// WRITE: the account needs actions = true, and it asks first unless --yes.
+    /// and a pipeline's page URL, run that pipeline's failed jobs again (on
+    /// GitLab its canceled jobs too). A WRITE: the account needs actions = true, and it asks first unless --yes.
     Retry(RetryArgs),
     /// Start a manual GitLab job, from its page URL. A WRITE: the account
     /// needs actions = true, and it asks first unless --yes.
     Play(JobActionArgs),
     /// Cancel a running job, or a whole pipeline, from its page URL. On
     /// GitHub a job's whole workflow run is canceled, since GitHub cancels
-    /// runs, not jobs. A pipeline's child pipelines are not touched: cancel
-    /// each from its own URL. A WRITE: the account needs actions = true, and
+    /// runs, not jobs. On GitLab, pipelines a pipeline started can be
+    /// canceled with it. A WRITE: the account needs actions = true, and
     /// it asks first unless --yes.
     Cancel(JobActionArgs),
     /// Print the config.toml the setup wizard would write, from flags.
@@ -681,20 +681,30 @@ async fn send_pipeline_action(
     action: PipelineAction,
 ) -> Outcome {
     actions_allowed(config, &target.account)?;
-    let noun = match target.provider {
-        config::Provider::Gitlab => "pipeline",
-        config::Provider::Github => "workflow run",
+    let gitlab = target.provider == config::Provider::Gitlab;
+    let noun = if gitlab { "pipeline" } else { "workflow run" };
+    // GitLab's pipeline retry runs the canceled jobs again too; GitHub's re-run
+    // is of the failed ones.
+    let jobs = if gitlab {
+        "failed and canceled jobs"
+    } else {
+        "failed jobs"
     };
-    let question = format!(
+    let mut question = format!(
         "{} {noun} {} in {} (account {:?})?",
         match action {
-            PipelineAction::Cancel => "Cancel",
-            PipelineAction::RetryFailed => "Retry the failed jobs of",
+            PipelineAction::Cancel => "Cancel".to_string(),
+            PipelineAction::RetryFailed => format!("Retry the {jobs} of"),
         },
         target.pipeline_id,
         target.project,
         target.account
     );
+    // ⛔ GitLab cancels a child with its parent when the trigger job depends on
+    // it, and nothing read here says whether this pipeline has one.
+    if gitlab && action == PipelineAction::Cancel {
+        question.push_str(" Pipelines it started can be canceled with it.");
+    }
     let verb = match action {
         PipelineAction::Cancel => "cancel",
         PipelineAction::RetryFailed => "retry",
@@ -709,7 +719,7 @@ async fn send_pipeline_action(
     match action {
         PipelineAction::Cancel => println!("canceled {noun} {}", target.pipeline_id),
         PipelineAction::RetryFailed => {
-            println!("retrying the failed jobs of {noun} {}", target.pipeline_id)
+            println!("retrying the {jobs} of {noun} {}", target.pipeline_id)
         }
     }
     Ok(exit::OK)
@@ -1607,6 +1617,7 @@ async fn watch_until<F: Future>(
     start_logging(&loaded);
     let mut config = loaded.config;
     filter_watches(&mut config, &args.watches)?;
+    let origins = render::origins(&config);
 
     let poller = build_poller(&config, args.fixture.as_ref())?;
     // A fixture run is a rehearsal: it must not write the real ledger, or the
@@ -1660,14 +1671,23 @@ async fn watch_until<F: Future>(
         verdict = exit_code(&tick.snapshot);
         ticks += 1;
 
-        let line = if args.json {
-            serde_json::to_string(&tick.snapshot)?
-        } else {
-            render::one_line(&tick.snapshot)
-        };
         // Only print when something moved: a watch loop that repeats itself
         // every twenty seconds is a log nobody reads.
-        let fingerprint = render::fingerprint(&tick.snapshot);
+        let (line, fingerprint) = if args.json {
+            let snapshot = serde_json::to_value(&tick.snapshot)?;
+            (
+                serde_json::to_string(&render::WatchLine {
+                    snapshot: &tick.snapshot,
+                    origins: &origins,
+                })?,
+                render::json_fingerprint(snapshot),
+            )
+        } else {
+            (
+                render::one_line(&tick.snapshot),
+                render::fingerprint(&tick.snapshot),
+            )
+        };
         if previous.as_deref() != Some(fingerprint.as_str()) {
             println!("{line}");
             previous = Some(fingerprint);

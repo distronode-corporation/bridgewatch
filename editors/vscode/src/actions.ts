@@ -36,8 +36,8 @@ export function canCancel(j: Pick<JobView, "class" | "web_url">, actions: boolea
 
 /**
  * A pipeline's page, as `bridgewatch cancel` and `retry --failed` take one: GitLab's
- * `.../-/pipelines/<id>`, GitHub's `.../actions/runs/<run>` (with or without
- * `/attempts/<n>`). Anything else is not offered, rather than refused by the CLI.
+ * `.../-/pipelines/<id>`, GitHub's `.../actions/runs/<run>` (not one attempt's, which it
+ * refuses: GitHub acts on the whole run). Anything else is not offered, rather than refused by the CLI.
  */
 export function isPipelinePage(url: string | null): boolean {
   if (url === null) return false;
@@ -48,7 +48,7 @@ export function isPipelinePage(url: string | null): boolean {
     return false;
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") return false;
-  return /\/-\/pipelines\/\d+\/?$/.test(u.pathname) || /^\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\/attempts\/\d+)?\/?$/.test(u.pathname);
+  return /\/-\/pipelines\/\d+\/?$/.test(u.pathname) || /^\/[^/]+\/[^/]+\/actions\/runs\/\d+\/?$/.test(u.pathname);
 }
 
 /**
@@ -126,10 +126,23 @@ export function confirmText(action: JobAction, name: string, where: string, watc
   return `${verb} ${name} in ${where} on ${watch}?`;
 }
 
-/** The question asked before a pipeline write; a pipeline with children says they are left alone. */
-export function pipelineConfirmText(action: PipelineWrite, label: string, watch: string, children: boolean): string {
-  const ask = action === "cancel" ? `Cancel ${label} on ${watch}?` : `Retry the failed jobs of ${label} on ${watch}?`;
-  return children ? `${ask} Its child pipelines are left as they are: act on each from its own row.` : ask;
+/** What a pipeline's retry runs again: GitLab's canceled jobs too, GitHub's failed ones. */
+export function retriedJobs(provider: string): string {
+  return provider === "gitlab" ? "failed and canceled jobs" : "failed jobs";
+}
+
+/**
+ * The question asked before a pipeline write; a retry of a pipeline with children says they
+ * are left alone. GitLab cancels a child with its parent when the trigger job depends on it,
+ * and the view may not show one (not read, or not started yet), so a cancel there always
+ * says so.
+ */
+export function pipelineConfirmText(action: PipelineWrite, label: string, watch: string, children: boolean, provider = "gitlab"): string {
+  if (action === "cancel" && provider === "gitlab") return `Cancel ${label} on ${watch}? Pipelines it started can be canceled with it, also ones not shown here.`;
+  const ask = action === "cancel" ? `Cancel ${label} on ${watch}?` : `Retry the ${retriedJobs(provider)} of ${label} on ${watch}?`;
+  if (!children) return ask;
+  const left = provider === "gitlab" ? "Child pipelines it already started" : "Its child pipelines";
+  return `${ask} ${left} are left as they are: act on each from its own row.`;
 }
 
 /** One item of **Pipeline Actions**, the status bar's quick pick. */

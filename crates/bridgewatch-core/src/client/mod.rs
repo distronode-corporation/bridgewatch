@@ -490,13 +490,14 @@ pub enum ClientError {
         /// The path that returned it.
         path: String,
     },
-    /// The request cannot be made as asked, decided before anything is sent.
+    /// The request cannot be made as asked, decided before it is sent.
     ///
     /// ⚠️ This replaced `UnsupportedProvider`, which existed only while there
-    /// was a provider with no client. Both of today's uses are GitHub's and
-    /// both are decisions rather than responses: a repository addressed by a
-    /// numeric id, which GitHub has no URL for, and a pagination `Link` naming
-    /// another host, which must not be followed with the token attached.
+    /// was a provider with no client. All of today's uses are GitHub's and are
+    /// decisions rather than responses: a repository addressed by a numeric id,
+    /// which GitHub has no URL for, a pagination `Link` naming another host,
+    /// which must not be followed with the token attached, and a cancel of a
+    /// job from an attempt its run has left.
     #[error("{message}")]
     Unsupported {
         /// What cannot be done, and what to write instead.

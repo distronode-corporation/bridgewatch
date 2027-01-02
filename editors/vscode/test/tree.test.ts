@@ -509,8 +509,8 @@ describe("buildTree", () => {
       expect([running.icon.id, running.pipeline, running.tooltip.endsWith("a cancel or retry is on its way")]).toEqual(["sync~spin", null, true]);
       expect([web.icon.id, web.pipeline, web.tooltip.endsWith("a cancel or retry is on its way")]).toEqual(["sync~spin", null, true]);
       const ios = running.children.find((n) => n.label === "trigger:ios")!;
-      expect(ios.pipeline).toEqual({ url: `${PIPE}/9`, label: "child pipeline #9 of trigger:ios", watch: "w", children: false, cancel: false, retry: true });
-      expect(busy.children[1].pipeline).toEqual({ url: `${PIPE}/1`, label: "pipeline #1", watch: "w", children: false, cancel: false, retry: true });
+      expect(ios.pipeline).toEqual({ url: `${PIPE}/9`, label: "child pipeline #9 of trigger:ios", watch: "w", provider: "gitlab", children: false, cancel: false, retry: true });
+      expect(busy.children[1].pipeline).toEqual({ url: `${PIPE}/1`, label: "pipeline #1", watch: "w", provider: "gitlab", children: false, cancel: false, retry: true });
       expect(buildTree(s({ actions: true }), NOW)[0].children[0].pipeline?.children).toBe(true);
     });
 

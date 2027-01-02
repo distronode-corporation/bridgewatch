@@ -126,6 +126,7 @@ impl WatchState {
             jobs: self.jobs_mode,
             provider: self.provider,
             actions: self.actions,
+            account: self.watch.account.clone(),
         });
         view.error = Some(error);
         view.mark_unread();
@@ -1276,6 +1277,7 @@ async fn poll_watch(
             jobs: state.jobs_mode,
             provider: state.provider,
             actions: state.actions,
+            account: state.watch.account.clone(),
         },
         None,
         true,

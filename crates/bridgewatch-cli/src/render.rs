@@ -4,8 +4,12 @@
 
 //! Human-readable rendering of a [`Snapshot`].
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use bridgewatch_core::client::log::printable_line;
+use bridgewatch_core::config::Config;
 use bridgewatch_core::eta::Eta;
+use bridgewatch_core::oauth::{link_origins, origin_of};
 use bridgewatch_core::verdict::{PipelineView, Snapshot, WatchView};
 
 /// Add one line to `out`.
@@ -214,6 +218,70 @@ pub fn fingerprint(s: &Snapshot) -> String {
     parts.join("|")
 }
 
+/// The origins each account's links may be opened on, by the account's name.
+pub type Origins = BTreeMap<String, BTreeSet<String>>;
+
+/// One line of `watch --json`: the snapshot, and the [`Origins`] of the
+/// configuration, which the links of a snapshot do not say. The links come from
+/// the provider's API, and the reader opens them in a browser.
+#[derive(serde::Serialize)]
+pub struct WatchLine<'a> {
+    #[serde(flatten)]
+    pub snapshot: &'a Snapshot,
+    pub origins: &'a Origins,
+}
+
+/// Every configured account's link origins.
+///
+/// ⛔ By account, and never as one list: a link belongs to the account that sent
+/// it, and the page of another account's host is not that account's to name.
+pub fn origins(config: &Config) -> Origins {
+    let of = |account| {
+        link_origins(account)
+            .iter()
+            .filter_map(|o| origin_of(o))
+            .collect()
+    };
+    config
+        .accounts
+        .iter()
+        .map(|(name, account)| (name.clone(), of(account)))
+        .collect()
+}
+
+/// The keys of a snapshot that move although nothing happened: when it was
+/// polled and with which requests, how far in a deploy or a running job is, and
+/// the token strip, which counts days.
+const MOVES_BY_ITSELF: [&str; 6] = [
+    "last_poll",
+    "request_log",
+    "tokens",
+    "eta",
+    "duration",
+    "updated_at",
+];
+
+/// [`fingerprint`] for `watch --json`: the whole snapshot but
+/// [`MOVES_BY_ITSELF`].
+///
+/// ⛔ Not the text's one: its reader draws every job and step from the last
+/// line it got, and a job that started, finished or was retried under a
+/// pipeline that kept its state printed no line at all.
+pub fn json_fingerprint(mut snapshot: serde_json::Value) -> String {
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.retain(|k, _| !MOVES_BY_ITSELF.contains(&k.as_str()));
+                o.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut snapshot);
+    snapshot.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +375,67 @@ mod tests {
         }));
         assert_eq!(fingerprint(&early), fingerprint(&later));
         assert_eq!(fingerprint(&early), fingerprint(&snapshot_with_eta(None)));
+    }
+
+    /// A github account's pages are on the web host, not the API host its
+    /// `base_url` names, and no account has another one's host.
+    #[test]
+    fn the_origins_are_each_accounts_own() {
+        let config = bridgewatch_core::config::parse_str(
+            "[accounts.a]\nbase_url = \"https://GitLab.com:443/\"\n\
+             [accounts.b]\nbase_url = \"http://git.lan:8080/gitlab\"\n\
+             [accounts.c]\nprovider = \"github\"\n\
+             [accounts.d]\nprovider = \"github\"\nbase_url = \"https://ghe.example\"\n",
+            std::path::Path::new("x.toml"),
+        )
+        .expect("it parses")
+        .config;
+        assert_eq!(
+            serde_json::to_value(origins(&config)).expect("JSON"),
+            serde_json::json!({
+                "a": ["https://gitlab.com"],
+                "b": ["http://git.lan:8080"],
+                "c": ["https://api.github.com", "https://github.com"],
+                "d": ["https://ghe.example"],
+            })
+        );
+    }
+
+    /// `watch --json` prints a line for whatever its reader draws: a job, a
+    /// step or a child's job that moved under a row whose state did not.
+    #[test]
+    fn the_json_fingerprint_follows_every_job_and_step_but_not_the_clock() {
+        let job = |status: &str, step: &str, duration: f64| {
+            serde_json::json!({
+                "id": 7, "name": "build", "class": "live", "status": status,
+                "duration": duration, "steps": [{ "number": 1, "status": step }]
+            })
+        };
+        let snapshot = |status: &str, step: &str, live: bool, child: &str, secs: u64| {
+            serde_json::json!({
+                "icon_state": "running", "last_poll": secs, "request_log": [secs], "tokens": [secs],
+                "watches": [{ "id": "w", "rows": [{
+                    "id": 1, "state": "running", "live": live, "updated_at": secs,
+                    "eta": { "typical_secs": 60, "elapsed_secs": secs },
+                    "parent_jobs": [job(status, step, secs as f64)],
+                    "bridges": [{ "name": "b", "jobs": [{ "id": 8, "status": child }] }]
+                }] }]
+            })
+        };
+        let of = |s: serde_json::Value| json_fingerprint(s);
+        let first = of(snapshot("running", "in_progress", true, "pending", 1));
+        assert_eq!(
+            first,
+            of(snapshot("running", "in_progress", true, "pending", 2))
+        );
+        for moved in [
+            snapshot("success", "in_progress", true, "pending", 1),
+            snapshot("running", "completed", true, "pending", 1),
+            snapshot("running", "in_progress", false, "pending", 1),
+            snapshot("running", "in_progress", true, "running", 1),
+        ] {
+            assert_ne!(first, of(moved.clone()), "{moved}");
+        }
     }
 
     #[test]

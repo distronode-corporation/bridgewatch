@@ -100,16 +100,23 @@ export type WatchView = {
   provider: string;
   /** The account has `actions = true`, so retry and play may be offered (omitted when false). The CLI refuses a write regardless. */
   actions: boolean;
+  /** The account's name in the config, for `--account`: two accounts can share a host. Null from a CLI older than the field. */
+  account: string | null;
 };
 
 /** `JobsMode` in the core. Every job is in the rows either way; this says which to draw. */
 export type JobsMode = "all" | "failures";
+
+/** Where each configured account's pages are (scheme, host and port), by the account's name. */
+export type Origins = ReadonlyMap<string, string[]>;
 
 export type Snapshot = {
   icon_state: IconState;
   watches: WatchView[];
   errors: string[];
   last_poll: string;
+  /** A watch's links are opened only on its account's. Null from a CLI older than the field. */
+  origins: Origins | null;
 };
 
 export type Notification = {
@@ -143,12 +150,16 @@ export type WaitResult = {
   watch: string;
   /** The watch's `name`, omitted when it has none. */
   name: string | null;
+  /** The watch's account, null from a CLI older than the field. */
+  account: string | null;
   sha: string;
   state: IconState | null;
   exit: number;
   timed_out: boolean;
   reason: string | null;
   pipeline: PipelineView | null;
+  /** As on a snapshot, for the links of `pipeline`. */
+  origins: Origins | null;
 };
 
 /** One problem of `config validate --json`; `line` and `column` are 1-based, null when it has no place in the file. */
@@ -326,7 +337,14 @@ function watch(v: unknown, what: string): WatchView {
     jobs: jobsMode(o, what),
     provider: o.provider === undefined ? "gitlab" : string(o, "provider", what),
     actions: o.actions === undefined ? false : bool(o, "actions", what),
+    account: optString(o, "account", what),
   };
+}
+
+function origins(o: Json, what: string): Origins | null {
+  if (o.origins === undefined || o.origins === null) return null;
+  const by = object(o.origins, `${what}.origins`);
+  return new Map(Object.keys(by).map((account) => [account, list(by, account, `${what}.origins`, str)]));
 }
 
 export function snapshot(v: unknown): Snapshot {
@@ -337,6 +355,7 @@ export function snapshot(v: unknown): Snapshot {
     watches: list(o, "watches", "snapshot", watch),
     errors: list(o, "errors", "snapshot", str),
     last_poll: string(o, "last_poll", "snapshot"),
+    origins: origins(o, "snapshot"),
   };
 }
 
@@ -411,12 +430,14 @@ export function waitResult(v: unknown): WaitResult {
   return {
     watch: string(o, "watch", "wait"),
     name: optString(o, "name", "wait"),
+    account: optString(o, "account", "wait"),
     sha: string(o, "sha", "wait"),
     state: o.state === null || o.state === undefined ? null : iconState(o.state),
     exit: number(o, "exit", "wait"),
     timed_out: bool(o, "timed_out", "wait"),
     reason: optString(o, "reason", "wait"),
     pipeline: o.pipeline === null || o.pipeline === undefined ? null : pipeline(o.pipeline, "wait.pipeline"),
+    origins: origins(o, "wait"),
   };
 }
 
@@ -478,6 +499,15 @@ export function findJob(s: Snapshot, url: string): JobView | undefined {
     if (j !== undefined) return j;
   }
   return undefined;
+}
+
+/**
+ * The origins a link of this account is opened on. Null is any: a CLI older than the field
+ * printed `s`. None when nothing was printed yet, or for an account that `s` does not name.
+ */
+export function originsOf(s: Pick<Snapshot, "origins"> | null, account: string | null): string[] | null {
+  if (s === null) return [];
+  return s.origins === null ? null : (s.origins.get(account ?? "") ?? []);
 }
 
 export function findPipeline(s: Snapshot, watchId: string, pipelineId: number): PipelineView | undefined {

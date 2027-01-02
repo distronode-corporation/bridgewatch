@@ -14,7 +14,7 @@
 //! while every link GitHub hands out (a run's `html_url`, a commit's checks
 //! page, the Actions index) is on the WEB host (`https://github.com`). Trusting
 //! only `base_url` refused every one of them. The web origin comes from
-//! [`github::web_origin`], the same rule that built those URLs, so the two
+//! `client::github::web_origin`, the same rule that built those URLs, so the two
 //! cannot drift: one leading `api.` comes off (github.com and a GHE.com
 //! data-residency host), and GitHub Enterprise Server keeps its host. Either
 //! way it is derived from the account's own configured host, never widened.
@@ -32,8 +32,8 @@
 //!
 //! The webview is granted no opener permission at all now; it asks the shell.
 
-use bridgewatch_core::client::github;
-use bridgewatch_core::config::{Account, Config, Provider};
+use bridgewatch_core::config::{Account, Config};
+use bridgewatch_core::oauth::link_origins;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
@@ -70,7 +70,7 @@ pub fn check_with(
     }
     let configured = config.into_iter().flat_map(|c| c.accounts.values());
     let allowed = configured.chain(extra.iter()).any(|account| {
-        trusted_origins(account)
+        link_origins(account)
             .iter()
             .any(|origin| Url::parse(origin).is_ok_and(|base| same_origin(&base, &url)))
     });
@@ -81,20 +81,6 @@ pub fn check_with(
             "{} is not the host of any configured account",
             url.host_str().unwrap_or("(no host)")
         ))
-    }
-}
-
-/// The origins an account's links may be on: its `base_url`, and for a github
-/// account the web origin as well. A GitLab account's list is exactly what it
-/// always was.
-fn trusted_origins(account: &Account) -> Vec<String> {
-    let base = account.base_url.trim().to_string();
-    match account.provider {
-        Provider::Gitlab => vec![base],
-        Provider::Github => {
-            let web = github::web_origin(&base);
-            vec![base, web]
-        }
     }
 }
 
@@ -143,6 +129,7 @@ pub fn open_trusting<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bridgewatch_core::config::Provider;
     use std::path::Path;
 
     fn config(bases: &[&str]) -> Config {

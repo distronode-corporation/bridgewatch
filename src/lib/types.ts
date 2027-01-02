@@ -170,6 +170,8 @@ export interface WatchView {
    * whether the popover offers one.
    */
   actions?: boolean;
+  /** The watch's account, by its name in the config. Absent in older recordings. */
+  account?: string;
 }
 
 /** `client::LogTail`: the end of one job's log, cleaned to plain text. */

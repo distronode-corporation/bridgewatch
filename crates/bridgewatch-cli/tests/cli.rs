@@ -420,6 +420,12 @@ fn watch_json_prints_notifications_as_json_too() {
     assert_eq!(notes[0]["kind"], "deployed", "{all:#?}");
     assert_eq!(notes[0]["watch"], "main-push", "{all:#?}");
     assert_eq!(notes[0]["pipeline_id"], 2856963900u64, "{all:#?}");
+    // A snapshot names each account's own origins, for a reader that opens links.
+    let snapshot = parsed.iter().find(|v| v.get("icon_state").is_some());
+    assert_eq!(
+        snapshot.expect("a snapshot")["origins"],
+        serde_json::json!({ "gitlab": ["https://gitlab.com"] })
+    );
     assert!(
         parsed.iter().any(|v| v.get("icon_state").is_some()),
         "the snapshots are still there: {all:#?}"
@@ -2464,7 +2470,7 @@ fn cancel_and_retry_failed_say_what_was_done_on_gitlab() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
         stdout(&out).trim(),
-        "retrying the failed jobs of pipeline 5"
+        "retrying the failed and canceled jobs of pipeline 5"
     );
 
     let out = run(against(&config, &dir).args(["retry", "--failed", "--yes", &pipeline]));
@@ -2513,6 +2519,21 @@ fn cancel_on_github_cancels_the_jobs_run_and_retry_failed_reruns_a_run() {
         "--failed",
         "--yes",
         &format!("{base}/acme/web/actions/runs/5/attempts/1"),
+    ]));
+    assert_eq!(code(&out), 64, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(&format!(
+            "use the run's own page: {base}/acme/web/actions/runs/5"
+        )),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = run(against(&config, &dir).args([
+        "retry",
+        "--failed",
+        "--yes",
+        &format!("{base}/acme/web/actions/runs/5"),
     ]));
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
@@ -2629,6 +2650,42 @@ fn watch_prints_a_notification_as_one_line() {
         .find(|l| l.starts_with("notify ["))
         .map(str::to_string);
     assert!(line.is_some(), "{}", stdout(&out));
+}
+
+/// A job that starts under a pipeline that keeps its state is a new line of
+/// `watch --json`, whose reader draws the jobs; the text form says nothing new.
+#[test]
+fn watch_json_prints_a_line_when_only_a_job_moved() {
+    let running = LOOPBACK_PIPELINE.replace("\"failed\"", "\"running\"");
+    let job = |status: &str| {
+        ok(&format!(
+            r#"[{{"id":701,"name":"test","stage":"test","status":"{status}","allow_failure":false}}]"#
+        ))
+    };
+    let lines = |args: &[&str]| {
+        let (base, _) = routed(vec![
+            ("/pipelines/7/jobs", vec![job("pending"), job("running")]),
+            ("/pipelines/7/bridges", vec![ok("[]")]),
+            ("/pipelines?", vec![ok(&format!("[{running}]"))]),
+        ]);
+        let dir = TempDir::new("loopback-watch-json");
+        let config = loopback_config(&dir, &base, "poll = { live_secs = 1, idle_secs = 1 }\n");
+        let out = run(against(&config, &dir)
+            .args(["watch", "--ticks", "3"])
+            .args(args));
+        assert_eq!(code(&out), 3, "{}", stderr(&out));
+        stdout(&out).lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let json = lines(&["--json"]);
+    let status = |l: &String| {
+        let v: serde_json::Value = serde_json::from_str(l).expect("JSON");
+        v["watches"][0]["rows"][0]["parent_jobs"][0]["status"].clone()
+    };
+    assert_eq!(
+        json.iter().map(status).collect::<Vec<_>>(),
+        ["pending", "running"]
+    );
+    assert_eq!(lines(&[]).len(), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -2837,8 +2894,22 @@ fn a_write_asked_on_a_terminal_is_sent_only_on_a_yes() {
     // A pipeline's cancel asks the same way, and a no sends nothing either.
     let cancel = command_for(&format!("cancel {base}/acme/web/-/pipelines/9"));
     let said = answer_to(&cancel, b"n\n");
-    assert!(said.contains("Cancel pipeline 9"), "{said}");
+    assert!(
+        said.contains(
+            "Cancel pipeline 9 in acme/web (account \"lab\")? Pipelines it started can be canceled \
+             with it. [y/N]"
+        ),
+        "{said}"
+    );
     assert!(said.contains("nothing sent"), "{said}");
+    let failed = command_for(&format!("retry --failed {base}/acme/web/-/pipelines/9"));
+    let said = answer_to(&failed, b"n\n");
+    assert!(
+        said.contains(
+            "Retry the failed and canceled jobs of pipeline 9 in acme/web (account \"lab\")? [y/N]"
+        ),
+        "{said}"
+    );
     assert!(
         seen.lock().unwrap().is_empty(),
         "a declined write sends nothing"
