@@ -1,0 +1,1 @@
+../../claude-code/shared/words.ts

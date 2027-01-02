@@ -350,6 +350,9 @@ Rules the shell can rely on:
   it *would* have fired so the next tick reports only genuine changes.
 - Dedupe key is `pipeline|kind|sorted job names`: job **names**, so a retry of
   the same failure is not news.
+- A program that only shows the watches, beside others that announce them, polls
+  with `Poller::read_only()`: what the two files say is loaded and used, and
+  neither is written.
 - The ledger is one of two things bridgewatch persists across launches (the
   other is the deploy-time history, `eta.json` beside it). A corrupt one costs
   one repeated notification, never a crash. It is rewritten only on a tick that

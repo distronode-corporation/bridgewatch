@@ -13,11 +13,13 @@
 
 import type { ChildProcess } from "node:child_process";
 
-import { EXIT, type Problem, type Spawner, classifyExit, isMissing, messageLines, redact } from "./cli";
+import { type Spawner, isMissing } from "./cli";
+import { BACKOFF_MS, EXIT, type Problem, classifyExit, messageLines, redact } from "./problems";
 import type { Notification, Snapshot } from "./snapshot";
 import { LineDecoder, type StreamEvent, TextLines } from "./stream";
 
-export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as const;
+export { BACKOFF_MS } from "./problems";
+
 /** How long a stopped child gets to exit on SIGTERM before SIGKILL. */
 export const KILL_GRACE_MS = 3_000;
 

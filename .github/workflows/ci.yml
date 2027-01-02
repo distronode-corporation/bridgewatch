@@ -10,7 +10,7 @@ name: CI
 # platforms, `coverage` holds every crate's line coverage to coverage-floors.toml,
 # `frontend` the Svelte half including the Tailwind build and its coverage floors, and `msrv` and
 # `repo` guard the claims the other jobs structurally cannot see: the declared Rust
-# floor, the version written down in four files, and the generated tray icons.
+# floor, the version written down in five files, and the generated tray icons.
 # `cargo-deny`, `dependency-review` (pull requests only) and `zizmor` are the supply
 # chain: advisories and licences for the dependency tree, and the workflows themselves.
 # `cli` builds the command-line binary the way a release ships it, packs the npm
@@ -21,7 +21,8 @@ name: CI
 # launcher's tests on every Node the package admits. `repeatable` builds the Linux CLI
 # and the frontend twice each and fails if the two builds differ by a byte. `vscode`
 # type-checks and tests the VS Code extension in editors/vscode/ and packages it the way
-# release.yml does.
+# release.yml does. `claude-code-plugin` tests and validates the Claude Code plugin in
+# editors/claude-code/ with Claude Code itself.
 #
 # `installers` is off unless asked for: a manual run with `build_installers` ticked
 # builds the seven unsigned app bundles a release would ship (not the CLI tarballs,
@@ -407,10 +408,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Written in Cargo.toml and three package.json files (the frontend, the npm
-      # package, the VS Code extension), and none derives from another (tauri.conf.json
-      # carries none, so the bundles take Cargo.toml's; the script refuses one
-      # reappearing). The only thing that catches a partial bump.
+      # Written in Cargo.toml, three package.json files (the frontend, the npm package,
+      # the VS Code extension) and the Claude Code plugin's plugin.json, and none derives
+      # from another (tauri.conf.json carries none, so the bundles take Cargo.toml's; the
+      # script refuses one reappearing). The only thing that catches a partial bump.
       - name: The version literals agree
         run: python3 scripts/check-version.py
       # The version check's own rules, against planted trees. The real check above
@@ -961,6 +962,11 @@ jobs:
       - name: vitest
         run: npx vitest run --coverage
 
+      # The Claude Code plugin's directory has no packages of its own, so the part of its
+      # tests that needs no Claude Code is measured here, with 100% floors too.
+      - name: vitest, the Claude Code plugin
+        run: npx vitest run --config vitest.claude-code.config.mts --coverage
+
       - name: Install vsce from the publish lockfile
         working-directory: .github/publish
         run: npm ci --ignore-scripts
@@ -972,6 +978,48 @@ jobs:
         run: |
           version="$(node -p 'require("./package.json").version')"
           node scripts/check-vsix.mjs "bridgewatch-${version}.vsix" "$version"
+
+  # The Claude Code plugin (editors/claude-code/) runs inside Claude Code, not Node.
+  # `claude plugin test` runs its tests in the environment its hooks run in, and needs no
+  # sign-in. Claude Code is pinned by .github/claude-code/package-lock.json. Its
+  # postinstall is the only install script run here: it puts the platform's binary, from
+  # the optional dependency npm just fetched, in place of a placeholder.
+  claude-code-plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # The checkout; nothing here writes.
+      contents: read
+    env:
+      DISABLE_AUTOUPDATER: '1'
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install Claude Code from its lockfile
+        working-directory: .github/claude-code
+        run: |
+          npm ci --ignore-scripts
+          (cd node_modules/@anthropic-ai/claude-code && node install.cjs)
+          ./node_modules/.bin/claude --version
+
+      - name: claude plugin test
+        run: .github/claude-code/node_modules/.bin/claude plugin test editors/claude-code
+
+      # The manifest, and the types of the hooks, the shared files and the tests. Warnings
+      # fail it too.
+      - name: claude plugin validate
+        run: .github/claude-code/node_modules/.bin/claude plugin validate --strict editors/claude-code
 
   # Manual only. The same bundles release.yml builds, from any ref, UNSIGNED, as
   # workflow artifacts with 3-day retention: for installing a candidate from a private

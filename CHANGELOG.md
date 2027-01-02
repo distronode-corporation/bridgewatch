@@ -29,6 +29,21 @@ bottom. A body line that merely starts with a Markdown link does not end a secti
   `client::github::next_link` is no longer public. The app and the command line are unaffected, and
   the JSON the CLI prints only gains keys.
 
+### Added
+
+- **A pane for Claude Code (preview).** `/bridgewatch` opens a pane beside the conversation with
+  the verdict of every watch, the failed jobs and where they failed, and links to the pipeline,
+  the job and the commit. A pipeline that passed without a deploy never reads as deployed: the
+  pane says "but nothing was deployed" when another one of the watch had a deploy, and "no deploy
+  seen" when none had. It runs the CLI with your existing configuration and sign-in, retries,
+  starts and cancels nothing, and puts nothing into the conversation. Notifications stay with the
+  programs that announce. It is in `editors/claude-code/`, and its README says how to try it
+  (#265).
+- **`bridgewatch watch --json --read-only`**, for a program that only shows the watches beside
+  others that announce them. It prints the snapshot on every poll and no notifications, writes
+  neither the notification ledger nor the deploy times, and ends at the next poll once nobody reads
+  it. A sign-in that runs out is still renewed and saved, as by every command.
+
 ### Changed
 
 - **A pipeline that could not be read whole is never shown as passed or deployed.** When the jobs

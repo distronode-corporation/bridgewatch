@@ -4,26 +4,28 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Assert that bridgewatch's four version literals agree, and optionally that
+"""Assert that bridgewatch's five version literals agree, and optionally that
 they agree with a release tag.
 
-    python3 scripts/check-version.py            # the four agree with each other
+    python3 scripts/check-version.py            # the five agree with each other
     python3 scripts/check-version.py v0.1.2     # ...and with this tag
     python3 scripts/check-version.py 0.1.2      # a bare version works too
     python3 scripts/check-version.py --self-test # prove each rule works
 
-The version is written down four times and none is derived from another:
+The version is written down five times and none is derived from another:
 
     Cargo.toml                 [workspace.package] version  -> both binaries AND the BUNDLE NAMES
     package.json               version                      -> the frontend (private, never published)
     packaging/npm/package.json version                      -> the `bridgewatch` package on npm
     editors/vscode/package.json version                     -> the VS Code extension (Marketplace, Open VSX)
+    editors/claude-code/.claude-plugin/plugin.json version  -> the Claude Code plugin
 
 The npm package carries the CLI binaries of the same release, so a version there that
 differs from Cargo.toml would publish one release's binaries under another's number,
 and npm never lets a published version be replaced. The same holds for the VS Code
 extension, built from the same tag: neither the Marketplace nor Open VSX accepts a version
-twice.
+twice. The Claude Code plugin reads the JSON the CLI of its version writes, and people get a
+new copy of it only when that number changes.
 
 src-tauri/tauri.conf.json deliberately has NO `version`, so Tauri falls back to
 the crate's, which src-tauri/Cargo.toml inherits from the workspace. Confirmed in
@@ -91,6 +93,9 @@ def check(root: Path, tag: str | None) -> int:
         "package.json": package_json_version(root, "package.json"),
         "packaging/npm/package.json": package_json_version(root, "packaging/npm/package.json"),
         "editors/vscode/package.json": package_json_version(root, "editors/vscode/package.json"),
+        "editors/claude-code/.claude-plugin/plugin.json": package_json_version(
+            root, "editors/claude-code/.claude-plugin/plugin.json"
+        ),
     }
 
     width = max(len(name) for name in found)
@@ -126,14 +131,14 @@ def check(root: Path, tag: str | None) -> int:
         if expected != version:
             print(
                 f"\nERROR: the tree says {version} but the tag says {tag}.\n"
-                f"       Bump Cargo.toml and the three package.json files, then move the tag.",
+                f"       Bump Cargo.toml, the three package.json files and plugin.json, then move the tag.",
                 file=sys.stderr,
             )
             return 1
         print(f"\nversion {version} agrees with tag {tag}")
         return 0
 
-    print(f"\nversion {version} is consistent across all four files")
+    print(f"\nversion {version} is consistent across all five files")
     return 0
 
 
@@ -148,6 +153,7 @@ def self_test() -> int:
         "package.json": "1.2.3",
         "packaging/npm/package.json": "1.2.3",
         "editors/vscode/package.json": "1.2.3",
+        "editors/claude-code/.claude-plugin/plugin.json": "1.2.3",
     }
     # Written out again rather than read from TAURI_CONFIGS: a config dropped
     # from that tuple would otherwise drop its case here too, and the self-test
@@ -165,7 +171,7 @@ def self_test() -> int:
             {},
             None,
             0,
-            "version 1.2.3 is consistent across all four files",
+            "version 1.2.3 is consistent across all five files",
         )
     ]
     for name in agreeing:

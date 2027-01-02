@@ -1,0 +1,9 @@
+{
+  "name": "bridgewatch-ci-claude-code",
+  "private": true,
+  "description": "The Claude Code CLI that ci.yml's claude-code-plugin job tests and validates the plugin (editors/claude-code) with. Pinned through this lockfile.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358"
+  }
+}

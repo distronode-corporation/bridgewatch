@@ -11,6 +11,9 @@ import { defineConfig } from "vitest/config";
 // child process, test/fixtures/fake-bridgewatch.mjs.
 export default defineConfig({
   resolve: {
+    // Some files in src/ are links into ../claude-code/shared (see CONTRIBUTING.md). They are
+    // loaded under their name here, so the tests and the coverage below count them as src/.
+    preserveSymlinks: true,
     alias: { vscode: fileURLToPath(new URL("./test/fake-vscode.ts", import.meta.url)) },
   },
   test: {

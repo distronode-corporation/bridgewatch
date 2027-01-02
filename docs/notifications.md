@@ -67,7 +67,7 @@ What has been said is kept in the state directory, so a restart does not say it 
 on `<name>.lock` beside the file and keeps what other processes wrote to it. On a file
 system that cannot lock files (some network mounts) it saves without the lock, and two
 saves in the same few milliseconds can lose a record, which can be said again after a
-restart.
+restart. `bridgewatch watch --json --read-only` announces nothing, so it records nothing here.
 
 A failure that is not fixed yet is remembered with its pipeline and with what the watch
 shows (its project, branch and the other settings that pick its pipelines). Only that
