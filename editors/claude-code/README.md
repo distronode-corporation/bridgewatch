@@ -64,7 +64,9 @@ Then type `/bridgewatch`.
   CLI names the servers in what `watch --json` prints, the plugin no longer reads the
   configuration.
 - The `watch` process ends when the pane closes and when the session ends. When it stops by
-  itself it is started again, later each time, and the last verdicts stay on the screen.
+  itself it is started again, later each time, and the last verdicts stay on the screen under a
+  message that says so. After "Try again", and when an update cannot be read, no older verdict is
+  shown.
 
 ## Limits
 

@@ -10,10 +10,10 @@
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, RenderSurface } from "claude-code";
 
 import { LineSplitter, lineEvents } from "../shared/events";
-import { BACKOFF_MS, EXIT, type Problem, classifyExit, installDirs } from "../shared/problems";
+import { BACKOFF_MS, EXIT, classifyExit, installDirs } from "../shared/problems";
 import { type JobView, type Snapshot, logTail } from "../shared/snapshot";
 import { webOrigins } from "./links";
-import { type Line, type LogView, type Tone, logView, problemLines, snapshotLines } from "./pane";
+import { type Line, type LogView, type Tone, type Trouble, logView, problemLines, snapshotLines } from "./pane";
 
 const PANE = "bridgewatch";
 const COLORS = { good: "success", bad: "error", warn: "warning", busy: "suggestion", quiet: "inactive" } as const satisfies Record<Tone, string>;
@@ -41,7 +41,7 @@ let turn: Promise<void> = Promise.resolve();
 let run = 0;
 let snapshot: Snapshot | null = null;
 let received = 0;
-let problem: Problem | null = null;
+let problem: Trouble | null = null;
 let isRetried = false;
 /** The CLI that runs, and the servers a link may go to. */
 let cli = "";
@@ -85,9 +85,13 @@ function forget(): void {
 async function start($: EngineInterface): Promise<void> {
   const stopped = stop();
   const mine = run;
+  // ⛔ The verdicts go with the message above them: without it an old "deployed" reads as
+  // today's, for as long as the new process says nothing.
+  snapshot = null;
   problem = null;
   // What an older run was reading is not coming any more.
   logs.clear();
+  $.ui.invalidate("ui.render");
   await stopped;
   if (mine !== run) return;
   timers.add($.clock.every(TICK_MS, () => $.ui.invalidate("ui.render")));
@@ -171,13 +175,22 @@ async function launch($: EngineInterface, mine: number, attempt: number): Promis
   let errors = "";
   let tries = attempt;
   let end: { code: number | null; why: string };
-  const take = (done: string[]): void => {
-    for (const e of lineEvents(done)) {
-      if (e.kind !== "snapshot") continue;
-      snapshot = e.snapshot;
-      problem = null;
-      tries = 0;
+  /** What complete lines say. True when there is something new to draw. */
+  const take = (done: string[]): boolean => {
+    const events = lineEvents(done);
+    for (const e of events) {
+      if (e.kind === "snapshot") {
+        snapshot = e.snapshot;
+        problem = null;
+        tries = 0;
+      } else if (e.kind === "malformed") {
+        // ⛔ Something changed and nobody can say what, so the verdicts before it are not the
+        // current ones any more.
+        snapshot = null;
+        problem = { kind: "unreadable" };
+      }
     }
+    return events.length > 0;
   };
   // Only what the CLI calls an error: its warnings quote the configuration.
   const takeErrors = (done: string[]): void => {
@@ -188,20 +201,16 @@ async function launch($: EngineInterface, mine: number, attempt: number): Promis
       const step = await child.next();
       if (mine !== run) return;
       if (step.done === true) {
-        take([lines.end()]);
+        // A line it did not finish says nothing: the process ended, and that is said.
         takeErrors([errorLines.end()]);
         end = { code: step.value?.code ?? null, why: errors };
         break;
       }
       if (step.value.stream === "stderr") {
         takeErrors(errorLines.push(step.value.text));
-      } else {
-        const before = snapshot;
-        take(lines.push(step.value.text));
-        if (snapshot !== before) {
-          received = await $.clock.now();
-          $.ui.invalidate("ui.render");
-        }
+      } else if (take(lines.push(step.value.text))) {
+        received = await $.clock.now();
+        $.ui.invalidate("ui.render");
       }
     }
   } catch {
@@ -217,7 +226,7 @@ async function launch($: EngineInterface, mine: number, attempt: number): Promis
   later($, BACKOFF_MS[Math.min(tries, BACKOFF_MS.length - 1)]!, () => void launch($, mine, tries + 1));
 }
 
-function show($: EngineInterface, p: Problem, retried: boolean): void {
+function show($: EngineInterface, p: Trouble, retried: boolean): void {
   problem = p;
   isRetried = retried;
   $.ui.invalidate("ui.render");

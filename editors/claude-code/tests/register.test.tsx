@@ -32,7 +32,8 @@ type World = {
   started: string[][];
   folders: (string | undefined)[];
   running: () => string[][];
-  /** Says more on the last `watch` that was started, or ends it. */
+  /** Says more on the last `watch` that was started, as it is or as a line of JSON, or ends it. */
+  print: (text: string) => Promise<void>;
   say: (value: unknown) => Promise<void>;
   end: (code: number) => Promise<void>;
   toasts: string[];
@@ -55,11 +56,12 @@ function world(on: On, options: { files?: string[]; env?: Record<string, string>
     started: [],
     folders: [],
     running: () => [...live],
-    say: async (value) => {
-      more.push(line(value));
+    print: async (text) => {
+      more.push({ text });
       wake?.();
       await clock.settle();
     },
+    say: (value) => w.print(line(value).text),
     end: async (code) => {
       more.push({ code });
       wake?.();
@@ -355,6 +357,61 @@ test("a CLI that ends is started again, later each time, and the last snapshot s
   expect(starts()).toBe(4);
   expect(texts(await ui.drawn())).toStartWith("▾ ✗ web-main  failed\n");
   expect(watching(w)).toBe(1);
+});
+
+test("Try again shows no older verdict while the new process has said nothing", async ($, on) => {
+  const w = world(on, { runs: { watch: [says(watch()), {}] } });
+  await $.command.run(COMMAND);
+  await w.clock.settle();
+  const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+  await w.end(70);
+  expect(texts(await ui.drawn())).toContain("▸ ✓ web-main  deployed");
+  await ui.press({ key: "again" });
+  expect(texts(await ui.drawn())).toBe("Reading the watches…");
+  await w.clock.advance(10 * 60_000);
+  expect(texts(await ui.drawn())).toBe("Reading the watches…");
+  await w.say(snapshotOf([watch({ rows: [failed()] })]));
+  expect(texts(await ui.drawn())).toStartWith("▾ ✗ web-main  failed\n");
+});
+
+const UNREADABLE = "The last update could not be read.\nThe next one that can be is shown by itself.\nIf this stays, update the CLI and this plugin to the same version.\n[Try again]";
+
+for (const [what, text] of [
+  ["is not JSON", "error\n"],
+  ["has another shape", '{"watches":[]}\n'],
+] as const) {
+  test(`an update that ${what} takes the older verdict away, until one can be read`, async ($, on) => {
+    const w = world(on, { runs: { watch: [says(watch())] } });
+    await $.command.run(COMMAND);
+    await w.clock.settle();
+    const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+    expect(texts(await ui.drawn())).toContain("deployed");
+    await w.print(text);
+    expect(texts(await ui.drawn())).toBe(UNREADABLE);
+    await w.say(snapshotOf([watch({ rows: [failed()] })]));
+    expect(texts(await ui.drawn())).toStartWith("▾ ✗ web-main  failed\n");
+    // The same process all the time.
+    expect(w.started.filter((a) => a[1] === "watch")).toHaveLength(1);
+  });
+}
+
+test("says so when the first update cannot be read", async ($, on) => {
+  const w = world(on, { runs: { watch: [{}] } });
+  await $.command.run(COMMAND);
+  await w.clock.settle();
+  const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+  await w.print("{}\n");
+  expect(texts(await ui.drawn())).toBe(UNREADABLE);
+});
+
+test("a process that ends in the middle of a line is one that stopped, and the last snapshot stays", async ($, on) => {
+  const w = world(on, { runs: { watch: [says(watch())] } });
+  await $.command.run(COMMAND);
+  await w.clock.settle();
+  const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
+  await w.print('{"icon_state":"fai');
+  await w.end(70);
+  expect(texts(await ui.drawn())).toStartWith("bridgewatch stopped.\nbridgewatch exited with 70\nIt is started again by itself.\n[Try again]\n▸ ✓ web-main  deployed\n");
 });
 
 test("a CLI that cannot be started, or does not know the command, says so", async ($, on) => {

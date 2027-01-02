@@ -6,8 +6,7 @@
 
 import { expect, test } from "claude-code/testing";
 
-import { type Line, LOG_LINES, type LogView, MAX_LINES, type PaneState, logView, missedDeploy, problemLines, snapshotLines } from "../hooks/pane";
-import type { Problem } from "../shared/problems";
+import { type Line, LOG_LINES, type LogView, MAX_LINES, type PaneState, type Trouble, logView, missedDeploy, problemLines, snapshotLines } from "../hooks/pane";
 import { type Snapshot, logTail, snapshot } from "../shared/snapshot";
 import { INVENTED, NOW, SERVER, before, bridge, failed, job, row, snapshotOf, watch } from "./data";
 
@@ -178,7 +177,7 @@ test("the ages go on without a new snapshot", () => {
   expect(shown(w, { now: NOW + 120_000 })).toEqual(["▸ ● web-main: running, 1m over (busy)", "    main · 3f2a91c · push · 1h ago (quiet)"]);
 });
 
-const problem = (p: Problem, isRetried = false): string[] => say(problemLines(p, isRetried));
+const problem = (p: Trouble, isRetried = false): string[] => say(problemLines(p, isRetried));
 
 test("what is missing, and how to get it", () => {
   expect(problem({ kind: "missing", configured: null })).toEqual([
@@ -211,6 +210,14 @@ test("what is missing, and how to get it", () => {
   expect(stopped[1]).toBe("error 0 [redacted] (quiet)");
   expect(stopped.at(-1)).toBe("It is started again by itself. (quiet)");
   expect(problem({ kind: "failed", code: 64, message: "x" }).at(-1)).toBe("Press Try again once that is fixed. (quiet)");
+});
+
+test("an update that cannot be read", () => {
+  expect(problem({ kind: "unreadable" })).toEqual([
+    "The last update could not be read. (warn)",
+    "The next one that can be is shown by itself. (quiet)",
+    "If this stays, update the CLI and this plugin to the same version. (quiet)",
+  ]);
 });
 
 const log = (...lines: string[]): ReturnType<typeof logTail> => logTail({ lines, truncated: false });
